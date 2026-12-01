@@ -62,6 +62,9 @@ and Conquest. Both maps have multiple paved crossings between islands.
 
 ## The map editor
 
+On macOS, move two fingers over the editor canvas to pan horizontally or vertically.
+Pinch out to zoom in or pinch in to zoom out around the pointer.
+
 Choose **Map Editor** to start a blank Large map in the Classic world. To edit an
 existing map, press Escape and choose **File > Open**.
 

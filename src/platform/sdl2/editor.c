@@ -277,6 +277,73 @@ static void set_view(Editor *e)
     t->y = t->prev_y = FX(e->view_y);
 }
 
+int editor_trackpad(void *context, int mx, int my, double dx, double dy, double magnify,
+                    int pinch, int begin, int end, int buttons)
+{
+    Editor *e = context;
+    int on_canvas = mx >= VIEW.x && mx < VIEW.x + VIEW.w && my >= VIEW.y && my < VIEW.y + VIEW.h;
+    int blocked = e->menu || e->overview || e->details || e->library || e->naming || e->help ||
+                  e->checking || e->bridge_report || e->bot_open || e->trig_open || e->palette ||
+                  e->recovery_pending || e->confirm;
+    if (!on_canvas || blocked) {
+        e->trackpad_x = e->trackpad_y = e->trackpad_magnify = 0;
+        return 0;
+    }
+    if (buttons || e->drag) {
+        e->trackpad_x = e->trackpad_y = e->trackpad_magnify = 0;
+        return 1;
+    }
+
+    int changed = 0;
+    if (pinch) {
+        const double step = 0.18;
+        if (begin) e->trackpad_magnify = 0;
+        e->trackpad_magnify += magnify;
+        while (e->trackpad_magnify >= step || e->trackpad_magnify <= -step) {
+            int dir = e->trackpad_magnify > 0 ? 1 : -1;
+            int old_size = tile_size(e), cam_x, cam_y;
+            canvas_camera(e, &cam_x, &cam_y);
+            zoom_step(e, dir);
+            e->trackpad_magnify -= dir * step;
+            int size = tile_size(e);
+            if (size == old_size) {
+                e->trackpad_magnify = 0;
+                break;
+            }
+            int x = mx - VIEW.x, y = my - VIEW.y;
+            e->view_x = (cam_x + x) * TILE_SIZE / old_size + (VIEW.w / 2 - x) * TILE_SIZE / size;
+            e->view_y = (cam_y + y) * TILE_SIZE / old_size + (VIEW.h / 2 - y) * TILE_SIZE / size;
+            set_view(e);
+            changed = 1;
+        }
+        if (end) e->trackpad_magnify = 0;
+    } else {
+        if (begin) e->trackpad_x = e->trackpad_y = 0;
+        e->trackpad_x -= dx * TILE_SIZE / tile_size(e);
+        e->trackpad_y -= dy * TILE_SIZE / tile_size(e);
+        int px = (int)e->trackpad_x, py = (int)e->trackpad_y;
+        e->trackpad_x -= px;
+        e->trackpad_y -= py;
+        if (px || py) {
+            e->view_x += px;
+            e->view_y += py;
+            set_view(e);
+            changed = 1;
+        }
+    }
+
+    if (changed) {
+        int cam_x, cam_y;
+        canvas_camera(e, &cam_x, &cam_y);
+        int x = (mx - VIEW.x + cam_x) / tile_size(e);
+        int y = (my - VIEW.y + cam_y) / tile_size(e);
+        e->cx = x < e->g->map.w ? x : e->g->map.w - 1;
+        e->cy = y < e->g->map.h ? y : e->g->map.h - 1;
+        e->mouse_tile = 1;
+    }
+    return 1;
+}
+
 static void place_camera(Editor *e)                   /* centre the view on the cursor */
 {
     e->view_x = e->cx * TILE_SIZE + TILE_SIZE / 2;

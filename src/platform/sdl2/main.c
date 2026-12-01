@@ -40,6 +40,9 @@
 #include "platform/sdl2/menu.h"
 #include "platform/sdl2/maps.h"
 #include "platform/sdl2/editor.h"
+#ifdef OFP_MACOS_TRACKPAD
+#include "platform/macos/trackpad.h"
+#endif
 #include "platform/sdl2/map_publish.h"
 #include "platform/sdl2/cloud_maps.h"
 #include "platform/sdl2/original.h"
@@ -2803,6 +2806,9 @@ int main(int argc, char **argv)
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) { fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return 1; }
     ui_set_logical(ren, LOGICAL_W, LOGICAL_H, 1);
+#ifdef OFP_MACOS_TRACKPAD
+    macos_trackpad_open(win, ren, editor_trackpad);
+#endif
 
     memset(&theme, 0, sizeof theme);
     if (theme_load(ren, &theme, theme_name) != 0 && theme_load(ren, &theme, "default") != 0) {
@@ -3503,6 +3509,9 @@ int main(int argc, char **argv)
                 else SDL_StopTextInput();
                 text_input_before = -1;
             }
+#ifdef OFP_MACOS_TRACKPAD
+            macos_trackpad_context(screen == SCREEN_EDITOR && !cloud_maps_active() ? &ed : NULL);
+#endif
             if (!SDL_PollEvent(&ev)) {
                 if (!test_text.type) break;
                 ev = test_text;
@@ -5694,6 +5703,9 @@ int main(int argc, char **argv)
         for (q = 0; q < signin_count(); q++) printf(" %s (%s)", signin_name(q), input_device_name(signin_device(q)));
         printf("; local game: %d players\n", game_modes[cfg.mode].players);
     }
+#ifdef OFP_MACOS_TRACKPAD
+    macos_trackpad_close();
+#endif
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_Quit();

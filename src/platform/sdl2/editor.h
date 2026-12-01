@@ -52,6 +52,7 @@ typedef struct {
     uint32_t  next_step;             /* key repeat: when the held direction moves again (ms) */
     int       mouse_tile;            /* the mouse is over the map */
     int       view_x, view_y;        /* the centre of the view, world pixels */
+    double    trackpad_x, trackpad_y, trackpad_magnify;
     int       last_mx, last_my, last_buttons;
     int       drag, drag_moved;      /* right (or middle) button held: dragging the map */
     int       mark, mark_x, mark_y;  /* copying: the first corner is marked (M) */
@@ -79,6 +80,10 @@ typedef struct {
 } Editor;
 #define ED_KEY_MENU SDLK_F12         /* (START on a pad: the map's menu) */
 void editor_scroll(Editor *e, int dx, int dy);   /* the right stick: the cursor and view, a few tiles at a time */
+
+/* Deltas are logical pixels and native pinch magnification. Returns whether the canvas took the gesture. */
+int editor_trackpad(void *context, int mx, int my, double dx, double dy, double magnify,
+                    int pinch, int begin, int end, int buttons);
 
 /* text: an .ofpmap to edit, or NULL for an empty Large map */
 void editor_open(Editor *e, Game *g, const char *text, const char *path, int user, uint32_t seed, int biome);

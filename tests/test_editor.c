@@ -50,6 +50,31 @@ static void detail(int y, const char *value)
     key(SDLK_RETURN);
 }
 
+static int check_trackpad(void)
+{
+    const int x = 89, y = 81;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_CLASSIC);
+    int vx = e.view_x, vy = e.view_y, tool = e.tool, brush = e.brush;
+    int ok = editor_trackpad(&e, x, y, -16.5, -24.5, 0, 0, 1, 0, 0);
+    ok &= editor_trackpad(&e, x, y, -0.5, -0.5, 0, 0, 0, 0, 0);
+    ok &= e.view_x == vx + 17 && e.view_y == vy + 25;
+    int tx = e.cx, ty = e.cy;
+    ok &= editor_trackpad(&e, x, y, 0, 0, 0.1, 1, 1, 0, 0) && e.zoom == 0;
+    ok &= editor_trackpad(&e, x, y, 0, 0, 0.1, 1, 0, 0, 0) && e.zoom == 2;
+    ok &= e.cx == tx && e.cy == ty;
+    ok &= editor_trackpad(&e, x, y, 0, 0, -0.2, 1, 1, 0, 0) && e.zoom == 0;
+    ok &= e.tool == tool && e.brush == brush && !e.dirty;
+
+    vx = e.view_x;
+    ok &= !editor_trackpad(&e, 300, y, 10, 0, 0, 0, 1, 0, 0);
+    e.menu = 1;
+    ok &= !editor_trackpad(&e, x, y, 10, 0, 0, 0, 1, 0, 0);
+    e.menu = 0;
+    ok &= editor_trackpad(&e, x, y, 10, 0, 0, 0, 1, 0, 1) && e.view_x == vx;
+    printf("editor trackpad pan and anchored zoom: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 static int check_weather(void)
 {
     int i, ok;
@@ -1531,6 +1556,7 @@ int main(void) {
     surfaces_ok &= check_palette();
     surfaces_ok &= check_water();
     int ok = 1, k; FILE *f; size_t n;
+    ok &= check_trackpad();
     ok &= check_weather();
     ok &= check_soundtrack();
     ok &= check_return_and_jump();
