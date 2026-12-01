@@ -46,7 +46,7 @@ uint32_t net_rules(void)
         unsigned n = mapfile_save(&g.map, g.bases, BIOME_SCIFI, "Rules", map, sizeof map - 64);
         char *tiles = n ? strstr(map, "\ntiles\n") : NULL;
         if (tiles) {
-            static const char add[] = "\nweather=storm\nextras=hill";
+            static const char add[] = "\nweather=storm\nextras=hill\ngates=facing";
             memmove(tiles + strlen(add), tiles, strlen(tiles) + 1);
             memcpy(tiles, add, strlen(add));
         }

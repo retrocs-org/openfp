@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Procedural maps: lakes, rivers, roads, rocks, tree clumps and walled
  * compounds, mixed per biome. Real maps will come from map files / the editor. */
+#include <stdlib.h>
 #include <string.h>
 #include "core/world.h"
 
@@ -442,7 +443,7 @@ static void gen_player_base(Map *m, uint32_t *r, int x0, int y0, Base *b)
     pave(m, x0 + 8, y0 + 7, x0 + 25, y0 + 8);         /* back road */
     gate(m, x0 + 15, y1, x0 + 18, y1);                /* wide south gate */
     gate(m, x1, y0 + 21, x1, y0 + 22);                /* east gate */
-    road_out(m, x0 + 16, y1);
+    if (!m->face_gates) road_out(m, x0 + 16, y1);
 }
 
 /* The enemy fortress: the same size, three garages, and guns everywhere */
@@ -498,7 +499,7 @@ static void gen_enemy_base(Map *m, uint32_t *r, int x0, int y0, Base *b)
     pave(m, x0 + 8, y0 + 9, x1 - 8, y0 + 9);
     gate(m, x0 + 15, y1, x0 + 18, y1);
     gate(m, x0, y0 + 21, x0, y0 + 22);                /* west gate */
-    road_out(m, x0 + 16, y1);
+    if (!m->face_gates) road_out(m, x0 + 16, y1);
     try_place(m, ST_T_CANNON, x0 + 13, y1 + 2, t);    /* guarding the road out */
     try_place(m, ST_T_CANNON, x0 + 20, y1 + 2, t);
 }
@@ -678,6 +679,119 @@ void worldgen_generate(Map *m, uint32_t seed, Biome biome, Base bases[2])
     map_prune(m);                                   /* nothing half built over */
 }
 
+enum { CAMP_NORTH, CAMP_EAST, CAMP_SOUTH, CAMP_WEST };
+static const int camp_dx[] = {0, 1, 0, -1}, camp_dy[] = {-1, 0, 1, 0};
+
+static int open_camp_ground(const Map *m, int x, int y)
+{
+    return x > 0 && y > 0 && x < m->w - 1 && y < m->h - 1 &&
+           !m->sid[y][x] && !(tile_info[m->type[y][x]].flags & TF_SOLID);
+}
+
+static void camp_wall_tile(const Base *b, int side, int lane, int *x, int *y)
+{
+    *x = side == CAMP_EAST ? b->x1 : side == CAMP_WEST ? b->x0 : b->x0 + lane;
+    *y = side == CAMP_SOUTH ? b->y1 : side == CAMP_NORTH ? b->y0 : b->y0 + lane;
+}
+
+static int camp_wall_length(const Base *b, int side)
+{
+    return (side & 1 ? b->y1 - b->y0 : b->x1 - b->x0) + 1;
+}
+
+static void camp_apron_reach(const Map *m, const Base *b, uint8_t reached[BASE_H][BASE_W])
+{
+    int queue[BASE_W * BASE_H], head = 0, count = 0;
+    int x = b->spawn_tx, y = b->spawn_ty + 2;
+    if (!open_camp_ground(m, x, y)) return;
+    reached[y - b->y0][x - b->x0] = 1;
+    queue[count++] = (y - b->y0) * BASE_W + x - b->x0;
+    while (head < count) {
+        int cell = queue[head++];
+        x = b->x0 + cell % BASE_W;
+        y = b->y0 + cell / BASE_W;
+        for (int d = 0; d < 4; d++) {
+            int nx = x + camp_dx[d], ny = y + camp_dy[d];
+            if (nx <= b->x0 || nx >= b->x1 || ny <= b->y0 || ny >= b->y1 ||
+                reached[ny - b->y0][nx - b->x0] || !open_camp_ground(m, nx, ny)) continue;
+            reached[ny - b->y0][nx - b->x0] = (uint8_t)(d + 2);
+            queue[count++] = (ny - b->y0) * BASE_W + nx - b->x0;
+        }
+    }
+}
+
+static int open_facing_gate(Map *m, const Base *b, const Base *other, int side,
+                            const uint8_t reached[BASE_H][BASE_W])
+{
+    int length = camp_wall_length(b, side), best = -1, best_score = -10000;
+    int dx = camp_dx[side], dy = camp_dy[side];
+    int target = side & 1 ? (other->y0 + other->y1) / 2 - b->y0 : (other->x0 + other->x1) / 2 - b->x0;
+    for (int lane = 3; lane < length - 4; lane++) {
+        int score = -abs(lane - target), clear = 1;
+        for (int w = 0; w < 2; w++) {
+            int x, y;
+            camp_wall_tile(b, side, lane + w, &x, &y);
+            if (m->sid[y][x] || !reached[y - dy - b->y0][x - dx - b->x0]) clear = 0;
+            if (m->type[y][x] != TILE_WALL) score += 12;
+            for (int i = 1; i <= 4; i++) {
+                int xx = x + i * dx, yy = y + i * dy;
+                if (!open_camp_ground(m, xx, yy)) clear = 0;
+                else if (m->type[yy][xx] == TILE_ROAD) score += 3;
+            }
+        }
+        if (clear && score > best_score) { best = lane; best_score = score; }
+    }
+    if (best < 0) return 0;
+    for (int w = 0; w < 2; w++) {
+        int x, y;
+        camp_wall_tile(b, side, best + w, &x, &y);
+        map_set(m, x, y, TILE_ROAD);
+        for (int i = -1; i <= 4; i++) {
+            int xx = x + i * dx, yy = y + i * dy;
+            pave(m, xx, yy, xx, yy);
+        }
+    }
+    int x, y, step;
+    camp_wall_tile(b, side, best, &x, &y);
+    x -= dx;
+    y -= dy;
+    /* Follow the open route back to the garage apron. Buildings and water stay in place. */
+    while ((step = reached[y - b->y0][x - b->x0]) > 1) {
+        pave(m, x, y, x, y);
+        x -= camp_dx[step - 2];
+        y -= camp_dy[step - 2];
+    }
+    return 1;
+}
+
+static void face_camp(Map *m, const Base *b, const Base *other)
+{
+    int dx = other->x0 - b->x0, dy = other->y0 - b->y0;
+    int horizontal = dx >= 0 ? CAMP_EAST : CAMP_WEST;
+    int vertical = dy >= 0 ? CAMP_SOUTH : CAMP_NORTH;
+    int first_horizontal = abs(dx) >= abs(dy);
+    int primary = first_horizontal ? horizontal : vertical;
+    int secondary = first_horizontal ? vertical : horizontal;
+    int primary_distance = first_horizontal ? abs(dx) : abs(dy);
+    int secondary_distance = first_horizontal ? abs(dy) : abs(dx);
+    uint8_t reached[BASE_H][BASE_W] = {{0}};
+    camp_apron_reach(m, b, reached);
+    int opened = open_facing_gate(m, b, other, primary, reached);
+    if (secondary_distance && (!opened || secondary_distance * 2 >= primary_distance))
+        opened |= open_facing_gate(m, b, other, secondary, reached);
+    if (!opened) return;     /* keep the original exits on terrain with no clear forward approach */
+
+    for (int side = 0; side < 4; side++) {
+        if (camp_dx[side] * dx + camp_dy[side] * dy >= 0) continue;
+        int length = camp_wall_length(b, side);
+        for (int lane = 1; lane < length - 1; lane++) {
+            int x, y;
+            camp_wall_tile(b, side, lane, &x, &y);
+            if (open_camp_ground(m, x, y)) map_set(m, x, y, TILE_WALL);
+        }
+    }
+}
+
 void worldgen_bases(Map *m, uint32_t seed, int px, int py, int ex, int ey, Base bases[2])
 {
     uint32_t r = seed ^ 0x5BD1E995u;
@@ -694,6 +808,10 @@ void worldgen_bases(Map *m, uint32_t seed, int px, int py, int ex, int ey, Base 
     if (ey > m->h - base_h(m) - 6) ey = m->h - base_h(m) - 6;
     gen_enemy_base(m, &r, ex, ey, &bases[TEAM_ENEMY]);
     gen_player_base(m, &r, px, py, &bases[TEAM_PLAYER]);
+    if (m->face_gates) {
+        face_camp(m, &bases[TEAM_PLAYER], &bases[TEAM_ENEMY]);
+        face_camp(m, &bases[TEAM_ENEMY], &bases[TEAM_PLAYER]);
+    }
     clear_enemy_guns_near(m, &bases[TEAM_PLAYER], 36);
     for (i = 0; i < m->w; i++) {
         map_set(m, i, 0, TILE_ROCK);

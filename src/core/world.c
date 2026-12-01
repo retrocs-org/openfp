@@ -110,7 +110,7 @@ void map_fill(Map *m, TileType t)
     m->quiet = 0;
     m->water = MAP_WATER_BARRIER;
     m->bridges_fixed = 0;
-    m->preserve_roads = 0;
+    m->face_gates = m->preserve_roads = 0;
     memset(&m->details, 0, sizeof m->details);
     memset(m->zones, 0, sizeof m->zones);                /* (nor scripted events) */
     memset(m->triggers, 0, sizeof m->triggers);

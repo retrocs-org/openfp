@@ -645,6 +645,8 @@ static int mapfile_load_impl(Map *m, Base bases[2], Biome *biome, char *name, in
                 if (parse_trigger(&m->triggers[m->num_triggers], p + 8) == 0) m->num_triggers++;
                 else memset(&m->triggers[m->num_triggers], 0, sizeof m->triggers[0]);   /* (no half-read leftovers) */
             }
+        } else if (starts(p, "gates=facing")) {
+            m->face_gates = line_end(p) - p == (int)sizeof("gates=facing") - 1;
         } else if (starts(p, "roads=preserve")) {
             m->preserve_roads = line_end(p) - p == (int)sizeof("roads=preserve") - 1;
         } else if (starts(p, "mode=")) {
@@ -874,6 +876,7 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
         PUTS("\nextras=");
         PUTS(m->extras == 0 ? "none" : m->extras == 1 ? "pickups" : m->extras == 2 ? "hill" : "pickups,hill");
     }
+    if (m->face_gates) PUTS("\ngates=facing");
     if (m->preserve_roads) PUTS("\nroads=preserve");
     if (m->custom_bases) {
         PUTS("\nbases=custom\nmode="); PUTS(mode_ids[m->mode]);

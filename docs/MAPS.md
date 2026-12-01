@@ -624,6 +624,9 @@ extras=pickups,hill      # or none, pickups, hill
 A map that specifies weather uses it in the match. Winter supports Snow and Snowstorm. Winter offers Clear, Snow and Snowstorm, without rain or thunderstorms. The Graphics menu controls weather visibility on each client.
 
 `roads=preserve` keeps painted road tiles where generated camps leave open ground.
+`gates=facing` gives generated camps a paved exit toward the opposing camp when
+the apron and surrounding terrain allow it. Once a forward exit opens, rear
+openings close. Authored base layouts use their own gates.
 Use it when laying out roads through a camp's gates or along its garage apron.
 
 ## Conquest's capture points

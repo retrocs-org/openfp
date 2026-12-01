@@ -177,6 +177,7 @@ typedef struct {
     int16_t   point_tx[3], point_ty[3];
     /* an arena (arena=yes): no camps; tanks come in at its spawn points (spawns= line) */
     uint8_t   arena, num_spawns;
+    uint8_t   face_gates;               /* opt-in: generated camp exits lead toward the other camp */
     uint8_t   preserve_roads;           /* keep authored asphalt on open base tiles */
     uint8_t   quiet;                    /* no generated vehicles, patrols or barracks reinforcements */
     uint8_t   custom_bases, mode;      /* player-built bases and their chosen game mode */
