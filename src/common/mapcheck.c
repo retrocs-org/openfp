@@ -136,7 +136,10 @@ int map_trigger_problem(const Map *m, int biome, int index, char text[40], int *
         return 0;
     t = &m->triggers[index];
     if ((t->cond == TRIG_ENTER && (t->cval < 1 || t->cval > MAP_ZONES || !m->zones[t->cval - 1].used)) ||
-        (t->act == TRIGA_DESTROY_ZONE && (t->aval < 1 || t->aval > MAP_ZONES || !m->zones[t->aval - 1].used)))
+        ((t->act == TRIGA_DESTROY_ZONE || t->act >= TRIGA_ATTACK) &&
+         (t->aval < 1 || t->aval > MAP_ZONES || !m->zones[t->aval - 1].used)) ||
+        (t->act == TRIGA_PATROL && (t->ax < 1 || t->ax > MAP_ZONES ||
+                                   t->ax == t->aval || !m->zones[t->ax - 1].used)))
         what = "ITS ZONE ISN'T SET";
     else if (t->cond == TRIG_AFTER && (t->cval < 1 || t->cval > m->num_triggers || t->cval == index + 1))
         what = "WAITS FOR NO OTHER TRIGGER";

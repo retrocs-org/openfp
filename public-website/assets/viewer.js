@@ -162,6 +162,16 @@ function escapeHtml(t) {
       g.fillStyle = TEAM[i]; g.strokeStyle = '#fff'; g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(fx, fy - 7); g.lineTo(fx + 6, fy); g.lineTo(fx, fy + 7); g.lineTo(fx - 6, fy); g.closePath(); g.fill(); g.stroke();
     }
+    var message = player.triggerMessage();
+    if (message) {
+      g.fillStyle = 'rgba(0,0,0,.75)';
+      g.fillRect(0, cv.height - 30, cv.width, 30);
+      g.fillStyle = '#fff';
+      g.font = 'bold 15px sans-serif';
+      g.textAlign = 'center';
+      g.fillText(message, cv.width / 2, cv.height - 10, cv.width - 16);
+      g.textAlign = 'left';
+    }
     var w = x.ofp_info(2), over = w >= 0 || x.ofp_info(3) || player.tick >= player.rep.ticks;
     if (over) {
       g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, 230, cv.width, 52);

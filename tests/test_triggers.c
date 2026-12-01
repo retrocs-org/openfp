@@ -306,6 +306,43 @@ static void validation_test(void)
     puts("triggers: validation warnings (zones, after, nothing to fall or destroy, blocked builds, world weather), resize");
 }
 
+static void mission_orders(void)
+{
+    start(with_lines("zone=1 50 50 3 3\nzone=2 60 60 3 3\n"
+                     "trigger=time 0 -> attack camp 1\n"
+                     "trigger=time 1 -> defend camp 1\n"
+                     "trigger=time 2 -> patrol camp 1 2"), 2);
+    assert(g.map.num_triggers == 3);
+    assert(mapfile_save(&g.map, g.bases, BIOME_DESERT, "Orders", again, sizeof again));
+    assert(strstr(again, "attack camp 1") && strstr(again, "defend camp 1") && strstr(again, "patrol camp 1 2"));
+    run(1);
+    assert(g.mission_order[0] == 1 && g.mission_order[1] == 0);
+    for (int y = 45; y <= 65; y++)
+        for (int x = 45; x <= 65; x++) map_set(&g.map, x, y, TILE_SAND);
+    park(0, 47, 50);
+    park(1, 80, 80);
+    g.tanks[0].ai = AI_NORMAL;
+    ai_think(&g, 0);
+    assert(g.ai[0].goal_tx == 51 && g.ai[0].goal_ty == 51);
+    park(0, 51, 51);
+    ai_think(&g, 0);
+    assert(g.ai[0].mission_leg);
+    g.tanks[0].ai = 0;
+    run(TICK_RATE);
+    assert(g.mission_order[0] == 2 && !g.ai[0].mission_leg);
+    g.tanks[0].ai = AI_NORMAL;
+    assert(!(ai_think(&g, 0) & (IN_UP | IN_DOWN)));
+    g.tanks[0].ai = 0;
+    run(TICK_RATE);
+    assert(g.mission_order[0] == 3);
+    g.tanks[0].ai = AI_NORMAL;
+    ai_think(&g, 0);
+    assert(g.ai[0].mission_leg == 1 && g.ai[0].goal_tx == 61 && g.ai[0].goal_ty == 61);
+    park(0, 61, 61);
+    ai_think(&g, 0);
+    assert(!g.ai[0].mission_leg && g.ai[0].goal_tx == 51 && g.ai[0].goal_ty == 51);
+}
+
 int main(void)
 {
     game_init(&g, 4243, BIOME_DESERT);
@@ -314,6 +351,7 @@ int main(void)
     events_test();
     lockstep_test();
     validation_test();
+    mission_orders();
     puts("triggers: ok");
     return 0;
 }

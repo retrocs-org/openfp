@@ -169,8 +169,8 @@ uint32_t net_rules(void)
             h = (h ^ play(&ms, map, 500)) * 16777619u;
         }
     }
-    /* Bridge collapse and orientation change lockstep outcomes on existing maps. */
-    h = (h ^ 0x42524732u) * 16777619u;
+    /* Scripted bot orders and authored structure loading change lockstep rules. */
+    h = (h ^ 0x4d495331u) * 16777619u;
     rules = h ? h : 1;
     return rules;
 }

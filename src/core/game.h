@@ -196,7 +196,7 @@ enum { AIM_RAID, AIM_FETCH, AIM_HOME, AIM_REPAIR, AIM_CHASE, AIM_RECOVER, AIM_FI
 typedef struct {
     uint8_t  mode;                   /* AIM_*: what it is trying to do */
     uint8_t  back;                   /* ticks of backing up to get unstuck */
-    uint8_t  dodge, mine_cd;
+    uint8_t  dodge, mine_cd, mission_leg;
     uint16_t repath, stuck, seen;    /* ticks to the next route; no progress; time with you in sight */
     int16_t  goal_tx, goal_ty;       /* where the route leads */
     int16_t  pat_tx, pat_ty;         /* patrol point */
@@ -352,6 +352,7 @@ typedef struct {
     uint8_t  trig_seen[MAP_TRIGGERS];          /* "after": the firings of the other already answered */
     uint32_t trig_tick[MAP_TRIGGERS];          /* when it last fired */
     int16_t  trig_target[MAP_TRIGGERS];        /* "destroyed": the building that stood on the tile at the start, -1 none */
+    uint8_t  mission_order[2];                 /* trigger index + 1 for each side */
     uint8_t  trig_ended;                       /* a trigger ended the match (win or draw) */
     /* presentation only (what to show; not in the checksum): the last message, for whom, and when */
     uint8_t  trig_msg, trig_msg_side;          /* trig_msg: trigger number from 1; 0 none */

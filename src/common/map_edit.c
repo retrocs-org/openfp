@@ -165,15 +165,19 @@ static void remove_st(Map *m, int i) {
 }
 
 /* ---- scripted events carried in a clip ---- */
-static int trig_place(const MapTrigger *t, int which, int *x, int *y, int *zone)   /* 0 cond, 1 act: 1 if it names a place */
+static int trig_place(const MapTrigger *t, int which, int *x, int *y, int *zone)   /* condition, action, patrol endpoint */
 {
     *zone = 0;
     if (!which) {
-        if (t->cond == TRIG_ENTER) { *zone = t->cval; return 1; }
+        if (t->cond == TRIG_ENTER) { *zone = t->cval ? t->cval : -1; return 1; }
         if (t->cond == TRIG_DESTROYED) { *x = t->cx; *y = t->cy; return 1; }
         return 0;
     }
-    if (t->act == TRIGA_DESTROY_ZONE) { *zone = t->aval; return 1; }
+    if (which == 2) {
+        if (t->act == TRIGA_PATROL) { *zone = t->ax ? t->ax : -1; return 1; }
+        return 0;
+    }
+    if (t->act == TRIGA_DESTROY_ZONE || t->act >= TRIGA_ATTACK) { *zone = t->aval ? t->aval : -1; return 1; }
     if (t->act == TRIGA_DESTROY || t->act == TRIGA_BUILD) { *x = t->ax; *y = t->ay; return 1; }
     return 0;
 }
@@ -189,7 +193,7 @@ static void clip_scripts(MapClip *c, const Map *m, int x0, int y0, int x1, int y
     }
     for (i = 0; i < m->num_triggers && i < MAP_TRIGGERS; i++) {   /* at least one place, all of them in it */
         int places = 0, outside = 0, w, x, y, z;
-        for (w = 0; w < 2; w++)
+        for (w = 0; w < 3; w++)
             if (trig_place(&m->triggers[i], w, &x, &y, &z)) {
                 places++;
                 if (z ? z < 1 || z > MAP_ZONES || !zone_local[z - 1] : x < x0 || y < y0 || x > x1 || y > y1) outside = 1;
@@ -216,7 +220,8 @@ static void clip_scripts(MapClip *c, const Map *m, int x0, int y0, int x1, int y
         if (t.cond == TRIG_ENTER) t.cval = (uint16_t)zone_local[t.cval - 1];
         if (t.cond == TRIG_AFTER) t.cval = (uint16_t)local[t.cval - 1];
         if (t.cond == TRIG_DESTROYED) { t.cx = (uint8_t)(t.cx - x0); t.cy = (uint8_t)(t.cy - y0); }
-        if (t.act == TRIGA_DESTROY_ZONE) t.aval = (uint8_t)zone_local[t.aval - 1];
+        if (t.act == TRIGA_DESTROY_ZONE || t.act >= TRIGA_ATTACK) t.aval = (uint8_t)zone_local[t.aval - 1];
+        if (t.act == TRIGA_PATROL) t.ax = (uint8_t)zone_local[t.ax - 1];
         if (t.act == TRIGA_DESTROY || t.act == TRIGA_BUILD) { t.ax = (uint8_t)(t.ax - x0); t.ay = (uint8_t)(t.ay - y0); }
         c->trig[local[i] - 1] = t;
     }
@@ -284,7 +289,8 @@ static int paste_scripts(Map *m, const MapClip *c, int x, int y, char error[64])
         if (t.cond == TRIG_ENTER) t.cval = (uint16_t)ids[t.cval - 1];
         if (t.cond == TRIG_AFTER) t.cval = (uint16_t)(base + t.cval);
         if (t.cond == TRIG_DESTROYED) { t.cx = (uint8_t)(x + t.cx); t.cy = (uint8_t)(y + t.cy); }
-        if (t.act == TRIGA_DESTROY_ZONE) t.aval = (uint8_t)ids[t.aval - 1];
+        if (t.act == TRIGA_DESTROY_ZONE || t.act >= TRIGA_ATTACK) t.aval = (uint8_t)ids[t.aval - 1];
+        if (t.act == TRIGA_PATROL) t.ax = (uint8_t)ids[t.ax - 1];
         if (t.act == TRIGA_DESTROY || t.act == TRIGA_BUILD) { t.ax = (uint8_t)(x + t.ax); t.ay = (uint8_t)(y + t.ay); }
         m->triggers[base + i] = t;
     }
@@ -305,7 +311,8 @@ int map_clip_scripts_valid(const MapClip *c)
         if (t->cond == TRIG_ENTER && (t->cval < 1 || t->cval > c->nzones)) return 0;
         if (t->cond == TRIG_AFTER && (t->cval < 1 || t->cval > c->ntrig || t->cval == i + 1)) return 0;
         if (t->cond == TRIG_DESTROYED && (t->cx >= c->w || t->cy >= c->h)) return 0;
-        if (t->act == TRIGA_DESTROY_ZONE && (t->aval < 1 || t->aval > c->nzones)) return 0;
+        if ((t->act == TRIGA_DESTROY_ZONE || t->act >= TRIGA_ATTACK) && (t->aval < 1 || t->aval > c->nzones)) return 0;
+        if (t->act == TRIGA_PATROL && (t->ax < 1 || t->ax > c->nzones || t->ax == t->aval)) return 0;
         if ((t->act == TRIGA_DESTROY || t->act == TRIGA_BUILD) && (t->ax >= c->w || t->ay >= c->h)) return 0;
         if (t->text[MAP_TRIGGER_TEXT - 1]) return 0;
         for (k = 0; t->text[k]; k++) if ((unsigned char)t->text[k] < 32 || (unsigned char)t->text[k] > 126) return 0;
@@ -724,6 +731,14 @@ int map_shape_has(const MapShapeMask *mask, int x, int y) {
     unsigned i = (unsigned)(y * MAP_W + x);
     return !!(mask->bits[i / 8] & (1u << (i % 8)));
 }
+static void shape_mark(MapShapeMask *mask, int x, int y)
+{
+    unsigned i = (unsigned)(y * MAP_W + x);
+    if (!map_shape_has(mask, x, y)) {
+        mask->bits[i / 8] |= (uint8_t)(1u << (i % 8));
+        mask->count++;
+    }
+}
 static int shape_dot(const Map *m, const MapShape *s, MapShapeMask *mask, int x, int y) {
     for (int yy = y - s->brush / 2; yy < y - s->brush / 2 + s->brush; yy++)
         for (int xx = x - s->brush / 2; xx < x - s->brush / 2 + s->brush; xx++) {
@@ -736,17 +751,12 @@ static int shape_dot(const Map *m, const MapShape *s, MapShapeMask *mask, int x,
                 int tx = xs[k], ty = ys[k];
                 if (tx < 1 || ty < 1 || tx >= m->w - 1 || ty >= m->h - 1)
                     return -1;
-                unsigned i = (unsigned)(ty * MAP_W + tx);
-                if (!map_shape_has(mask, tx, ty)) {
-                    mask->bits[i / 8] |= (uint8_t)(1u << (i % 8));
-                    mask->count++;
-                }
+                shape_mark(mask, tx, ty);
             }
         }
     return 0;
 }
-int map_shape_mask(const Map *m, const MapShape *s, MapShapeMask *mask, char error[64]) {
-    memset(mask, 0, sizeof *mask);
+static int shape_add(const Map *m, const MapShape *s, MapShapeMask *mask, char error[64]) {
     if (s->brush < 1 || s->brush > 5 || s->kind < 0 || s->kind > MAP_SHAPE_PATH || s->symmetry < 0 ||
         s->symmetry >= MAP_SYMMETRY_COUNT || s->x0 < 0 || s->x0 >= m->w || s->x1 < 0 || s->x1 >= m->w ||
         s->y0 < 0 || s->y0 >= m->h || s->y1 < 0 || s->y1 >= m->h)
@@ -819,6 +829,11 @@ int map_shape_mask(const Map *m, const MapShape *s, MapShapeMask *mask, char err
         return fail(error, "SHAPE EXTENDS OUTSIDE THE MAP");
     error[0] = 0;
     return 0;
+}
+int map_shape_mask(const Map *m, const MapShape *s, MapShapeMask *mask, char error[64])
+{
+    memset(mask, 0, sizeof *mask);
+    return shape_add(m, s, mask, error);
 }
 int map_shape_paint(Map *m, const Base bases[2], const MapShapeMask *mask, int tile, int biome, int commit,
                     char error[64]) {
@@ -1281,6 +1296,58 @@ static int shore_ground(int t) {
     return t == TILE_SAND || t == TILE_ROAD || t == TILE_STUMP || t == TILE_TREE || t == TILE_RUBBLE ||
            t == TILE_RUINS || t == TILE_CANOPY || t == TILE_ICE || t == TILE_OIL;
 }
+int map_river_plan(const Map *m, const Base bases[2], const MapRiverPoint *points, int count,
+                   int width, int banks, int symmetry, int biome, MapShapeMask *deep,
+                   MapShapeMask *shallow, char error[64])
+{
+    int changes = 0;
+    int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
+    memset(deep, 0, sizeof *deep);
+    memset(shallow, 0, sizeof *shallow);
+    if (!map_surface_allowed((Biome)biome, classic, TILE_WATER))
+        return fail(error, "RIVERS ARE UNAVAILABLE IN THIS WORLD");
+    if (count < 2 || count > MAP_RIVER_WAYPOINTS)
+        return fail(error, "ADD A SECOND RIVER POINT");
+    for (int i = 1; i < count; i++) {
+        MapShape segment = { MAP_SHAPE_PATH, points[i - 1].x, points[i - 1].y,
+                             points[i].x, points[i].y, width, symmetry };
+        if (shape_add(m, &segment, deep, error)) return -1;
+    }
+    banks = banks && map_surface_allowed((Biome)biome, classic, TILE_SHALLOW);
+    for (int y = 1; y < m->h - 1; y++)
+        for (int x = 1; x < m->w - 1; x++) {
+            int tile = m->type[y][x];
+            if (m->sid[y][x] || protected_tile(m, bases, x, y) || spawn_tile(m, x, y) ||
+                tile == TILE_ROAD || tile == TILE_BRIDGE || tile == TILE_WRECK || tile == TILE_WALL) {
+                if (map_shape_has(deep, x, y))
+                    return fail(error, "RIVER TOUCHES PROTECTED TERRAIN");
+                continue;
+            }
+            if (map_shape_has(deep, x, y)) {
+                changes += tile != TILE_WATER;
+                continue;
+            }
+            if (!banks || !shore_ground(tile)) continue;
+            if (map_shape_has(deep, x - 1, y) || map_shape_has(deep, x + 1, y) ||
+                map_shape_has(deep, x, y - 1) || map_shape_has(deep, x, y + 1)) {
+                shape_mark(shallow, x, y);
+                changes++;
+            }
+        }
+    error[0] = 0;
+    return changes;
+}
+
+void map_river_apply(Map *m, const MapShapeMask *deep, const MapShapeMask *shallow)
+{
+    for (int y = 1; y < m->h - 1; y++)
+        for (int x = 1; x < m->w - 1; x++)
+            if (map_shape_has(deep, x, y))
+                map_set(m, x, y, TILE_WATER);
+            else if (map_shape_has(shallow, x, y))
+                map_set(m, x, y, TILE_SHALLOW);
+}
+
 int map_shore_paint(Map *m, const Base bases[2], int x0, int y0, int x1, int y1, int width, int symmetry) {
     int n = 0, k;
     for (k = 0; k < (symmetry ? 2 : 1); k++) {

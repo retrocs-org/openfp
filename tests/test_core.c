@@ -892,6 +892,22 @@ static void test_patrols(void)
     CHECK(moving >= 1 && moved >= 1 && on_road == moving);
 }
 
+static void test_generated_tower_round_trip(void)
+{
+    const int seeds[] = {2, 4}, xs[] = {6, 114}, ys[] = {96, 121};
+    for (int i = 0; i < 2; i++) {
+        int x = xs[i], y = ys[i];
+        game_init(&a, (uint32_t)seeds[i], BIOME_CLASSIC);
+        int original = a.map.sid[y][x];
+        CHECK(original && a.map.st[original - 1].type == ST_TOWER);
+        CHECK(mapfile_save(&a.map, a.bases, BIOME_CLASSIC, "Tower", maptext, sizeof maptext));
+        CHECK(!mapfile_load(&b.map, b.bases, NULL, NULL, 0, maptext, (uint32_t)seeds[i]));
+        int restored = b.map.sid[y][x];
+        CHECK(restored && b.map.st[restored - 1].type == ST_TOWER);
+        if (original && restored) CHECK(a.map.st[original - 1].team == b.map.st[restored - 1].team);
+    }
+}
+
 int main(void)
 {
     test_trig();
@@ -920,6 +936,7 @@ int main(void)
     test_two_players();
     test_match_player_limit();
     test_mapfile();
+    test_generated_tower_round_trip();
     test_changing_weather();
     test_patrols();
     printf(failures ? "%d test(s) FAILED\n" : "all core tests passed\n", failures);

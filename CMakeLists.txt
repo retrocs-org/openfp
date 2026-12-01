@@ -375,7 +375,10 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
   add_test(NAME pad COMMAND openfirepower --smoke-pad)
   set_tests_properties(pad PROPERTIES PASS_REGULAR_EXPRESSION "pad ok" TIMEOUT 90
                        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;HOME=${CMAKE_BINARY_DIR}/test-home")
-  foreach(test stick teams direct stats editor fuzz_ui music training signin pad)
+  add_test(NAME campaign COMMAND openfirepower --smoke-campaign)
+  set_tests_properties(campaign PROPERTIES PASS_REGULAR_EXPRESSION "campaign ok" TIMEOUT 30
+                       ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;HOME=${CMAKE_BINARY_DIR}/test-home-campaign")
+  foreach(test stick teams direct stats editor fuzz_ui music training signin pad campaign)
     set(test_prefs "${CMAKE_BINARY_DIR}/test-prefs-${test}")
     file(MAKE_DIRECTORY "${test_prefs}")
     set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "OFP_TEST_PREF_PATH=${test_prefs}/")

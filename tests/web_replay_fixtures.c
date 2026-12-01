@@ -28,7 +28,8 @@ int main(int argc,char **argv){
         k+=snprintf(add+k,sizeof add-(size_t)k,"\ntrigger=enter 1 camp repeat -> message any Out of the garage"
                     "\ntrigger=time 3 -> build cannon fortress %d %d\ntrigger=time 6 -> destroy zone 2"
                     "\ntrigger=after 3 2 -> weather sandstorm\ntrigger=after 2 4 -> build mortar any %d %d"
-                    "\ntrigger=kills fortress 1 -> message any First blood",game.map.w/2+12,game.map.h/2,game.map.w/2-14,game.map.h/2);
+                    "\ntrigger=kills fortress 1 -> message any First blood"
+                    "\ntrigger=time 1 -> patrol fortress 2 1",game.map.w/2+12,game.map.h/2,game.map.w/2-14,game.map.h/2);
         tiles=strstr(map,"\ntiles\n");if(!tiles)return 1;
         memmove(tiles+k,tiles,strlen(tiles)+1);memcpy(tiles,add,(size_t)k);
         ms.seed=4244;ms.players=2;ms.versus=1;ms.team[1]=TEAM_ENEMY;ms.biome=BIOME_DESERT;ms.camp_garages=4;

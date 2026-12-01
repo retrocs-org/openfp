@@ -572,11 +572,11 @@ static Rgb brief_color(int tile)
     if(tile==TILE_ICE)return (Rgb){160,190,200};
     return (Rgb){122,116,82};
 }
-static void lobby_brief_draw(SDL_Renderer *r,const NetClient *c,int sw,int sh)
+void tactical_brief_draw(SDL_Renderer *r, const MatchBriefing *b, const char *description, int sw, int sh)
 {
-    const MatchBriefing *b=&c->briefing;char text[120],rule[96];int x=16,y=43,size=128,rx=158;
+    char text[120],rule[96];int x=16,y=43,size=128,rx=158;
     plate(r,8,8,sw-16,sh-16);ui_text(r,16,18,1,VALUE,"TACTICAL BRIEFING");
-    if(!c->brief_ready){
+    if(!b){
         text_fit(r,16,65,sw-32,LABEL,"REQUESTING THE NEXT BATTLEFIELD...");
         text_fit(r,16,85,sw-32,DIM,"UPDATE SERVER IF A BRIEFING IS UNAVAILABLE");
     }else{
@@ -589,21 +589,41 @@ static void lobby_brief_draw(SDL_Renderer *r,const NetClient *c,int sw,int sh)
         }
         ui_frame(r,x-1,y-1,size+2,size+2);
         text_fit(r,rx,44,sw-rx-18,VALUE,briefing_goal(b));briefing_rule(b,rule,sizeof rule);
-        int max=(sw-rx-18)/ui_text_width("M",1),cut=(int)strlen(rule);if(cut>max){cut=max;while(cut>0&&rule[cut]!=' ')cut--;if(!cut)cut=max;}
-        snprintf(text,sizeof text,"%.*s",cut,rule);text_fit(r,rx,59,sw-rx-18,LABEL,text);
-        text_fit(r,rx,69,sw-rx-18,LABEL,rule+cut+(rule[cut]==' '));
-        if(b->lives==MATCH_UNLIMITED_LIVES)snprintf(text,sizeof text,"%d MIN / UNLIMITED TANKS",(b->seconds+59)/60);
-        else snprintf(text,sizeof text,"%d MIN / %d TANKS",(b->seconds+59)/60,b->lives);
-        text_fit(r,rx,91,sw-rx-18,VALUE,text);
-        text_fit(r,rx,104,sw-rx-18,LABEL,b->time_rule==TIME_RULE_DRAW?"TIME UP: DRAW":"TIME UP: MOST POINTS WINS");
-        snprintf(text,sizeof text,"%d X %d TILES / %s",b->width,b->height,biome_name((Biome)b->biome));
-        text_fit(r,rx,119,sw-rx-18,DIM,text);
-        text_fit(r,rx,144,sw-rx-18,render_side_rgb(TEAM_PLAYER),b->arena?"GOLD: ARENA SPAWNS":"CAMP SPAWN AREA");
-        if(!b->arena)text_fit(r,rx,155,sw-rx-18,render_side_rgb(TEAM_ENEMY),"FORTRESS SPAWN AREA");
-        text_fit(r,rx,166,sw-rx-18,VALUE,"GOLD: PUBLIC OBJECTIVES");
+        if (description && *description) {
+            int max = (sw - rx - 18) / ui_text_width("M", 1);
+            for (int line = 0; *description && line < 6; line++) {
+                int n = (int)strlen(description);
+                if (n > max) {
+                    n = max;
+                    while (n > 0 && description[n] != ' ') n--;
+                    if (!n) n = max;
+                }
+                snprintf(text, sizeof text, "%.*s", n, description);
+                text_fit(r, rx, 61 + 12 * line, sw - rx - 18, LABEL, text);
+                description += n;
+                while (*description == ' ') description++;
+            }
+        } else {
+            int max=(sw-rx-18)/ui_text_width("M",1),cut=(int)strlen(rule);if(cut>max){cut=max;while(cut>0&&rule[cut]!=' ')cut--;if(!cut)cut=max;}
+            snprintf(text,sizeof text,"%.*s",cut,rule);text_fit(r,rx,59,sw-rx-18,LABEL,text);
+            text_fit(r,rx,69,sw-rx-18,LABEL,rule+cut+(rule[cut]==' '));
+            if(b->lives==MATCH_UNLIMITED_LIVES)snprintf(text,sizeof text,"%d MIN / UNLIMITED TANKS",(b->seconds+59)/60);
+            else snprintf(text,sizeof text,"%d MIN / %d TANKS",(b->seconds+59)/60,b->lives);
+            text_fit(r,rx,91,sw-rx-18,VALUE,text);
+            text_fit(r,rx,104,sw-rx-18,LABEL,b->time_rule==TIME_RULE_DRAW?"TIME UP: DRAW":"TIME UP: MOST POINTS WINS");
+            snprintf(text,sizeof text,"%d X %d TILES / %s",b->width,b->height,biome_name((Biome)b->biome));
+            text_fit(r,rx,119,sw-rx-18,DIM,text);
+            text_fit(r,rx,144,sw-rx-18,render_side_rgb(TEAM_PLAYER),b->arena?"GOLD: ARENA SPAWNS":"CAMP SPAWN AREA");
+            if(!b->arena)text_fit(r,rx,155,sw-rx-18,render_side_rgb(TEAM_ENEMY),"FORTRESS SPAWN AREA");
+            text_fit(r,rx,166,sw-rx-18,VALUE,"GOLD: PUBLIC OBJECTIVES");
+        }
         text_fit(r,16,180,sw-32,DIM,"HIDDEN FLAG POSITIONS STAY CONCEALED");
     }
-    if(input_pad_count() && input_active_device()>=DEV_PAD1)snprintf(text,sizeof text,"%s / %s: BACK TO LOBBY",input_select_name(-1),input_back_name(-1));
+    if (description) {
+        if (input_pad_count() && input_active_device() >= DEV_PAD1)
+            snprintf(text, sizeof text, "%s: START    %s: LEAVE", input_select_name(-1), input_back_name(-1));
+        else snprintf(text, sizeof text, "ENTER: START MISSION    ESC: LEAVE");
+    } else if(input_pad_count() && input_active_device()>=DEV_PAD1)snprintf(text,sizeof text,"%s / %s: BACK TO LOBBY",input_select_name(-1),input_back_name(-1));
     else snprintf(text,sizeof text,"ENTER / ESC: BACK TO LOBBY");
     text_fit(r,16,sh-25,sw-32,LABEL,text);
 }
@@ -617,7 +637,7 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
         for(int row=0;row<6;row++) {int y=40+row*22;Rgb fg=ui_focus(r,16,y-3,sw-32,18,p->row==row,1);admin_panel_value(p,row,value,sizeof value);ui_text(r,20,y,1,fg,row==2&&p->action>=6?"PAGE":labels[row]);text_fit(r,104,y,sw-126,fg,value);}
         text_fit(r,18,sh-42,sw-36,LABEL,p->status);text_fit(r,18,sh-23,sw-36,DIM,"ARROWS CHANGE  SELECT CONFIRM  BACK CANCEL");return;
     }
-    if(ui->briefing){lobby_brief_draw(r,c,sw,sh);return;}
+    if(ui->briefing){tactical_brief_draw(r,c->brief_ready ? &c->briefing : NULL,NULL,sw,sh);return;}
     if (ui->diagnostics) {
         char report[1600], *line, *next;
         int y = 33, button;

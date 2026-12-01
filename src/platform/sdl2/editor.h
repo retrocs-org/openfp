@@ -10,6 +10,8 @@
 #include "platform/sdl2/theme.h"
 #include <SDL.h>
 
+enum { ED_RIVER_DRAFT = 4 };
+
 enum { ED_NOTHING, ED_QUIT, ED_SAVED, ED_PLAY, ED_SHARE, ED_CLOUD_BACKUP, ED_CLOUD_LIBRARY, ED_PLAY_HERE };   /* PLAY_HERE: from the cursor (cx, cy) */
 
 typedef struct {
@@ -28,6 +30,8 @@ typedef struct {
     int paste, paste_valid, paste_x, paste_y, symmetry, validation_pending, bot_open, bot_row;
     MapSelection selection;
     MapShape shape;
+    MapRiverPoint river[MAP_RIVER_WAYPOINTS];
+    int river_count, river_banks, river_x, river_y, river_width, river_move;
     int selected, shape_stage, shape_valid, shape_tile, heat_refresh, paste_move, bot_page, heatmap,
         heat_baseline, heat_stale;
     char      name[64], path[1024];  /* path: where it saves ("" = a new file in your maps folder) */
@@ -71,6 +75,7 @@ void editor_scroll(Editor *e, int dx, int dy);   /* the right stick: the cursor 
 
 /* text: an .ofpmap to edit, or NULL for an empty Large map */
 void editor_open(Editor *e, Game *g, const char *text, const char *path, int user, uint32_t seed, int biome);
+int editor_playtest_step(Editor *e, unsigned ticks);
 /* nav: arrows / pad; key: SDL keycode pressed this frame (0 = none);
  * mouse in logical screen coordinates, buttons as SDL_BUTTON masks, wheel steps */
 int  editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons, int wheel);

@@ -17,12 +17,12 @@
 #include "platform/sdl2/render.h"
 #include "platform/sdl2/ui.h"
 
-enum { K_TILE, K_STRUCT, K_ERASE, K_SHORE, K_PATH, K_SMOOTH };   /* (K_SHORE: deep water ringed with shallow; K_PATH: a road from A to B) */
+enum { K_TILE, K_STRUCT, K_ERASE, K_SHORE, K_PATH, K_SMOOTH, K_RIVER };   /* (K_SHORE: deep water ringed with shallow; K_PATH: a road from A to B) */
 enum { TOOL_SAND, TOOL_ROAD, TOOL_WATER, TOOL_ROCK, TOOL_BUSH, TOOL_WALL, TOOL_RUBBLE,
        TOOL_TOWER, TOOL_BUNKER, TOOL_DEPOT, TOOL_BARRACKS, TOOL_DOME, TOOL_HQ, TOOL_AID, TOOL_POW,
        TOOL_RADAR, TOOL_POWER, TOOL_WAREHOUSE, TOOL_HELIPAD, TOOL_MG, TOOL_TWIN, TOOL_CANNON,
        TOOL_ROCKET, TOOL_HEAVY, TOOL_MORTAR, TOOL_CANOPY, TOOL_GATE_H,
-       TOOL_GATE_V, TOOL_FLAG, TOOL_GARAGE, TOOL_ICE, TOOL_OIL, TOOL_CRATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_BRIDGE, TOOL_PATH, TOOL_SMOOTH, TOOL_WRECK, TOOL_ERASE };
+       TOOL_GATE_V, TOOL_FLAG, TOOL_GARAGE, TOOL_ICE, TOOL_OIL, TOOL_CRATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_BRIDGE, TOOL_PATH, TOOL_SMOOTH, TOOL_WRECK, TOOL_ERASE, TOOL_RIVER };
 static const struct { const char *name; int kind, v; } tools[] = {
     { "SAND", K_TILE, TILE_SAND }, { "ROAD", K_TILE, TILE_ROAD }, { "WATER", K_TILE, TILE_WATER },
     { "ROCK", K_TILE, TILE_ROCK }, { "BUSHES", K_TILE, TILE_TREE }, { "WALL", K_TILE, TILE_WALL },
@@ -37,11 +37,12 @@ static const struct { const char *name; int kind, v; } tools[] = {
     { "GATE V", K_STRUCT, ST_GATE_V }, { "FLAG BASE", K_STRUCT, ST_FLAGHOUSE }, { "GARAGE", K_STRUCT, ST_GARAGE }, { "ICE", K_TILE, TILE_ICE }, { "OIL SPILL", K_TILE, TILE_OIL }, { "CRATER", K_TILE, TILE_CRATER },
     { "SHALLOW", K_TILE, TILE_SHALLOW }, { "SHORE", K_SHORE, TILE_WATER }, { "BRIDGE", K_TILE, TILE_BRIDGE },
     { "PATH", K_PATH, TILE_ROAD }, { "SMOOTH", K_SMOOTH, 0 }, { "WRECKED BRIDGE", K_TILE, TILE_WRECK }, { "ERASE", K_ERASE, 0 },
+    { "RIVER", K_RIVER, TILE_WATER },
 };
 enum { TOOL_TOP = 46, TOOL_ROW = 18, TOOLS_VISIBLE = 5, SIDEBAR_X = 289, BAR_Y = 199 };
 enum { CAT_GROUND, CAT_ROADS, CAT_NATURE, CAT_BASE, CATEGORY_COUNT };
 enum { BAR_MAP, BAR_AREA, BAR_TIME, BAR_WEATHER, BAR_DETAILS, BAR_COUNT };
-static const uint8_t ground[] = { TOOL_SAND, TOOL_WATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_ICE, TOOL_CRATER, TOOL_ERASE };
+static const uint8_t ground[] = { TOOL_SAND, TOOL_WATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_ICE, TOOL_CRATER, TOOL_ERASE, TOOL_RIVER };
 static const uint8_t roads[] = { TOOL_ROAD, TOOL_RUBBLE, TOOL_OIL, TOOL_BRIDGE, TOOL_PATH, TOOL_WRECK };
 static const uint8_t nature[] = { TOOL_ROCK, TOOL_BUSH, TOOL_CANOPY, TOOL_SMOOTH };
 static const uint8_t base[] = { TOOL_WALL, TOOL_GATE_H, TOOL_GATE_V, TOOL_GARAGE, TOOL_FLAG, TOOL_HQ,
@@ -85,7 +86,7 @@ static void canvas_camera(const Editor *e, int *x, int *y) {
 static void undo_push(Editor *e);
 static MapPlaytest *bot_test, *bot_baseline;
 static int bot_saved_snapshot;
-static MapShapeMask shape_mask;
+static MapShapeMask shape_mask, river_banks_mask;
 static MapCoverage coverage_map;
 /* TEST & VALIDATE's choices: kept while the game runs (opening another map keeps them) */
 static struct { int team, allies, foes, level; } test_opts = { TEAM_PLAYER, 0, 1, AI_NORMAL };
@@ -133,6 +134,7 @@ static int category_tools(const Editor *e, uint8_t *list)
         int tool = categories[e->category].tools[i];
         int classic = e->g->biome == BIOME_CLASSIC || (e->g->map.custom_bases && e->g->map.mode == MAP_MODE_CLASSIC);
         if (tools[tool].kind == K_TILE && !map_surface_allowed((Biome)e->g->biome, classic, (TileType)tools[tool].v)) continue;
+        if (tool == TOOL_RIVER && !map_surface_allowed((Biome)e->g->biome, classic, TILE_WATER)) continue;
         if (tools[tool].kind == K_SHORE && !map_surface_allowed((Biome)e->g->biome, classic, TILE_SHALLOW)) continue;
         if (tool == TOOL_GARAGE && !e->g->map.custom_bases) continue;
         if (tool == TOOL_FLAG && e->g->map.custom_bases && !map_mode_has_flags(e->g->map.mode)) continue;
@@ -146,6 +148,7 @@ static void select_tool(Editor *e, int index)
     uint8_t list[sizeof base];
     int n = category_tools(e, list);
     if (index < 0 || index >= n) return;
+    if (e->shape_stage == ED_RIVER_DRAFT && list[index] != TOOL_RIVER) e->shape_stage = 0;
     e->tool = list[index];
     if (index < e->first_tool) e->first_tool = index;
     if (index >= e->first_tool + TOOLS_VISIBLE) e->first_tool = index - TOOLS_VISIBLE + 1;
@@ -635,6 +638,56 @@ static void paste_confirm(Editor *e) {
     }
 }
 
+static void river_point(Editor *e)
+{
+    if (e->shape_stage != ED_RIVER_DRAFT) {
+        e->shape_stage = ED_RIVER_DRAFT;
+        e->river_count = 0;
+        e->river_banks = 1;
+        e->river_move = -1;
+    }
+    if (e->river_move >= 0) {
+        e->river[e->river_move] = (MapRiverPoint){e->cx, e->cy};
+        e->river_move = -1;
+        e->shape_valid = -1;
+        e->wait_fire = 1;
+        return;
+    }
+    int n = e->river_count;
+    if (n && e->river[n - 1].x == e->cx && e->river[n - 1].y == e->cy) return;
+    if (n == MAP_RIVER_WAYPOINTS) { say(e, "RIVER WAYPOINT LIMIT REACHED"); return; }
+    e->river[n] = (MapRiverPoint){e->cx, e->cy};
+    e->river_count++;
+    e->wait_fire = 1;
+    e->shape_valid = -1;
+    if (!n) say(e, "CLICK OR FIRE TO ADD POINTS");
+}
+
+static int river_preview(Editor *e, char error[64])
+{
+    MapRiverPoint points[MAP_RIVER_WAYPOINTS];
+    int n = e->river_count;
+    memcpy(points, e->river, (size_t)n * sizeof *points);
+    if (e->river_move >= 0) points[e->river_move] = (MapRiverPoint){e->cx, e->cy};
+    else if (n < MAP_RIVER_WAYPOINTS && (points[n - 1].x != e->cx || points[n - 1].y != e->cy))
+        points[n++] = (MapRiverPoint){e->cx, e->cy};
+    return map_river_plan(&e->g->map, e->g->bases, points, n, e->brush, e->river_banks,
+                          e->symmetry, e->g->biome, &shape_mask, &river_banks_mask, error);
+}
+
+static void river_confirm(Editor *e)
+{
+    char error[64];
+    int changes = river_preview(e, error);
+    if (changes <= 0) { say(e, changes < 0 ? error : "NO TERRAIN TO CHANGE"); return; }
+    undo_push(e);
+    map_river_apply(&e->g->map, &shape_mask, &river_banks_mask);
+    e->shape_stage = 0;
+    e->dirty = 1;
+    e->wait_fire = 1;
+    say(e, "RIVER LAID - ONE UNDO STEP");
+}
+
 static void apply(Editor *e, int pressed)
 {
     int k = tools[e->tool].kind, v = tools[e->tool].v, x, y, r = e->brush - 1;
@@ -644,6 +697,10 @@ static void apply(Editor *e, int pressed)
             e->wait_fire = 1;
             e->blocked_buttons |= SDL_BUTTON(SDL_BUTTON_LEFT);
         }
+        return;
+    }
+    if (e->shape_stage == ED_RIVER_DRAFT || (k == K_RIVER && !e->shape_stage && !e->mark && !e->paste)) {
+        if (pressed) river_point(e);
         return;
     }
     if (e->shape_stage == 3) {                           /* Fill Area, armed from the menu */
@@ -1470,8 +1527,9 @@ static void overview_move(Editor *e, int dx, int dy)
     if (e->overview_y >= e->g->map.h) e->overview_y = e->g->map.h - 1;
 }
 
-static const char *const detail_labels[] = { "NAME", "DESCRIPTION", "AUTHOR", "CONTACT" };
-static const int detail_y[] = { 39, 65, 124, 150, 178 };
+enum { DETAIL_DONE = 5, DETAIL_ROWS };
+static const char *const detail_labels[DETAIL_DONE] = { "NAME", "DESCRIPTION", "AUTHOR", "CONTACT", "NEXT MISSION FILE" };
+static const int detail_y[DETAIL_ROWS] = { 39, 62, 118, 141, 164, 187 };
 
 static char *detail_field(Editor *e, int row, size_t *cap)
 {
@@ -1480,7 +1538,8 @@ static char *detail_field(Editor *e, int row, size_t *cap)
     case 0: *cap = 41; return e->name;
     case 1: *cap = sizeof d->description; return d->description;
     case 2: *cap = sizeof d->author; return d->author;
-    default: *cap = sizeof d->contact; return d->contact;
+    case 3: *cap = sizeof d->contact; return d->contact;
+    default: *cap = sizeof d->next_map; return d->next_map;
     }
 }
 
@@ -1532,7 +1591,7 @@ static void details_input(Editor *e, int key, InputBits pressed, int click, int 
     if (e->detail_edit >= 0) {
         size_t len = strlen(e->detail_draft);
         if (key == SDLK_BACKSPACE && len) e->detail_draft[len - 1] = 0;
-        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || (click && x >= 32 && x < 352 && y >= detail_y[4] && y < 194)) {
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || (click && x >= 32 && x < 352 && y >= detail_y[DETAIL_DONE] && y < 202)) {
             size_t cap;
             char *dst = detail_field(e, e->detail_edit, &cap);
             if (strcmp(dst, e->detail_draft)) {
@@ -1546,15 +1605,15 @@ static void details_input(Editor *e, int key, InputBits pressed, int click, int 
         return;
     }
     if (key == SDLK_ESCAPE || key == ED_KEY_MENU || (pressed & IN_MINE)) { e->details = 0; return; }
-    if (pressed & IN_UP) e->detail_row = (e->detail_row + 4) % 5;
-    if (pressed & IN_DOWN) e->detail_row = (e->detail_row + 1) % 5;
+    if (pressed & IN_UP) e->detail_row = (e->detail_row + DETAIL_DONE) % DETAIL_ROWS;
+    if (pressed & IN_DOWN) e->detail_row = (e->detail_row + 1) % DETAIL_ROWS;
     if (click) {
-        if (x < 32 || x >= 352 || y < detail_y[0] || y >= 194) return;
-        for (e->detail_row = 4; y < detail_y[e->detail_row]; e->detail_row--) {}
+        if (x < 32 || x >= 352 || y < detail_y[0] || y >= 202) return;
+        for (e->detail_row = DETAIL_DONE; y < detail_y[e->detail_row]; e->detail_row--) {}
     }
     if (click || (pressed & IN_FIRE) || key == SDLK_RETURN || key == SDLK_KP_ENTER) {
         size_t cap;
-        if (e->detail_row == 4) { e->details = 0; return; }
+        if (e->detail_row == DETAIL_DONE) { e->details = 0; return; }
         e->detail_edit = e->detail_row;
         snprintf(e->detail_draft, sizeof e->detail_draft, "%s", detail_field(e, e->detail_row, &cap));
         SDL_StartTextInput();
@@ -1926,6 +1985,7 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
         e->paste = e->mark = e->shape_stage = 0;
         e->wait_fire = 1;
         e->blocked_buttons |= buttons;
+        e->blocked_nav |= nav & IN_MINE;
         say(e, "SELECTION CANCELLED");
         return ED_NOTHING;
     }
@@ -1946,6 +2006,34 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
         }
         if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
             paste_confirm(e);
+            return ED_NOTHING;
+        }
+    }
+    if (!e->menu && e->shape_stage == ED_RIVER_DRAFT) {
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == ED_KEY_MENU) {
+            river_confirm(e);
+            return ED_NOTHING;
+        }
+        if (key == SDLK_BACKSPACE) {
+            if (e->river_move >= 0) e->river_move = -1;
+            else if (--e->river_count == 0) e->shape_stage = 0;
+            e->shape_valid = -1;
+            return ED_NOTHING;
+        }
+        if (key == SDLK_m) {
+            for (int i = e->river_count - 1; i >= 0; i--)
+                if (e->river[i].x == e->cx && e->river[i].y == e->cy) {
+                    e->river_move = i;
+                    e->shape_valid = -1;
+                    say(e, "MOVE THE POINT, THEN CLICK OR FIRE");
+                    return ED_NOTHING;
+                }
+            say(e, "PLACE THE CURSOR ON A RIVER POINT");
+            return ED_NOTHING;
+        }
+        if (key == SDLK_b) {
+            e->river_banks ^= 1;
+            e->shape_valid = -1;
             return ED_NOTHING;
         }
     }
@@ -2183,7 +2271,12 @@ after_menu:
     }
     if (key == SDLK_h)
         e->grid ^= 1;
-    if (wheel && !right_panel) step_tool(e, wheel > 0 ? -1 : 1);
+    if (wheel && !right_panel) {
+        if (e->shape_stage == ED_RIVER_DRAFT) {
+            if (wheel > 0 && e->brush < 5) e->brush++;
+            if (wheel < 0 && e->brush > 1) e->brush--;
+        } else step_tool(e, wheel > 0 ? -1 : 1);
+    }
 
     if (click && mx >= 314 && mx < 354 && my >= 155 && my < 195) {
         e->cx = (mx - 314) * e->g->map.w / 40;
@@ -2240,7 +2333,7 @@ after_menu:
             e->cy = (my - VIEW.y + cam_y) / tile_size(e);
         }
         if (e->drag && (up & pan)) {
-            if ((up & SDL_BUTTON(SDL_BUTTON_RIGHT)) && e->drag_moved < 4 && e->mouse_tile) {
+            if ((up & SDL_BUTTON(SDL_BUTTON_RIGHT)) && e->drag_moved < 4 && e->mouse_tile && e->shape_stage != ED_RIVER_DRAFT) {
                 int t = e->tool;                                  /* a plain right click: erase */
                 e->tool = TOOL_ERASE;
                 apply(e, 1);
@@ -2475,7 +2568,7 @@ static void details_draw(SDL_Renderer *r, const HudColors *c, Editor *e)
     ui_backdrop(r, 0, 0, 384, 216);
     ui_panel(r, 22, 8, 340, 200);
     ui_text_bold(r, 35, 20, 1, c->value, "MAP DETAILS");
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < DETAIL_DONE; i++) {
         size_t cap, len;
         const char *value = i == e->detail_edit ? e->detail_draft : detail_field(e, i, &cap);
         int line, lines = i == 1 ? 5 : 1;
@@ -2492,10 +2585,12 @@ static void details_draw(SDL_Renderer *r, const HudColors *c, Editor *e)
             value += n;
         }
     }
-    ui_box(r, 32, detail_y[4], 320, 16);
-    ui_text(r, 38, detail_y[4] + 4, 1, e->detail_row == 4 ? c->value : UI_WHITE,
+    ui_box(r, 32, detail_y[DETAIL_DONE], 320, 16);
+    ui_text(r, 38, detail_y[DETAIL_DONE] + 4, 1, e->detail_row == DETAIL_DONE ? c->value : UI_WHITE,
             e->detail_edit >= 0 ? "APPLY FIELD" : "DONE");
-    ui_text(r, 34, 195, 1, UI_GREY, e->detail_edit >= 0 ? "ENTER APPLY   ESC CANCEL" : "CONTACT IS PUBLIC WHEN UPLOADED");
+    const char *hint = e->detail_row == 4 ? "USE THE NEXT MAP FILE NAME, OR LEAVE EMPTY" :
+                                           "CONTACT IS PUBLIC WHEN UPLOADED";
+    ui_text(r, 34, 204, 1, UI_GREY, e->detail_edit >= 0 ? "ENTER APPLY   ESC CANCEL" : hint);
 }
 
 static void editor_overview_draw(SDL_Renderer *r, const HudColors *c, const Editor *e)
@@ -2898,14 +2993,25 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
             SDL_SetRenderDrawColor(r, e->shape_valid ? 90 : 255, e->shape_valid ? 230 : 70, 100, 130);
             for (int yy = cam_y / ts; yy < e->g->map.h && yy * ts < cam_y + VIEW.h; yy++)
                 for (int xx = cam_x / ts; xx < e->g->map.w && xx * ts < cam_x + VIEW.w; xx++)
-                    if (map_shape_has(&shape_mask, xx, yy)) {
+                    if (map_shape_has(&shape_mask, xx, yy) ||
+                        (e->shape_stage == ED_RIVER_DRAFT && map_shape_has(&river_banks_mask, xx, yy))) {
                         SDL_Rect tile = {VIEW.x + xx * ts - cam_x, VIEW.y + yy * ts - cam_y, ts, ts};
-                        render_editor_art(r, st, e->shape_tile, 0, &tile, 170);
+                        int preview = e->shape_tile;
+                        if (e->shape_stage == ED_RIVER_DRAFT)
+                            preview = map_shape_has(&shape_mask, xx, yy) ? TILE_WATER : TILE_SHALLOW;
+                        render_editor_art(r, st, preview, 0, &tile, 170);
                         SDL_SetRenderDrawColor(r, e->shape_valid ? 90 : 255, e->shape_valid ? 230 : 70, 100,
                                                100);
                         SDL_RenderFillRect(r, &tile);
                     }
             SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+            if (e->shape_stage == ED_RIVER_DRAFT)
+                for (int i = 0; i < e->river_count; i++) {
+                    int point_x = i == e->river_move ? e->cx : e->river[i].x;
+                    int point_y = i == e->river_move ? e->cy : e->river[i].y;
+                    ui_fill(r, VIEW.x + point_x * ts + ts / 2 - cam_x - 2,
+                            VIEW.y + point_y * ts + ts / 2 - cam_y - 2, 4, 4, UI_WHITE);
+                }
         }
         if (e->mark) {
             int x0 = e->cx < e->mark_x ? e->cx : e->mark_x, y0 = e->cy < e->mark_y ? e->cy : e->mark_y;
@@ -2977,7 +3083,7 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
                 SDL_Rect icon = {297, y, 16, 16};
                 int type = tools[ti].v;
                 render_editor_art(r, st, tools[ti].kind == K_TILE ? type : tools[ti].kind == K_SHORE ? TILE_SHALLOW :
-                                  tools[ti].kind == K_PATH ? TILE_ROAD : tools[ti].kind == K_SMOOTH ? TILE_TREE : TILE_SAND,
+                                  tools[ti].kind == K_RIVER ? TILE_WATER : tools[ti].kind == K_PATH ? TILE_ROAD : tools[ti].kind == K_SMOOTH ? TILE_TREE : TILE_SAND,
                                   tools[ti].kind == K_STRUCT ? type : 0, &icon, 255);
                 snprintf(buf, sizeof buf, "%.7s", ti == TOOL_SHALLOW && e->g->biome == BIOME_VOLCANIC ? "CRUST" : tools[ti].name);
                 ui_text(r, 315, y + 4, 1, ti == e->tool ? c->value : UI_WHITE, buf);
@@ -2991,6 +3097,9 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
         } else if (k == K_SHORE) {
             snprintf(buf, sizeof buf, "B%d SHORE %d", e->brush, editor_shore_width(e->brush));
             ui_text(r, 296, 140, 1, c->value, buf);
+        } else if (k == K_RIVER) {
+            snprintf(buf, sizeof buf, "RIVER %d", e->brush);
+            ui_text(r, 296, 140, 1, c->value, buf);
         } else if (k == K_PATH || k == K_SMOOTH) {
             snprintf(buf, sizeof buf, k == K_PATH ? "PATH %d WIDE" : "SMOOTH %d", e->brush);
             ui_text(r, 296, 140, 1, c->value, buf);
@@ -2999,6 +3108,11 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
     if (e->inspector) {
         ui_box(r, 8, BAR_Y, 369, 14);
         ui_text(r, 19, BAR_Y + 4, 1, UI_WHITE, "INSPECT OBJECTS   FIRE:SELECT   MINE:DONE");
+    } else if (e->shape_stage == ED_RIVER_DRAFT) {
+        ui_box(r, 8, BAR_Y, 369, 14);
+        ui_text(r, 13, BAR_Y + 4, 1, UI_WHITE,
+                e->river_banks ? "ENTER/START: LAY   M: MOVE   B/X: BANKS ON" :
+                                 "ENTER/START: LAY   M: MOVE   B/X: BANKS OFF");
     } else {
         {
             int allow_weather = editor_weather_allowed(e);
@@ -3094,6 +3208,15 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
         e->paste_y = e->cy;
         say(e, e->paste_valid ? "READY TO PASTE" : error);
     }
+    if (e->shape_stage == ED_RIVER_DRAFT &&
+        (e->river_x != e->cx || e->river_y != e->cy || e->river_width != e->brush ||
+         e->shape_valid < 0 || history.current != before)) {
+        char error[64];
+        e->river_x = e->cx;
+        e->river_y = e->cy;
+        e->river_width = e->brush;
+        e->shape_valid = river_preview(e, error) > 0;
+    }
     if (e->shape_stage == 3 &&
         (e->shape.x1 != e->cx || e->shape.y1 != e->cy || e->shape_valid < 0 || history.current != before)) {
         char error[64];                                  /* Fill Area: the region under the cursor, live */
@@ -3137,17 +3260,22 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
     if (bot_test && !bot_done) {
         Uint32 began = SDL_GetTicks();
         for (int work = 0; work < 64 && SDL_GetTicks() - began < 4; work++)
-            if (map_playtest_step(bot_test, 1)) {
-                bot_done = 1;
-                MapPlaytestStats stats;
-                map_playtest_stats(bot_test, &stats);
-                say(e, stats.failed ? stats.error : "BOT TEST COMPLETE - EXPORT THE REPORT");
-                break;
-            }
+            if (editor_playtest_step(e, 1)) break;
     }
     if (result == ED_QUIT)
         bot_clear();
     return result;
+}
+
+int editor_playtest_step(Editor *e, unsigned ticks)
+{
+    MapPlaytestStats stats;
+    if (!bot_test || bot_done) return 1;
+    if (!map_playtest_step(bot_test, ticks)) return 0;
+    bot_done = 1;
+    map_playtest_stats(bot_test, &stats);
+    say(e, stats.failed ? stats.error : "BOT TEST COMPLETE - EXPORT THE REPORT");
+    return 1;
 }
 
 static void bot_start(Editor *e, unsigned pairs) {
@@ -3988,6 +4116,11 @@ static void trig_summary(const Map *m, int i, char *out, size_t cap)
         snprintf(what, sizeof what, "BUILD %s %u,%u", name, t->ax, t->ay);
         break;
     case TRIGA_WEATHER: snprintf(what, sizeof what, "%s", weather_label(t->aval)); break;
+    case TRIGA_ATTACK: case TRIGA_DEFEND: case TRIGA_PATROL:
+        upper_copy(name, sizeof name, trigger_action_names[t->act]);
+        if (t->act == TRIGA_PATROL) snprintf(what, sizeof what, "%s Z%u TO Z%u", name, t->aval, t->ax);
+        else snprintf(what, sizeof what, "%s Z%u", name, t->aval);
+        break;
     case TRIGA_WIN: snprintf(what, sizeof what, "%s WINS", side_words[t->act_side & 1]); break;
     default: snprintf(what, sizeof what, "A DRAW"); break;
     }
@@ -4029,7 +4162,8 @@ static int trig_field(const Editor *e, int f, char *label, char *value)
     case TF_REPEAT: strcpy(label, "REPEAT"); strcpy(value, t->repeat ? "EACH TIME" : "ONCE"); return 1;
     case TF_DO: {
         static const char *const acts[TRIG_ACTIONS] = {"SHOW A MESSAGE", "DESTROY AT A TILE", "DESTROY A ZONE",
-                                                       "BUILD", "CHANGE THE WEATHER", "A SIDE WINS", "A DRAW"};
+                                                       "BUILD", "CHANGE THE WEATHER", "A SIDE WINS", "A DRAW",
+                                                       "BOTS ATTACK", "BOTS DEFEND", "BOTS PATROL"};
         strcpy(label, "DO"); strcpy(value, acts[t->act % TRIG_ACTIONS]);
         return 1;
     }
@@ -4037,7 +4171,8 @@ static int trig_field(const Editor *e, int f, char *label, char *value)
         switch (t->act) {
         case TRIGA_MESSAGE: strcpy(label, "FOR"); strcpy(value, side_words[t->act_side % TRIG_SIDES]); return 1;
         case TRIGA_DESTROY: strcpy(label, "AT"); sprintf(value, "%u,%u  FIRE: PICK", t->ax, t->ay); return 1;
-        case TRIGA_DESTROY_ZONE: strcpy(label, "ZONE"); sprintf(value, "%u%s", t->aval, t->aval >= 1 && t->aval <= MAP_ZONES && m->zones[t->aval - 1].used ? "" : " (NOT SET)"); return 1;
+        case TRIGA_DESTROY_ZONE: case TRIGA_ATTACK: case TRIGA_DEFEND: case TRIGA_PATROL:
+            strcpy(label, t->act == TRIGA_PATROL ? "FIRST ZONE" : "ZONE"); sprintf(value, "%u%s", t->aval, t->aval >= 1 && t->aval <= MAP_ZONES && m->zones[t->aval - 1].used ? "" : " (NOT SET)"); return 1;
         case TRIGA_BUILD: strcpy(label, "BUILDING"); upper_copy(value, 24, struct_info[trigger_buildable(t->aval) ? t->aval : ST_TOWER].name); return 1;
         case TRIGA_WEATHER: strcpy(label, "WEATHER"); strcpy(value, weather_label(t->aval)); return 1;
         case TRIGA_WIN: strcpy(label, "WINNER"); strcpy(value, side_words[t->act_side & 1]); return 1;
@@ -4051,9 +4186,17 @@ static int trig_field(const Editor *e, int f, char *label, char *value)
             upper_copy(value, 40, text);
             return 1;
         }
+        if (t->act >= TRIGA_ATTACK && t->act < TRIG_ACTIONS) {
+            strcpy(label, "BOTS"); strcpy(value, side_words[t->act_side % TRIG_SIDES]); return 1;
+        }
         if (t->act == TRIGA_BUILD) { strcpy(label, "FOR"); strcpy(value, t->act_side == TRIG_SIDE_ANY ? "INDEPENDENT" : side_words[t->act_side]); return 1; }
         return 0;
     case TF_A3:
+        if (t->act == TRIGA_PATROL) {
+            strcpy(label, "SECOND ZONE");
+            sprintf(value, "%u%s", t->ax, t->ax >= 1 && t->ax <= MAP_ZONES && m->zones[t->ax - 1].used ? "" : " (NOT SET)");
+            return 1;
+        }
         if (t->act != TRIGA_BUILD) return 0;
         strcpy(label, "AT"); sprintf(value, "%u,%u  FIRE: PICK", t->ax, t->ay);
         return 1;
@@ -4089,7 +4232,14 @@ static void trig_defaults(Editor *e, MapTrigger *t, int condition_changed)
     switch (t->act) {
     case TRIGA_MESSAGE: if (!t->text[0]) snprintf(t->text, sizeof t->text, "Something happens"); break;
     case TRIGA_DESTROY: t->ax = (uint8_t)e->cx; t->ay = (uint8_t)e->cy; break;
-    case TRIGA_DESTROY_ZONE: t->aval = (uint8_t)first_zone(m); break;
+    case TRIGA_DESTROY_ZONE: case TRIGA_ATTACK: case TRIGA_DEFEND: case TRIGA_PATROL:
+        t->aval = (uint8_t)first_zone(m);
+        if (t->act == TRIGA_PATROL) {
+            t->ax = t->aval == 1 ? 2 : 1;
+            for (int z = 1; z <= MAP_ZONES; z++)
+                if (z != t->aval && m->zones[z - 1].used) { t->ax = (uint8_t)z; break; }
+        }
+        break;
     case TRIGA_BUILD: t->aval = ST_T_CANNON; t->act_side = TRIG_SIDE_FORTRESS; t->ax = (uint8_t)e->cx; t->ay = (uint8_t)e->cy; break;
     case TRIGA_WEATHER: t->aval = (uint8_t)weather_step((Biome)e->g->biome, WEATHER_CLEAR, 1, 0); break;
     case TRIGA_WIN: t->act_side = TRIG_SIDE_CAMP; break;
@@ -4158,7 +4308,11 @@ static void trig_change(Editor *e, int f, int d)
     case TF_DO: t->act = (uint8_t)cycle(t->act, 0, TRIG_ACTIONS - 1, step); trig_defaults(e, t, 0); break;
     case TF_A1:
         if (t->act == TRIGA_MESSAGE) t->act_side = (uint8_t)cycle(t->act_side, 0, TRIG_SIDES - 1, step);
-        else if (t->act == TRIGA_DESTROY_ZONE) t->aval = (uint8_t)cycle(t->aval, 1, MAP_ZONES, step);
+        else if (t->act == TRIGA_DESTROY_ZONE || t->act >= TRIGA_ATTACK) {
+            t->aval = (uint8_t)cycle(t->aval, 1, MAP_ZONES, step);
+            if (t->act == TRIGA_PATROL && t->aval == t->ax)
+                t->aval = (uint8_t)cycle(t->aval, 1, MAP_ZONES, step);
+        }
         else if (t->act == TRIGA_WIN) t->act_side ^= 1;
         else if (t->act == TRIGA_WEATHER) t->aval = (uint8_t)weather_step((Biome)e->g->biome, t->aval, step, 0);
         else if (t->act == TRIGA_BUILD) {
@@ -4168,7 +4322,13 @@ static void trig_change(Editor *e, int f, int d)
         }
         break;
     case TF_A2:
-        if (t->act == TRIGA_BUILD) t->act_side = (uint8_t)cycle(t->act_side, 0, TRIG_SIDES - 1, step);
+        if (t->act == TRIGA_BUILD || t->act >= TRIGA_ATTACK) t->act_side = (uint8_t)cycle(t->act_side, 0, TRIG_SIDES - 1, step);
+        break;
+    case TF_A3:
+        if (t->act == TRIGA_PATROL) {
+            t->ax = (uint8_t)cycle(t->ax, 1, MAP_ZONES, step);
+            if (t->ax == t->aval) t->ax = (uint8_t)cycle(t->ax, 1, MAP_ZONES, step);
+        }
         break;
     }
     e->dirty = 1;

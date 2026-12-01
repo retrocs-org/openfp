@@ -182,6 +182,16 @@ static int parse_trigger(MapTrigger *t, const char *q)
         t->act_side = (uint8_t)v;
         return 0;
     case TRIGA_DRAW: return 0;
+    case TRIGA_ATTACK: case TRIGA_DEFEND: case TRIGA_PATROL:
+        if ((v = read_side(&q, 1)) < 0) return -1;
+        t->act_side = (uint8_t)v;
+        if (!read_number(&q, 1, MAP_ZONES, &v)) return -1;
+        t->aval = (uint8_t)v;
+        if (t->act == TRIGA_PATROL) {
+            if (!read_number(&q, 1, MAP_ZONES, &v2) || v == v2) return -1;
+            t->ax = (uint8_t)v2;
+        }
+        return 0;
     default: return -1;
     }
 }
@@ -224,6 +234,15 @@ static int near_base(const Base bases[2], int type, int x, int y)
         if (x + si->w > b->x0 - 2 && x < b->x1 + 3 && y + si->h > b->y0 - 2 && y < b->y1 + 7) return 1;
     }
     return 0;
+}
+
+/* Base generators own the compound itself. Decorative towers can stand beside its exit road. */
+static int saved_tower(const Base bases[2], int x, int y)
+{
+    for (int i = 0; i < 2; i++)
+        if (x >= bases[i].x0 && x <= bases[i].x1 && y >= bases[i].y0 && y <= bases[i].y1)
+            return 0;
+    return near_base(bases, ST_TOWER, x, y);
 }
 
 /* Imported maps retain their original terrain. Each side gets one garage;
@@ -514,6 +533,8 @@ static int mapfile_load_impl(Map *m, Base bases[2], Biome *biome, char *name, in
             read_detail(music, sizeof music, p + 6);
         } else if (!tiles && starts(p, "description=")) {
             read_detail(m->details.description, sizeof m->details.description, p + 12);
+        } else if (!tiles && starts(p, "next_map=")) {
+            read_detail(m->details.next_map, sizeof m->details.next_map, p + 9);
         } else if (!tiles && starts(p, "author=")) {
             read_detail(m->details.author, sizeof m->details.author, p + 7);
         } else if (!tiles && starts(p, "contact=")) {
@@ -706,7 +727,11 @@ static int mapfile_load_impl(Map *m, Base bases[2], Biome *biome, char *name, in
                         if (x <= bases[k].spawn_tx && x + struct_info[type].w > bases[k].spawn_tx &&
                             y <= bases[k].spawn_ty + 2 && y + struct_info[type].h > bases[k].spawn_ty + 2) break;
                     if (k < 2) continue;
-                } else if (near_base(bases, type, x, y)) continue;
+                } else if (near_base(bases, type, x, y)) {
+                    /* Round-tripping can place a generated decorative tower in the legacy camp margin. */
+                    while (*q == ' ' || *q == '\t') q++;
+                    if (type != ST_TOWER || !saved_tower(bases, x, y) || line_end(q) - q != 5 || !starts(q, "saved")) continue;
+                }
                 int placed = map_place_structure(m, (StructType)type, x, y, team);
                 Base *base = &bases[team & 1];
                 if (garage_bases && placed >= 0 && type == ST_FLAGHOUSE && base->flag_house < 0 &&
@@ -760,6 +785,7 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
     PUTS("OFPMAP 1");
     PUT_FIELD("\nname=", name && name[0] ? name : "Untitled");
     if (m->details.description[0]) PUT_FIELD("\ndescription=", m->details.description);
+    if (m->details.next_map[0]) PUT_FIELD("\nnext_map=", m->details.next_map);
     if (m->details.author[0]) PUT_FIELD("\nauthor=", m->details.author);
     if (m->details.contact[0]) PUT_FIELD("\ncontact=", m->details.contact);
     PUTS("\nbiome=");
@@ -846,10 +872,15 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
         const Structure *st = &m->st[i];
         if (st->type == ST_NONE || (!m->custom_bases && st->type == ST_GARAGE) || (st->hp == 0 && struct_info[st->type].hp)) continue;
         if (m->sid[st->y][st->x] != i + 1) continue;          /* built over */
-        if (!m->custom_bases && !garage_bases && (inside_base(&bases[0], st->x, st->y) || inside_base(&bases[1], st->x, st->y))) continue;
+        int generated_bases = !m->custom_bases && !m->arena && !garage_bases;
+        int outside_tower = generated_bases && st->type == ST_TOWER && saved_tower(bases, st->x, st->y);
+        if (generated_bases && !outside_tower &&
+            (inside_base(&bases[0], st->x, st->y) || inside_base(&bases[1], st->x, st->y))) continue;
         PUTS("struct="); PUTS(struct_info[st->type].name);
         PUTS(st->team == TEAM_INDEPENDENT ? " independent " : st->team == TEAM_PLAYER ? " player " : " enemy ");
-        PUTI(st->x); PUT(' '); PUTI(st->y); PUT('\n');
+        PUTI(st->x); PUT(' '); PUTI(st->y);
+        if (outside_tower) PUTS(" saved");
+        PUT('\n');
     }
     PUTS("end\n");
     out[n] = 0;
@@ -880,6 +911,11 @@ PUTS(trigger_condition_names[t->cond]);
     case TRIGA_WEATHER: PUTS("weather "); PUTS(weather_name(t->aval)); break;
     case TRIGA_WIN: PUTS("win "); PUTS(trigger_side_names[t->act_side & 1]); break;
     case TRIGA_DRAW: PUTS("draw"); break;
+    case TRIGA_ATTACK: case TRIGA_DEFEND: case TRIGA_PATROL:
+        PUTS(trigger_action_names[t->act]); PUT(' '); PUTS(trigger_side_names[t->act_side % TRIG_SIDES]);
+        PUT(' '); PUTI(t->aval);
+        if (t->act == TRIGA_PATROL) { PUT(' '); PUTI(t->ax); }
+        break;
     }
     return n;
 }

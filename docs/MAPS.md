@@ -358,6 +358,32 @@ within the editor and is cleared when leaving it. The latest current run is
 replaced by a new run; export reports you want to keep.
 See [fairness diagnostics](FAIRNESS.md) for the CLI and report details.
 
+## River brush
+
+In the SDL editor, choose **River** under Ground, or search for it with `/`.
+Click or press Fire to place waypoints. The preview includes the stretch to
+the cursor. Use **1–5**, the mouse wheel, or the controller shoulder buttons
+to set the width. Press **B** on the keyboard or **X** on the controller to
+toggle shallow banks in worlds that support them. Press **M** over a waypoint
+to move it, then click or press Fire to place it again. Backspace removes the
+last point. Enter or Start commits the preview in one undo step. Escape or
+the controller's back button cancels it. The brush respects symmetry and
+rejects routes through roads, bridges, walls, buildings, protected camp
+ground or spawns.
+
+## Local campaigns
+
+Choose a first map in **Local Game**, then open **Tools → Campaign**. With
+Random selected, the bundled two-mission campaign starts at Desert Night.
+The tactical briefing uses each map's description. Win as Camp to continue
+to the next mission. A loss or draw offers a retry.
+
+To chain your own maps, set **Next Mission File** in the editor’s **Details**
+panel. In a map file, add `next_map=second.ofpmap` before the tile section.
+Put both files in the same folder so the client can resolve the filename.
+Use `description=` for the briefing text and leave `next_map` out of the
+last map.
+
 ## Scripted events (triggers)
 
 A map can carry up to 32 triggers: when a condition comes true, an action
@@ -385,7 +411,11 @@ destroy the building or the destructible ground on a tile, or everything
 destructible in a zone (never the border, garages or helipads); build a
 structure for a side (independent: hostile to both), which waits while a tank
 or anything solid is in the way; change the weather (not in the Classic
-world; only weather the world has); let a side win; or end the match as a draw.
+world; only weather the world has); let a side win; end the match as a draw; or
+give a side's bots an attack, defend or patrol order. Attack sends them to a
+zone, then releases them to their usual objectives. Defend holds them inside
+the zone while they fight. Patrol alternates between two distinct zones.
+A new order replaces the previous one for that side.
 
 Triggers run in the shared game simulation, so every player, spectator and
 replay sees the same events, and the web site's replay viewer plays them too.
@@ -398,12 +428,16 @@ In the file, after the header and before the tiles:
 
 ```
 zone=1 40 52 10 8                         # zone 1: x y width height (tiles)
+zone=2 66 44 8 8
 trigger=time 120 -> message camp Reinforcements are coming
 trigger=enter 1 fortress repeat -> destroy 44 50
 trigger=destroyed 60 20 -> build cannon fortress 70 71
 trigger=rescued camp 5 -> weather storm
 trigger=kills fortress 3 -> win fortress
 trigger=after 2 30 -> destroy zone 1      # 30 s after trigger 2 (numbered from 1, in order)
+trigger=time 20 -> attack camp 1
+trigger=time 45 -> defend fortress 1
+trigger=time 60 -> patrol fortress 1 2
 trigger=time 900 -> draw
 ```
 

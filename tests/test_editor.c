@@ -188,7 +188,8 @@ static int check_custom(void)
     detail(75, "Control the crossings.");
     detail(130, "Editor Test");
     detail(157, "maps@example.org");
-    click(52, 184);
+    detail(172, "river-watch-next.ofpmap");
+    click(52, 193);
     ok &= !e.details && !strcmp(g.map.details.contact, "maps@example.org");
     click(164, 206); click(247, 206);
     ok &= !e.show_time && e.show_weather && g.map.time == TIME_DAY;
@@ -534,8 +535,7 @@ static int new_tools_test(void) {
     key(SDLK_ESCAPE);
     click(62, 145);
     press(IN_FIRE);
-    for (int i = 0; i < 5000; i++)
-        key(0);
+    for (int i = 0; i < 5000 && !editor_playtest_step(&e, 64); i++) {}
     for (int i = 0; i < 4; i++)
         press(IN_DOWN);
     press(IN_FIRE);
@@ -558,8 +558,7 @@ static int new_tools_test(void) {
     key(SDLK_ESCAPE);
     click(62, 145);
     press(IN_FIRE);
-    for (int i = 0; i < 5000; i++)
-        key(0);
+    for (int i = 0; i < 5000 && !editor_playtest_step(&e, 64); i++) {}
     for (int i = 0; i < 4; i++)
         press(IN_DOWN);
     press(IN_FIRE);
@@ -1151,9 +1150,55 @@ static int check_path_smooth(void)
     return ok;
 }
 
+static int check_river(void)
+{
+    int ok = 1;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    for (int y = 48; y <= 75; y++)
+        for (int x = 48; x <= 75; x++)
+            map_set(&g.map, x, y, TILE_SAND);
+    key(SDLK_SLASH); editor_text(&e, "river"); key(SDLK_RETURN);
+    ok &= !strcmp(e.msg, "RIVER");
+    at(52, 54, SDLK_2); press(IN_FIRE);
+    at(65, 54, 0); press(IN_FIRE);
+    at(65, 65, 0);
+    ok &= e.shape_valid && g.map.type[54][62] == TILE_SAND;
+    key(SDLK_RETURN);
+    ok &= g.map.type[54][62] == TILE_WATER && g.map.type[53][62] == TILE_WATER &&
+          g.map.type[52][62] == TILE_SHALLOW && g.map.type[63][65] == TILE_WATER;
+    key(SDLK_u);
+    ok &= g.map.type[54][62] == TILE_SAND && g.map.type[52][62] == TILE_SAND &&
+          g.map.type[63][65] == TILE_SAND;
+    key(SDLK_r);
+    ok &= g.map.type[63][65] == TILE_WATER;
+    key(SDLK_u);
+    map_set(&g.map, 61, 54, TILE_ROAD);
+    key(SDLK_SLASH); editor_text(&e, "river"); key(SDLK_RETURN);
+    at(52, 54, SDLK_1); press(IN_FIRE);
+    at(65, 54, 0); key(SDLK_RETURN);
+    ok &= e.shape_stage && !e.shape_valid && g.map.type[54][61] == TILE_ROAD &&
+          g.map.type[54][52] == TILE_SAND;
+    at(52, 62, 0); press(IN_FIRE);
+    key(SDLK_BACKSPACE);
+    at(52, 54, SDLK_m);
+    at(52, 53, 0); press(IN_FIRE);
+    key(SDLK_b);
+    at(52, 62, 0); key(SDLK_RETURN);
+    ok &= !e.shape_stage && g.map.type[58][52] == TILE_WATER && g.map.type[58][53] == TILE_SAND;
+    at(61, 54, 0); press(IN_FIRE);
+    editor_update(&e, IN_MINE, 0, -1, -1, 0, 0);
+    editor_update(&e, IN_MINE, 0, -1, -1, 0, 0);
+    key(0);
+    ok &= !e.shape_stage && g.map.type[54][61] == TILE_ROAD;
+    printf("editor river preview, protection, width, banks and history: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 int main(void) {
     int surfaces_ok=check_surfaces();
     surfaces_ok &= check_path_smooth();
+    surfaces_ok &= check_river();
     surfaces_ok &= check_palette();
     surfaces_ok &= check_water();
     int ok = 1, k; FILE *f; size_t n;

@@ -56,6 +56,12 @@ EXPORT("ofp_tick") void ofp_tick(const unsigned char *inputs)
     game_tick(&g, in);
 }
 
+/* A replay is an observer and can see messages addressed to either side. */
+EXPORT("ofp_trigger_message") const char *ofp_trigger_message(void)
+{
+    return game_trigger_message(&g, g.trig_msg_side == TRIG_SIDE_FORTRESS ? TEAM_ENEMY : TEAM_PLAYER);
+}
+
 EXPORT("ofp_checksum") unsigned ofp_checksum(void) { return game_checksum(&g); }
 EXPORT("ofp_rules") unsigned ofp_rules(void) { return net_rules(); }     /* (the rules fingerprint: CI compares) */
 

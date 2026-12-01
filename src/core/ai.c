@@ -400,6 +400,31 @@ int game_team_order(Game *g, int leader, int kind)
     return 1;
 }
 
+static int mission_goal(Game *g, int idx, int tx, int ty, int *gx, int *gy, int *hold)
+{
+    int order = g->mission_order[g->tanks[idx].team & 1];
+    if (!order) return 0;
+    const MapTrigger *t = &g->map.triggers[order - 1];
+    AiState *a = &g->ai[idx];
+    if (t->act == TRIGA_ATTACK && a->mission_leg) return 0;
+    const MapZone *z = &g->map.zones[(a->mission_leg ? t->ax : t->aval) - 1];
+    int inside = tx >= z->x && tx < z->x + z->w && ty >= z->y && ty < z->y + z->h;
+    if (inside && t->act == TRIGA_ATTACK) {
+        a->mission_leg = 1;
+        a->repath = 0;
+        return 0;
+    }
+    if (inside && t->act == TRIGA_PATROL) {
+        a->mission_leg ^= 1;
+        a->repath = 0;
+        z = &g->map.zones[(a->mission_leg ? t->ax : t->aval) - 1];
+    }
+    *hold = inside && t->act == TRIGA_DEFEND;
+    *gx = z->x + z->w / 2;
+    *gy = z->y + z->h / 2;
+    return 1;
+}
+
 InputBits ai_think(Game *g, int idx)
 {
     Tank *t = &g->tanks[idx];
@@ -424,6 +449,7 @@ InputBits ai_think(Game *g, int idx)
     Flag *own = &g->flags[t->team & 1], *theirs = &g->flags[1 - (t->team & 1)];
     const Tank *foe = NULL;
     InputBits in = 0;
+    int hold = 0, mission = 0;
     int gx, gy, i, mode, seen = 0, tx = tile_of(t->x), ty = tile_of(t->y), a_pick, a_hill, a_cp = -1;
     const Tank *escort = NULL;                           /* (warlord: the one of ours we guard) */
     fx foe_d = 0;
@@ -656,6 +682,10 @@ InputBits ai_think(Game *g, int idx)
         if (gy >= g->map.h - 1) gy = g->map.h - 2;
         if (!seen && abs16(gx - tx) < 3 && abs16(gy - ty) < 3) return 0;
     }
+    if (mode != AIM_HOME && mode != AIM_REPAIR)
+        mission = mission_goal(g, idx, tx, ty, &gx, &gy, &hold);
+    if (mission) mode = AIM_POINT;
+    if (hold && !seen) return 0;
     if (mode != a->mode || a->repath == 0 ||
         (gx - a->goal_tx) * (gx - a->goal_tx) + (gy - a->goal_ty) * (gy - a->goal_ty) > 4) {
         if (build_route(g, a, t->team, gx, gy)) {
@@ -682,7 +712,7 @@ InputBits ai_think(Game *g, int idx)
         a->last_x = t->x; a->last_y = t->y; a->last_d = here;
         if (a->stuck >= 3) { a->back = (uint8_t)gi_range(g, 15, 28); a->stuck = 0; a->dodge ^= 1; }
     }
-    if (a->back) {
+    if (a->back && !hold) {
         a->back--;
         return (InputBits)(IN_DOWN | (a->dodge ? IN_LEFT : IN_RIGHT));
     }
@@ -712,7 +742,7 @@ InputBits ai_think(Game *g, int idx)
             int16_t looking = (int16_t)(fx_atan2(t->x - foe->x, t->y - foe->y) - foe->angle);
             if (looking > -0x0C00 && looking < 0x0C00 && ((g->tick / 40) & 1)) go = 1;
         }
-        in = steer(g, t, want, go);
+        in = steer(g, t, want, hold ? 0 : go);
         if (diff > -tol && diff < tol && a->seen >= (uint16_t)sk->react && gi_range(g, 0, 99) < sk->chance)
             in |= IN_FIRE;                               /* (only once it's had you in sight a moment: its level) */
         return in;

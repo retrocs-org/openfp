@@ -15,5 +15,12 @@ const R=require('../public-website/assets/replay.js');
  assert.throws(()=>R.parse('OFPREPLAY 2\nseed=1 biome=0 time=0 garages=4 versus=1 ai=1 players=8 tanks=255\nticks\n1 00\nend\n'),/players/);
  // A real event counter in a real replay supplies stable, duplicate-free navigation.
  await p.seekAsync(rep.ticks);const count=p.events.length;assert(count>0);await p.seekAsync(0);await p.seekAsync(rep.ticks);assert.equal(p.events.length,count);
+ const missions=R.parse(fs.readFileSync(path.join(__dirname,'replays/triggers-desert.ofprep'),'utf8'));
+ const scripted=new R.Player(await R.load(bytes),missions);
+ let message='';
+ while(scripted.step()&&!message) message=scripted.triggerMessage();
+ assert(message);
+ scripted.seek(0);
+ assert.equal(scripted.triggerMessage(),'');
  console.log('Browser replay: bounded yields, cancellation, overlapping seeks, rewind, checksum failure and event deduplication passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

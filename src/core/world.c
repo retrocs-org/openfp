@@ -94,7 +94,7 @@ const StructInfo struct_info[ST_TYPE_COUNT] = {
 };
 
 const char *const trigger_condition_names[TRIG_CONDITIONS] = { "time", "enter", "destroyed", "rescued", "kills", "after" };
-const char *const trigger_action_names[TRIG_ACTIONS] = { "message", "destroy", "destroy zone", "build", "weather", "win", "draw" };
+const char *const trigger_action_names[TRIG_ACTIONS] = { "message", "destroy", "destroy zone", "build", "weather", "win", "draw", "attack", "defend", "patrol" };
 const char *const trigger_side_names[TRIG_SIDES] = { "camp", "fortress", "any" };
 
 int trigger_buildable(int type)

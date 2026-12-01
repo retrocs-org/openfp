@@ -2506,6 +2506,18 @@ static int trigger_act(Game *g, int i)                         /* 1: done; 0: no
             g->weather = t->aval == WEATHER_CHANGING ? WEATHER_CLEAR : t->aval;
         }
         return 1;
+    case TRIGA_ATTACK: case TRIGA_DEFEND: case TRIGA_PATROL:
+        if (t->aval < 1 || t->aval > MAP_ZONES || !g->map.zones[t->aval - 1].used ||
+            (t->act == TRIGA_PATROL && (t->ax < 1 || t->ax > MAP_ZONES || t->ax == t->aval ||
+                                       !g->map.zones[t->ax - 1].used))) return 1;
+        for (int side = 0; side < 2; side++)
+            if (side_has(t->act_side, side)) g->mission_order[side] = (uint8_t)(i + 1);
+        for (int k = 0; k < g->num_tanks; k++)
+            if (side_has(t->act_side, g->tanks[k].team)) {
+                g->ai[k].mission_leg = 0;
+                g->ai[k].repath = 0;
+            }
+        return 1;
     case TRIGA_WIN:
         g->winner = (int8_t)(t->act_side & 1);
         g->trig_ended = 1;
@@ -2692,6 +2704,8 @@ uint32_t game_checksum(const Game *g)
     if (g->life_limit) h = fnv_u32(h, 0x4c490000u | (uint32_t)g->life_limit << 8 | g->vehicle_world);
     if (g->relaxed_pace) h = fnv_u32(h, 0x50414345u);
     if (g->bot_commands) h = fnv_u32(h, 0x424f5453u);
+    if (g->mission_order[0] || g->mission_order[1])
+        h = fnv_u32(h, 0x4f520000u | (uint32_t)g->mission_order[0] << 8 | g->mission_order[1]);
     if (g->water_sinks) h = fnv_u32(h, 0x53494e4bu);    /* (deep water sinks tanks) */
     {   /* the map's own area only (not the grid's rock past it): the same on any grid, and less to read */
         int y, w = g->map.w < MAP_W ? g->map.w : MAP_W;

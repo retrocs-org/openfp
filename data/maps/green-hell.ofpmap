@@ -1,5 +1,6 @@
 OFPMAP 1
 name=Green Hell
+description=The jungle limits visibility. Use the clearings to approach the fortress and return with its flag to finish the campaign.
 modes=flag
 biome=jungle
 time=dusk

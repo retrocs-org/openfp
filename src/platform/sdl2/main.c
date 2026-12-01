@@ -80,7 +80,7 @@ static ObjectiveFeedback objective_feed;
 #define MAX_CATCHUP 5      /* ticks per frame before we drop time */
 
 typedef enum { SCREEN_MENU, SCREEN_SELECT, SCREEN_PLAY, SCREEN_EDITOR, SCREEN_TITLE, SCREEN_LOBBY,
-               SCREEN_BROWSER, SCREEN_REPLAYS, SCREEN_GALLERY, SCREEN_TEAMS } Screen;
+               SCREEN_BROWSER, SCREEN_REPLAYS, SCREEN_GALLERY, SCREEN_TEAMS, SCREEN_BRIEFING } Screen;
 
 /* ---- the title screen, with a battle going on behind it (attract mode) ---------- */
 static Game demo;
@@ -562,7 +562,7 @@ static void replay_path(char *out, size_t cap, const char *name)
 static int keep_replays = 1;                /* test runs don't write over the player's replay */
 static int smoke_replay;                    /* --smoke --replay: play the end, then stop */
 static int smoke_pad;
-static int smoke_operation;
+static int smoke_operation, smoke_campaign;
 static DesertOperation operation;
 static int selected_challenge = -1;
 static int smoke_training;                  /* --smoke-training: the first steps of TRAINING, scripted */                       /* --smoke-pad: a virtual game pad goes through the menus, lobby, chat */
@@ -1430,6 +1430,74 @@ static Screen return_to_lobby(void)
 static MatchSetup last_setup;              /* how the game being played began */
 static Settings *cfg_now;                   /* the settings (for the match set-up) */
 static char *last_map_text;                 /* its map file, if any (kept for the replay) */
+
+static int campaign_map = -1;
+static uint8_t campaign_visited[MAPS_MAX];
+static MatchBriefing campaign_brief;
+
+static const char *map_basename(const char *path)
+{
+    const char *name = path;
+    for (; *path; path++)
+        if (*path == '/' || *path == '\\') name = path + 1;
+    return name;
+}
+
+/* Follow only an exact filename among maps the client already discovered. */
+static int campaign_find(const char *name, int current)
+{
+    int found = -1, matches = 0;
+    if (!name[0] || strcmp(name, map_basename(name))) return -1;
+    for (int i = 0; i < num_maps; i++) {
+        const char *path = maps[i].path, *base = map_basename(path);
+        if (strcmp(base, name)) continue;
+        if (current >= 0) {
+            const char *peer = maps[current].path;
+            size_t directory = (size_t)(map_basename(peer) - peer);
+            if ((size_t)(base - path) == directory && !strncmp(path, peer, directory)) return i;
+        }
+        found = i;
+        matches++;
+    }
+    return matches == 1 ? found : -1;
+}
+
+static int campaign_open(int index)
+{
+    if (index < 0 || index >= num_maps) return -1;
+    char *text = maps_read(maps[index].path);
+    if (!text) return -1;
+    MatchSetup setup = {0};
+    setup.seed = (uint32_t)(31001 + index);
+    setup.biome = (uint8_t)mapfile_biome(text);
+    setup.camp_garages = 4;
+    setup.players = 1;
+    setup.cls[0] = TANK_MEDIUM;
+    setup.steer[0] = (uint8_t)(signin_count() ? signin_steer(0) : steer_mode);
+    setup.ai_level = AI_NORMAL;
+    setup.lives = 5;
+    setup.time_limit = 600;
+    if (briefing_build(&campaign_brief, &setup, text, maps[index].name) ||
+        match_start(&game, &setup, text)) {
+        free(text);
+        return -1;
+    }
+    end_recording();
+    free(last_map_text);
+    last_map_text = text;
+    last_setup = setup;
+    campaign_map = index;
+    campaign_visited[index] = 1;
+    for (int i = 0; i < num_styles; i++)
+        if (styles[i].biome == game.biome) { cur_style = i; break; }
+    humans = 1;
+    custom_teams = 0;
+    play_mode = MODE_SOLO;
+    fx_reset();
+    objective_reset(&objective_feed);
+    audio_reset();
+    return 0;
+}
 
 static void start_game(uint32_t seed, const int cls[4], int mode, int biome)
 {
@@ -2605,6 +2673,7 @@ int main(int argc, char **argv)
             return 0;
         }
         else if (!strcmp(argv[i], "--smoke-operation")) smoke_operation = 1;
+        else if (!strcmp(argv[i], "--smoke-campaign")) smoke_campaign = 1;
         else if (!strcmp(argv[i], "--smoke-training"))              smoke_training = 1;
         else if (!strcmp(argv[i], "--smoke-pad"))                   smoke_pad = 1;   /* a virtual pad, scripted */
         else if (!strcmp(argv[i], "--smoke-title"))                 smoke = 5;   /* watch the title battle */
@@ -2780,6 +2849,7 @@ int main(int argc, char **argv)
         if (two_here) cfg.net_locals = two_here;
     }
     if (smoke_operation) { forced_menu = MENU_OPERATION; screen = SCREEN_MENU; }
+    if (smoke_campaign) { forced_menu = MENU_CAMPAIGN; screen = SCREEN_MENU; no_save = 1; }
     if (smoke_training) {
         forced_menu = MENU_TRAINING;
         screen = SCREEN_MENU;
@@ -3131,6 +3201,13 @@ int main(int argc, char **argv)
         if (training && screen != SCREEN_PLAY && screen != SCREEN_SELECT) end_training();
         if (daily && screen != SCREEN_PLAY) daily = 0;
         if (operation.phase && screen != SCREEN_PLAY) operation.phase = OP_INACTIVE;
+        if (screen != SCREEN_BRIEFING && screen != SCREEN_PLAY) campaign_map = -1;
+        if (smoke_campaign && screen == SCREEN_BRIEFING) test_key(SDLK_RETURN, NULL);
+        if (smoke_campaign && screen == SCREEN_PLAY && campaign_map >= 0) {
+            game.winner = TEAM_PLAYER;
+            over_frames = REPORT_DELAY + 1;
+            test_key(SDLK_RETURN, NULL);
+        }
         if (screen == SCREEN_LOBBY && netc.state == NC_LOBBY && !noted_join && !hosting && !no_save) {
             char key[72], *colon;                        /* joined: into the browser's "lately" */
             noted_join = 1;
@@ -3323,7 +3400,7 @@ int main(int argc, char **argv)
         if (screen == SCREEN_LOBBY) net_on = 0;
         if (screen != SCREEN_PLAY && recording) end_recording();
         /* the ORIGINAL world's camp has the original's three garages; the others four */
-        if (!operation.phase && !editor_test_active && !net_on) cur_style = sel.style;
+        if (!operation.phase && campaign_map < 0 && !editor_test_active && !net_on) cur_style = sel.style;
         signin_set_tanks(styles[sel.style].tanks, screen == SCREEN_LOBBY || net_on ||
                          classic_rules(&cfg, &styles[sel.style], &preview), styles[sel.style].biome);
         worldgen_set_camp_garages(styles[sel.style].faithful || cfg.local_type == TEAMS_CLASSIC ? 3 : 4);   /* (the 1987 rules: three) */
@@ -3736,6 +3813,11 @@ int main(int argc, char **argv)
                     else if (!ev.key.repeat || k == SDLK_q || k == SDLK_e || ((ed.details || ed.palette) && k == SDLK_BACKSPACE)) ed_key = (int)k;
                 }
                 if (pad == PAD_BACK) ed_key = SDLK_ESCAPE;
+                if (ed.shape_stage == ED_RIVER_DRAFT) {
+                    if (pad == PAD_X) ed_key = SDLK_b;
+                    if (pad == PAD_LB && ed.brush > 1) ed_key = SDLK_0 + ed.brush - 1;
+                    if (pad == PAD_RB && ed.brush < 5) ed_key = SDLK_0 + ed.brush + 1;
+                }
                 if (pad == PAD_PAUSE) ed_key = ED_KEY_MENU;      /* (START: the map's menu) */
                 continue;
             }
@@ -3762,6 +3844,48 @@ int main(int argc, char **argv)
                 if (!escape_back && menu_quiet()) continue;  /* (the key that left the title: not a choice) */
                 r = menu_with_sound(&menu, &cfg, &menv, menu_input(), key, back, ok);
                 if (r != MENU_NOTHING) menu_r = r;             /* dealt with below, once a frame */
+                continue;
+            }
+            if (screen == SCREEN_BRIEFING ||
+                (screen == SCREEN_PLAY && campaign_map >= 0 && over_frames > REPORT_DELAY)) {
+                SDL_Keycode key = ev.type == SDL_KEYDOWN && !ev.key.repeat ? ev.key.keysym.sym : 0;
+                if (key == SDLK_ESCAPE || pad == PAD_B || pad == PAD_BACK) {
+                    end_recording();
+                    campaign_map = -1;
+                    screen = SCREEN_MENU;
+                    menu_reset(&menu);
+                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || pad == PAD_A) {
+                    if (screen == SCREEN_BRIEFING) {
+                        if (!play_controller_ready(1)) continue;
+                        replay_begin(&rec, &last_setup, last_map_text, game.num_tanks);
+                        snprintf(rec.names[0], sizeof rec.names[0], "%.15s", cfg.player_name);
+                        recording = 1;
+                        screen = SCREEN_PLAY;
+                    } else {
+                        int won = game.winner == TEAM_PLAYER;
+                        int next = won ? campaign_find(game.map.details.next_map, campaign_map) : campaign_map;
+                        if (next >= 0 && (!won || !campaign_visited[next]) && !campaign_open(next))
+                            screen = SCREEN_BRIEFING;
+                        else {
+                            if (smoke_campaign) {
+                                int first = campaign_find("desert-night.ofpmap", campaign_map);
+                                int finale = campaign_find("green-hell.ofpmap", campaign_map);
+                                exit_status = !won || first < 0 || finale < 0 || !campaign_visited[first] ||
+                                    campaign_map != finale || game.map.details.next_map[0] || !game.map.details.description[0];
+                                puts(exit_status ? "campaign FAILED" : "campaign ok");
+                                running = 0;
+                            }
+                            menu_reset(&menu);
+                            menu_notice(&menu, won && !game.map.details.next_map[0] ?
+                                "CAMPAIGN COMPLETE" : "NEXT MISSION IS MISSING, INVALID OR REPEATED");
+                            end_recording();
+                            campaign_map = -1;
+                            screen = SCREEN_MENU;
+                        }
+                    }
+                    over_frames = 0;
+                    acc = 0.0;
+                }
                 continue;
             }
             if (screen == SCREEN_PLAY && operation.phase >= OP_WON && !pmenu) {
@@ -4901,6 +5025,26 @@ int main(int argc, char **argv)
                     keys_open = 1;
                 } else keys_open = 0;
             }
+            if (menu_r == MENU_CAMPAIGN) {
+                int first = smoke_campaign ? -1 : maps_find(maps, num_maps, cfg.map);
+                if (first < 0) {
+                    char path[1024];
+                    snprintf(path, sizeof path, "%.990s/maps/desert-night.ofpmap", theme_data_dir());
+                    first = maps_find(maps, num_maps, path);
+                    if (first < 0) first = campaign_find("desert-night.ofpmap", -1);
+                }
+                memset(campaign_visited, 0, sizeof campaign_visited);
+                if (campaign_open(first)) {
+                    menu_notice(&menu, "CAMPAIGN MAP COULD NOT BE OPENED");
+                    if (smoke_campaign) { puts("campaign FAILED"); running = 0; exit_status = 1; }
+                }
+                else {
+                    screen = SCREEN_BRIEFING;
+                    paused = pmenu = training = daily = replay_view = 0;
+                    over_frames = 0;
+                    acc = 0.0;
+                }
+            }
             if (menu_r == MENU_START) start_from_menu(&cfg, &sel, &screen);
             if (menu_r == MENU_BENCHMARK) {
                 snprintf(menu.benchmark, sizeof menu.benchmark, "RUNNING BENCHMARK...");
@@ -5184,12 +5328,22 @@ int main(int argc, char **argv)
             select_draw(ren, &theme, styles, &sel, LOGICAL_W * (big_screen ? 2 : 1), LOGICAL_H * (big_screen ? 2 : 1));
         else if (screen == SCREEN_REPLAYS)
             draw_replays(ren);
+        else if (screen == SCREEN_BRIEFING)
+            tactical_brief_draw(ren, &campaign_brief, game.map.details.description, LOGICAL_W, LOGICAL_H);
         else {
             if (net_on && netc.catch_to > net_next) objective_reset(&objective_feed);
             objective_observe(&objective_feed, &game);
             paused_now = paused && !pmenu;                 /* (the menu says PAUSED itself) */
-            draw_play(ren, &theme, &styles[replay_view ? rv_style : net_on || editor_test_active || operation.phase ? cur_style : sel.style],
+            draw_play(ren, &theme, &styles[replay_view ? rv_style : net_on || editor_test_active || operation.phase || campaign_map >= 0 ? cur_style : sel.style],
                       alpha, frame, over_frames > REPORT_DELAY && !editor_test_active);
+            if (campaign_map >= 0 && over_frames > REPORT_DELAY) {
+                const char *action = game.winner != TEAM_PLAYER ? "RETRY MISSION" :
+                    game.map.details.next_map[0] ? "NEXT MISSION" : "FINISH CAMPAIGN";
+                char label[80];
+                snprintf(label, sizeof label, "ENTER / A: %s    ESC / B: LEAVE", action);
+                ui_box(ren, 8, LOGICAL_H - 19, LOGICAL_W - 16, 16);
+                ui_text(ren, 14, LOGICAL_H - 14, 1, UI_WHITE, label);
+            }
             if (!pmenu && !signin_busy() && objective_visible(&objective_feed, game.tick)) {
                 int width = ui_text_width(objective_feed.text, 1) + 12, left = (LOGICAL_W - width) / 2;
                 ui_fill(ren, left, 22, width, 13, (Rgb){12, 14, 12});

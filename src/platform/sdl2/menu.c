@@ -17,7 +17,7 @@
 
 /* the first page: where to go */
 enum { G_LOCAL, G_NET, G_TRAINING, G_TOOLS, G_OPTIONS, G_ABOUT, G_QUIT, G_ROWS };
-enum { TOOL_EDITOR, TOOL_REPLAYS, TOOL_BENCHMARK, TOOL_CHALLENGES, TOOL_CONTROLLERS, TOOL_BACK, TOOL_ROWS };
+enum { TOOL_EDITOR, TOOL_REPLAYS, TOOL_BENCHMARK, TOOL_CHALLENGES, TOOL_CONTROLLERS, TOOL_CAMPAIGN, TOOL_BACK, TOOL_ROWS };
 enum { SET_GAME, SET_GRAPHICS, SET_AUDIO, SET_KEYS, SET_BACK, SET_ROWS };
 /* LOCAL GAME: how many here, what kind of game, where */
 enum { M_TERRAIN, M_TYPE, M_SIZE, M_MAP, M_START, M_BACK, M_ROWS, M_ENEMY = 98, M_BOTS0 = 99 };
@@ -458,6 +458,7 @@ int menu_update(Menu *m, Settings *s, const MenuEnv *e, InputBits nav, int key, 
             if (m->row == TOOL_REPLAYS) return MENU_REPLAYS;
             if (m->row == TOOL_CONTROLLERS) { m->page = PAGE_CONTROLLERS; m->row = 0; return MENU_NOTHING; }
             if (m->row == TOOL_BENCHMARK) return MENU_BENCHMARK;
+            if (m->row == TOOL_CAMPAIGN) return MENU_CAMPAIGN;
             if (m->row == TOOL_CHALLENGES) { m->page = PAGE_CHALLENGES; m->row = 0; return MENU_NOTHING; }
             m->page = PAGE_MAIN; m->row = G_TOOLS; return MENU_NOTHING;
         }
@@ -923,7 +924,7 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
     }
     if (m->page == PAGE_OPTIONS || m->page == PAGE_TOOLS) {
         static const char *const settings_items[] = { "GAME OPTIONS", "GRAPHICS", "AUDIO", "CONTROLS", "BACK" };
-        static const char *const tool_items[] = { "MAP EDITOR", "REPLAYS & AWARDS", "BENCHMARK", "FIELD CHALLENGES", "CONTROLLER TEST", "BACK" };
+        static const char *const tool_items[] = { "MAP EDITOR", "REPLAYS & AWARDS", "BENCHMARK", "FIELD CHALLENGES", "CONTROLLER TEST", "CAMPAIGN", "BACK" };
         int tools = m->page == PAGE_TOOLS, count = rows_of(m->page);
         const char *const *items = tools ? tool_items : settings_items;
 #ifdef OFP_TVOS
@@ -944,6 +945,7 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         for (i = 0; i < count - 1; i++) row(r, c, px, 79 + i * 15, pw, m->row == i, blink, items[i], NULL, 0);
         menu_panel(r, px - 22, 167, pw + 44, 24);
         row(r, c, px, 175, pw, m->row == count - 1, blink, items[count - 1], NULL, 0);
+        if (tools && m->row == TOOL_CAMPAIGN) hint(r, sw, 203, "PLAY THE SELECTED MAP OR THE BUNDLED CAMPAIGN");
         if (tools && m->row == TOOL_BENCHMARK)
             hint(r, sw, 203, m->benchmark[0] ? m->benchmark : "MEASURE SIMULATION AND DISPLAY SPEED");
         return;

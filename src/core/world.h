@@ -118,7 +118,7 @@ typedef struct {
 #define PAD_AWAY 0xFFFF
 
 typedef struct {
-    char description[161], author[41], contact[81];
+    char description[161], author[41], contact[81], next_map[81];
 } MapDetails;
 
 /* Scripted events (zone= and trigger= lines): when a condition comes true, an action happens. All
@@ -129,13 +129,15 @@ typedef struct {
  *     conditions: time SECONDS | enter ZONE SIDE | destroyed X Y | rescued SIDE COUNT
  *                 | kills SIDE COUNT | after TRIGGER [SECONDS]
  *     actions:    message SIDE TEXT | destroy X Y | destroy zone ZONE | build TYPE SIDE X Y
- *                 | weather NAME | win SIDE | draw
+ *                 | weather NAME | win SIDE | draw | attack SIDE ZONE
+ *                 | defend SIDE ZONE | patrol SIDE ZONE ZONE
  *   SIDE: camp, fortress or any. "repeat": again each time the condition comes true anew. */
 #define MAP_ZONES        16
 #define MAP_TRIGGERS     32
 #define MAP_TRIGGER_TEXT 40
 enum { TRIG_TIME, TRIG_ENTER, TRIG_DESTROYED, TRIG_RESCUED, TRIG_KILLS, TRIG_AFTER, TRIG_CONDITIONS };
 enum { TRIGA_MESSAGE, TRIGA_DESTROY, TRIGA_DESTROY_ZONE, TRIGA_BUILD, TRIGA_WEATHER, TRIGA_WIN, TRIGA_DRAW,
+       TRIGA_ATTACK, TRIGA_DEFEND, TRIGA_PATROL,
        TRIG_ACTIONS };
 enum { TRIG_SIDE_CAMP, TRIG_SIDE_FORTRESS, TRIG_SIDE_ANY, TRIG_SIDES };   /* (camp = TEAM_PLAYER, fortress = TEAM_ENEMY) */
 typedef struct { uint8_t used, x, y, w, h; } MapZone;                     /* (zones[id - 1]) */
@@ -144,7 +146,8 @@ typedef struct {
     uint16_t cval;                 /* seconds; zone id; count; trigger number (after) */
     uint16_t cdelay;               /* after: seconds later */
     uint8_t  cx, cy;               /* destroyed: the building on this tile */
-    uint8_t  ax, ay, aval;         /* destroy / build: the tile; build: StructType; weather: WEATHER_*; zone id */
+    uint8_t  ax, ay, aval;         /* Bot orders: aval = first zone, ax = patrol destination. */
+    /* Destroy/build use ax, ay as a tile; aval can also be a structure, weather or zone. */
     char     text[MAP_TRIGGER_TEXT];
 } MapTrigger;
 extern const char *const trigger_condition_names[TRIG_CONDITIONS];   /* "time", "enter", ... */

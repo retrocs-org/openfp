@@ -1,5 +1,7 @@
 OFPMAP 1
 name=Desert Night
+description=Secure the fortress flag after dark and bring it back to camp. The next mission takes you into the jungle.
+next_map=green-hell.ofpmap
 modes=flag
 biome=desert
 time=night

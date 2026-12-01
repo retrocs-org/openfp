@@ -127,6 +127,14 @@
     }
     return true;
   };
+  Player.prototype.triggerMessage = function () {
+    var start = this.x.ofp_trigger_message ? this.x.ofp_trigger_message() : 0;
+    if (!start) return '';
+    var bytes = new Uint8Array(this.x.memory.buffer), end = start;
+    while (end < bytes.length && bytes[end] && end - start < 40) end++;
+    return new TextDecoder().decode(bytes.subarray(start, end));
+  };
+
   Player.prototype.checksum = function () { return this.x.ofp_checksum() >>> 0; };
 
   function load(bytes) { return WebAssembly.instantiate(bytes, {}).then(function (r) { return r.instance; }); }

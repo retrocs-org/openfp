@@ -6,6 +6,9 @@
 
 #include <SDL.h>
 #include "common/client.h"
+#include "common/briefing.h"
+
+void tactical_brief_draw(SDL_Renderer *r, const MatchBriefing *brief, const char *description, int sw, int sh);
 #include "common/admin_panel.h"
 #include "platform/sdl2/theme.h"
 #include "platform/sdl2/settings.h"
