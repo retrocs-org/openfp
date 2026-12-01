@@ -15,6 +15,68 @@ int fixture_profile_save(const char *session,const CloudPreferences *p,const cha
 static void finish(void){Uint32 at=SDL_GetTicks();while(sync_profile.thread){profile_sync_finish();SDL_Delay(1);assert(SDL_GetTicks()-at<2000);}}
 static void resolve(int choice)
 {prof[0].cloud_resolving=choice;prof[0].cloud_pull=1;sync_profile.retry_at=0;profile_sync_frame();finish();}
+static void picker_click(int row, int clicks)
+{
+    SDL_Event event = {0};
+    event.type = SDL_MOUSEBUTTONDOWN;
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.clicks = clicks;
+    event.button.x = picker_sw / 2;
+    event.button.y = picker_row_y(row, (picker_sh - picker_height()) / 2);
+    assert(signin_event(&event, 0));
+}
+
+static void check_picker(void)
+{
+    memset(&pk, 0, sizeof pk);
+    memset(prof, 0, sizeof prof);
+    nprof = 3;
+    nslot = 1;
+    slot[0].dev = DEV_PAD1;
+    slot[0].profile = 2;
+    strcpy(prof[0].name, "Remove");
+    strcpy(prof[1].name, "Keep");
+    strcpy(prof[2].name, "Signed in");
+    prof[0].key[0] = 1;
+    prof[1].key[0] = 2;
+    prof[2].key[0] = 3;
+    save();
+    assert(!local_save_failed);
+    signin_open(DEV_KEYS1);
+    picker_click(nprof, 1);
+    assert(pk.page == PICK_NEW);
+    picker_click(0, 1);
+    assert(pk.typing && !pk.cloud_ready);
+    SDL_Event escape = {0};
+    escape.type = SDL_KEYDOWN;
+    escape.key.keysym.sym = SDLK_ESCAPE;
+    assert(signin_event(&escape, 0) && !pk.typing && pk.page == PICK_NEW);
+    picker_click(1, 1);
+    assert(cu.open);
+    cloud_ui_close();
+    assert(pk.page == PICK_NEW);
+    picker_click(2, 1);
+    assert(pk.page == PICK_SIGNIN);
+    picker_click(nprof + 1, 1);
+    picker_click(2, 1);
+    assert(pk.page == PICK_DELETE && nprof == 3);
+    picker_click(0, 1);
+    assert(pk.page == PICK_CONFIRM && pk.sel == 0);
+    picker_click(1, 2);
+    assert(pk.page == PICK_CONFIRM && nprof == 3);
+    picker_click(0, 1);
+    assert(pk.page == PICK_DELETE && nprof == 3);
+    picker_click(0, 1);
+    SDL_setenv("OFP_TEST_PREF_PATH", TEST_PREF_DIR "/missing/", 1);
+    picker_click(1, 1);
+    assert(local_save_failed && nprof == 3 && !strcmp(prof[0].name, "Remove") && slot[0].profile == 2);
+    SDL_setenv("OFP_TEST_PREF_PATH", TEST_PREF_DIR "/", 1);
+    picker_click(1, 1);
+    assert(!local_save_failed && nprof == 2 && slot[0].profile == 1 && !strcmp(signin_name(0), "Signed in"));
+    signin_init();
+    assert(nprof == 2 && !strcmp(prof[0].name, "Keep") && !strcmp(prof[1].name, "Signed in"));
+}
+
 int main(void)
 {
     char error[96],revision[65]="";CloudPreferences local={1,2,1};assert(!SDL_Init(0));SDL_setenv("OFP_TEST_PREF_PATH",TEST_PREF_DIR "/",1);
@@ -42,5 +104,6 @@ int main(void)
     SDL_setenv("OFP_TEST_PREF_PATH",TEST_PREF_DIR "/",1);save();assert(!signin_save_failed());
     memset(&pk,0,sizeof pk);prof[0].session[0]=0;nslot=2;slot[0].dev=DEV_PAD1;slot[1].dev=DEV_PAD1+1;slot[0].profile=slot[1].profile=0;
     signin_frame();assert(signin_count()==2&&signin_device(0)==DEV_PAD1&&signin_device(1)==DEV_PAD1+1);
+    check_picker();
     signin_shutdown();SDL_Quit();puts("Profile conflicts: explicit choices, identity, fresh revisions, repeated races and in-flight edits passed");return 0;
 }
