@@ -5,7 +5,7 @@ static SDL_atomic_t entered,gate;
 static CloudAccount remote;
 static int fail_write,fail_read,writes;
 int fixture_login(CloudAccount *account,const char *username,const char *email,const char *password,int create,char error[96],CloudCancel cancel,void *ctx)
-{(void)cancel;(void)ctx;(void)username;(void)email;(void)create;(void)error;assert(!strcmp(password,"fixture-only"));SDL_AtomicSet(&entered,1);while(SDL_AtomicGet(&gate)){if(cancel&&cancel(ctx))return CLOUD_ERROR;SDL_Delay(1);}*account=remote;return 0;}
+{(void)cancel;(void)ctx;assert(!*username&&!strcmp(email,"pilot@example.invalid")&&!create);(void)error;assert(!strcmp(password,"fixture-only"));SDL_AtomicSet(&entered,1);while(SDL_AtomicGet(&gate)){if(cancel&&cancel(ctx))return CLOUD_ERROR;SDL_Delay(1);}*account=remote;return 0;}
 
 static CloudPreferences sent;static char expected[65];
 int fixture_profile_load(const char *session,CloudAccount *account,char error[96],CloudCancel cancel,void *ctx)
@@ -15,16 +15,18 @@ int fixture_profile_save(const char *session,const CloudPreferences *p,const cha
 static void finish(void){Uint32 at=SDL_GetTicks();while(sync_profile.thread){profile_sync_finish();SDL_Delay(1);assert(SDL_GetTicks()-at<2000);}}
 static void resolve(int choice)
 {prof[0].cloud_resolving=choice;prof[0].cloud_pull=1;sync_profile.retry_at=0;profile_sync_frame();finish();}
-static void picker_click(int row, int clicks)
+static void picker_click_at(int row, int clicks, int delete_button)
 {
     SDL_Event event = {0};
     event.type = SDL_MOUSEBUTTONDOWN;
     event.button.button = SDL_BUTTON_LEFT;
     event.button.clicks = clicks;
-    event.button.x = picker_sw / 2;
+    event.button.x = delete_button ? (picker_sw + PICK_WIDTH) / 2 - 20 : picker_sw / 2;
     event.button.y = picker_row_y(row, (picker_sh - picker_height()) / 2);
     assert(signin_event(&event, 0));
 }
+
+static void picker_click(int row, int clicks) { picker_click_at(row, clicks, 0); }
 
 static void check_picker(void)
 {
@@ -52,21 +54,22 @@ static void check_picker(void)
     escape.key.keysym.sym = SDLK_ESCAPE;
     assert(signin_event(&escape, 0) && !pk.typing && pk.page == PICK_NEW);
     picker_click(1, 1);
-    assert(cu.open);
+    assert(cu.open && cu.row == 1 && !cu.creating);
+    size_t capacity;
+    assert(cloud_ui_field(&capacity) == cu.email && capacity == sizeof cu.email);
     cloud_ui_close();
     assert(pk.page == PICK_NEW);
     picker_click(2, 1);
     assert(pk.page == PICK_SIGNIN);
-    picker_click(nprof + 1, 1);
-    picker_click(2, 1);
-    assert(pk.page == PICK_DELETE && nprof == 3);
-    picker_click(0, 1);
+    picker_click_at(2, 1, 1);
+    assert(pk.page == PICK_SIGNIN && nprof == 3);
+    picker_click_at(0, 1, 1);
     assert(pk.page == PICK_CONFIRM && pk.sel == 0);
     picker_click(1, 2);
     assert(pk.page == PICK_CONFIRM && nprof == 3);
     picker_click(0, 1);
-    assert(pk.page == PICK_DELETE && nprof == 3);
-    picker_click(0, 1);
+    assert(pk.page == PICK_SIGNIN && nprof == 3);
+    picker_click_at(0, 1, 1);
     SDL_setenv("OFP_TEST_PREF_PATH", TEST_PREF_DIR "/missing/", 1);
     picker_click(1, 1);
     assert(local_save_failed && nprof == 3 && !strcmp(prof[0].name, "Remove") && slot[0].profile == 2);
@@ -96,7 +99,7 @@ int main(void)
     SDL_AtomicSet(&gate,1);SDL_AtomicSet(&entered,0);prof[0].cloud_resolving=1;prof[0].cloud_pull=1;sync_profile.retry_at=0;profile_sync_frame();
     Uint32 at=SDL_GetTicks();while(!SDL_AtomicGet(&entered)){SDL_Delay(1);assert(SDL_GetTicks()-at<2000);}prof[0].tank=2;SDL_AtomicSet(&gate,0);finish();assert(prof[0].tank==2&&prof[0].cloud_blocked==CLOUD_CONFLICT);
     fail_read=CLOUD_SIGNIN_REQUIRED;resolve(2);assert(prof[0].cloud_blocked==CLOUD_SIGNIN_REQUIRED&&!prof[0].cloud_resolving);
-    pk.open=1;pk.dev=DEV_KEYS1;cloud_ui_open();strcpy(cu.password,"fixture-only");SDL_AtomicSet(&entered,0);SDL_AtomicSet(&gate,1);cloud_ui_launch(1);
+    pk.open=1;pk.dev=DEV_KEYS1;cloud_ui_open();strcpy(cu.email,"pilot@example.invalid");strcpy(cu.password,"fixture-only");SDL_AtomicSet(&entered,0);SDL_AtomicSet(&gate,1);cloud_ui_launch(1);
     at=SDL_GetTicks();while(!SDL_AtomicGet(&entered)){SDL_Delay(1);assert(SDL_GetTicks()-at<2000);}
     at=SDL_GetTicks();cloud_ui_close();assert(!cu.open&&SDL_GetTicks()-at<100);cloud_ui_open();assert(!cu.open);SDL_AtomicSet(&gate,0);
     at=SDL_GetTicks();while(cu.thread){signin_frame();SDL_Delay(1);assert(SDL_GetTicks()-at<2000);}assert(nprof==1&&!nslot&&!cu.password[0]);

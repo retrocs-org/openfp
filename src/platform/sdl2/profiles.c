@@ -50,13 +50,13 @@ static Profile prof[MAX_PROFILES];
 static int     nprof;
 static struct { int dev, profile; Uint32 hold_since; } slot[MAX_SIGNED];
 static int     nslot;
-enum { PICK_SIGNIN, PICK_NEW, PICK_DELETE, PICK_CONFIRM };
-enum { PICK_VISIBLE = 10, PICK_ROW_H = 11, PICK_WIDTH = 300 };
+enum { PICK_SIGNIN, PICK_NEW, PICK_CONFIRM };
+enum { PICK_VISIBLE = 10, PICK_ROW_H = 11, PICK_WIDTH = 300, PICK_DELETE_W = 59 };
 static int picker_sw = 384, picker_sh = 216;
 /* the picker: one device choosing who they are */
 static struct {
     int      open, dev, sel, typing, enter;           /* enter: Enter pressed (keys: FIRE too) */
-    int      page, first, delete_index;
+    int      page, first, delete_index, delete_focus;
     int      own;                                     /* 1: a signed-in player's own window */
     int      keep_signed_in;                          /* the team or match still owns this slot */
     int      sub;                                     /* (own) 1: its CONTROLLER page */
@@ -389,20 +389,25 @@ static struct {
 } cu;
 #ifndef OFP_TVOS
 static char *cloud_ui_field(size_t *cap) {
-    if (cu.row == 1) { *cap=sizeof cu.username; return cu.username; }
-    if (cu.row == 2) { *cap=sizeof cu.email; return cu.email; }
+    if (cu.row == 1 && cu.creating) { *cap=sizeof cu.username; return cu.username; }
+    if (cu.row == 1 || cu.row == 2) { *cap=sizeof cu.email; return cu.email; }
     *cap=sizeof cu.password; return cu.password;
 }
 #endif
 static int cloud_ui_worker(void *unused) {
     (void)unused;
-    if (cu.kind == 1) cu.result=cloud_login_cancel(&cu.account,cu.username,cu.email,cu.password,cu.creating,cu.error,account_cancelled,&cu.stop);
+    if (cu.kind == 1) cu.result=cloud_login_cancel(&cu.account,cu.creating ? cu.username : "",cu.email,cu.password,cu.creating,cu.error,account_cancelled,&cu.stop);
     else if (cu.kind == 2) cu.result=cloud_device_start_cancel(&cu.device,cu.error,account_cancelled,&cu.stop);
     else cu.result=cloud_device_poll_cancel(&cu.device,&cu.account,cu.error,account_cancelled,&cu.stop);
     SDL_AtomicSet(&cu.done,1); return 0;
 }
 static void cloud_ui_launch(int kind) {
     if (cu.thread) return;
+    if (kind == 1 && (!cu.email[0] || !cu.password[0] || (cu.creating && !cu.username[0]))) {
+        snprintf(cu.error, sizeof cu.error, "%s", cu.creating ? "Enter a username, email and password." :
+                                                              "Enter your email and password.");
+        return;
+    }
     cu.kind=kind; cu.error[0]=0; SDL_AtomicSet(&cu.done,0); SDL_AtomicSet(&cu.stop,0); http_init();
     cu.thread=SDL_CreateThread(cloud_ui_worker,"cloud-login",NULL);
     if (!cu.thread) { snprintf(cu.error,sizeof cu.error,"Cannot start account sign-in."); cu.kind=0; }
@@ -498,7 +503,7 @@ static void cloud_ui_frame(void) {
         else if(cu.row==4) cloud_ui_launch(1);
         else if(cu.row>=1&&cu.row<=3) {
             size_t cap;char *field=cloud_ui_field(&cap);cu.editing=1;
-            if(pk.dev>=DEV_PAD1) osk_open(&pk.osk,field,cap,cu.row==1?"USERNAME":cu.row==2?"EMAIL":"PASSWORD",cu.row==3);
+            if(pk.dev>=DEV_PAD1) osk_open(&pk.osk,field,cap,cu.row==3?"PASSWORD":cu.row==1&&cu.creating?"USERNAME":"EMAIL",cu.row==3);
             else SDL_StartTextInput();
         }
     }
@@ -516,12 +521,14 @@ static void cloud_ui_draw(SDL_Renderer *r,int sw,int sh) {
 #else
     char mask[73]; cloud_password_mask(cu.password, mask, sizeof mask);
     for(int i=0;i<6;i++) {
-        const char *label=i==0?(cu.creating?"CREATE CLOUD ACCOUNT":"SIGN IN"):i==1?"USERNAME":i==2?"EMAIL":i==3?"PASSWORD":i==4?(cu.creating?"CREATE ACCOUNT":"CONNECT"):"CANCEL";
-        const char *value=i==1?cu.username:i==2?cu.email:i==3?mask:"";
-        int yy=y+28+i*20,on=cu.row==i;
+        const char *label=i==0?(cu.creating?"CREATE CLOUD ACCOUNT":"SIGN IN"):i==1&&cu.creating?"USERNAME":i==1||i==2?"EMAIL":i==3?"PASSWORD":i==4?(cu.creating?"CREATE ACCOUNT":"CONNECT"):"CANCEL";
+        const char *value=i==1&&cu.creating?cu.username:i==1||i==2?cu.email:i==3?mask:"";
+        int yy=y+28+(i>2&&!cu.creating ? i-1 : i)*20,on=cu.row==i;
         if(i==2&&!cu.creating) continue;
         ui_fill(r,x+6,yy-2,w-12,18,on?c->value:(Rgb){30,30,24});
         ui_text_bold(r,x+10,yy,1,on?(Rgb){16,16,12}:UI_WHITE,label);
+        size_t len = strlen(value);
+        if (cu.editing && on && len > 22) value += len - 22;
         snprintf(line,sizeof line,"%.22s%s",value,cu.editing&&on?"_":"");
         ui_text(r,x+w-12-ui_text_width(line,1),yy+8,1,on?(Rgb){16,16,12}:c->value,line);
     }
@@ -537,8 +544,7 @@ static int picker_rows(void)
     switch (pk.page) {
     case PICK_NEW: return 3;
     case PICK_CONFIRM: return 2;
-    case PICK_DELETE: return nprof + 1;
-    default: return nprof + 1 + (nprof != 0);
+    default: return nprof + 1;
     }
 }
 
@@ -549,7 +555,7 @@ static int picker_visible_profiles(void)
 
 static int picker_list_page(void)
 {
-    return pk.page == PICK_SIGNIN || pk.page == PICK_DELETE;
+    return pk.page == PICK_SIGNIN;
 }
 
 static int picker_height(void)
@@ -557,7 +563,7 @@ static int picker_height(void)
     if (pk.typing) return 65;
     if (pk.page == PICK_CONFIRM) return 100;
     return 40 + (picker_list_page() ? picker_visible_profiles() + picker_rows() - nprof :
-                 picker_rows()) * PICK_ROW_H + (pk.page == PICK_DELETE ? 12 : pk.page == PICK_SIGNIN && nprof ? 36 : 0);
+                 picker_rows()) * PICK_ROW_H + (pk.page == PICK_SIGNIN && nprof ? 36 : 0);
 }
 
 static int picker_row_y(int row, int y)
@@ -581,12 +587,9 @@ static void picker_back(void)
 {
     switch (pk.page) {
     case PICK_CONFIRM:
-        pk.page = PICK_DELETE;
-        picker_select(pk.delete_index);
-        break;
-    case PICK_DELETE:
         pk.page = PICK_SIGNIN;
-        picker_select(nprof ? nprof + 1 : nprof);
+        picker_select(pk.delete_index);
+        pk.delete_focus = 0;
         break;
     case PICK_NEW:
         pk.page = PICK_SIGNIN;
@@ -623,19 +626,30 @@ static int delete_profile(int index)
     return 1;
 }
 
+static void picker_confirm_delete(int index)
+{
+    if (index < 0 || index >= nprof) return;
+    if (profile_in(index)) {
+        strcpy(pk.note, "SIGN OUT OF THIS PROFILE FIRST");
+        pk.note_until = SDL_GetTicks() + 3000;
+        return;
+    }
+    pk.delete_index = index;
+    pk.page = PICK_CONFIRM;
+    pk.sel = 0;
+    pk.delete_focus = 0;
+}
+
 static void picker_accept(void)
 {
     switch (pk.page) {
     case PICK_SIGNIN:
         if (pk.sel < nprof) {
-            if (!profile_in(pk.sel)) take(pk.sel);
-        } else if (pk.sel == nprof) {
+            if (pk.delete_focus) picker_confirm_delete(pk.sel);
+            else if (!profile_in(pk.sel)) take(pk.sel);
+        } else {
             pk.page = PICK_NEW;
             pk.sel = 0;
-        } else {
-            pk.page = PICK_DELETE;
-            pk.first = 0;
-            pk.sel = nprof;
         }
         break;
     case PICK_NEW:
@@ -655,18 +669,11 @@ static void picker_accept(void)
             else { pk.name[0] = 0; SDL_StartTextInput(); }
         }
         break;
-    case PICK_DELETE:
-        if (pk.sel == nprof) picker_back();
-        else if (!profile_in(pk.sel)) {
-            pk.delete_index = pk.sel;
-            pk.page = PICK_CONFIRM;
-            pk.sel = 0;
-        }
-        break;
     case PICK_CONFIRM:
         if (!pk.sel) picker_back();
         else if (delete_profile(pk.delete_index)) {
-            pk.page = nprof ? PICK_DELETE : PICK_SIGNIN;
+            pk.page = PICK_SIGNIN;
+            pk.delete_focus = 0;
             if (pk.first > nprof - picker_visible_profiles()) pk.first = nprof - picker_visible_profiles();
             picker_select(pk.delete_index < nprof ? pk.delete_index : nprof);
             strcpy(pk.note, "PROFILE REMOVED FROM THIS DEVICE");
@@ -684,6 +691,7 @@ static void picker_move(int direction)
         next = (next + direction + rows) % rows;
     } while (picker_list_page() && next < nprof && profile_in(next));
     picker_select(next);
+    if (next >= nprof) pk.delete_focus = 0;
 }
 
 static void picker_mouse(int mx, int my)
@@ -703,6 +711,7 @@ static void picker_mouse(int mx, int my)
         int ry = picker_row_y(row, y);
         if (my < ry - 1 || my >= ry + 9) continue;
         picker_select(row);
+        pk.delete_focus = pk.page == PICK_SIGNIN && row < nprof && mx >= x + PICK_WIDTH - PICK_DELETE_W - 8;
         picker_accept();
         return;
     }
@@ -748,6 +757,11 @@ int signin_event(const SDL_Event *ev, int pad)
             if (pk.sub == 2) { pk.sub = 0; pk.sel = 0; }
             else if (!pk.own && !pk.step) picker_back();
             else pk.open = 0;
+            return 1;
+        }
+        if (!pk.own && !pk.step && pk.page == PICK_SIGNIN && ev->type == SDL_KEYDOWN &&
+            ev->key.keysym.sym == SDLK_DELETE) {
+            if (!ev->key.repeat) picker_confirm_delete(pk.sel);
             return 1;
         }
         if (!pk.own && !pk.step && ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
@@ -884,6 +898,10 @@ void signin_frame(void)
         pk.prev = b;
         if (pr & IN_UP) picker_move(-1);
         else if (pr & IN_DOWN) picker_move(1);
+        if (pk.page == PICK_SIGNIN && pk.sel < nprof) {
+            if (pr & IN_RIGHT) pk.delete_focus = 1;
+            if (pr & IN_LEFT) pk.delete_focus = 0;
+        }
         if (pr & IN_MINE) picker_back();
         else if (pr & IN_FIRE) picker_accept();
         return;
@@ -1148,7 +1166,7 @@ void signin_draw_picker(SDL_Renderer *r, int sw, int sh)
     ui_fill(r, x, y, bw, h, (Rgb){ 16, 16, 12 });
     ui_frame(r, x, y, bw, h);
     snprintf(buf, sizeof buf, "PLAYER %d (%s)", nslot + 1, input_device_name(pk.dev));
-    const char *title = pk.page == PICK_NEW ? "NEW PROFILE" : pk.page == PICK_DELETE ? "DELETE PROFILE" :
+    const char *title = pk.page == PICK_NEW ? "NEW PROFILE" :
                         pk.page == PICK_CONFIRM ? "CONFIRM DELETION" : buf;
     ui_text_bold(r, x + 8, y + 6, 1, c->value, title);
     if (picker_list_page() && nprof > PICK_VISIBLE) {
@@ -1197,27 +1215,27 @@ void signin_draw_picker(SDL_Renderer *r, int sw, int sh)
         int profile = picker_list_page() && i < nprof;
         if (profile && (i < pk.first || i >= pk.first + PICK_VISIBLE)) continue;
         int ry = picker_row_y(i, y), in = profile && profile_in(i);
-        Rgb fg = ui_focus(r, x + 4, ry - 1, bw - 8, 10, i == pk.sel, !in);
+        int row_focus = i == pk.sel && (!profile || !pk.delete_focus);
+        Rgb fg = ui_focus(r, x + 4, ry - 1, profile ? bw - PICK_DELETE_W - 12 : bw - 8,
+                          10, row_focus, !in);
         if (profile) {
             snprintf(buf, sizeof buf, "%.15s%s", prof[i].name, in ? "  (IN USE)" : "");
             badge(r, x + 8, ry - 1, prof[i].avatar, prof[i].name);
             const char *tank = tank_label[available_pick(prof[i].tank)];
-            ui_text(r, x + bw - 8 - ui_text_width(tank, 1), ry, 1, i == pk.sel ? fg : UI_GREY, tank);
-            if (pk.page == PICK_DELETE && !in)
-                ui_text(r, x + bw - 125, ry, 1, i == pk.sel ? fg : UI_GREY,
-                        prof[i].session[0] ? "CLOUD" : "LOCAL");
+            int delete_x = x + bw - PICK_DELETE_W - 8;
+            ui_text(r, delete_x - 8 - ui_text_width(tank, 1), ry, 1, row_focus ? fg : UI_GREY, tank);
+            Rgb remove = ui_focus(r, delete_x, ry - 1, PICK_DELETE_W, 10, i == pk.sel && pk.delete_focus, !in);
+            ui_text(r, delete_x + 5, ry, 1, remove, "DELETE");
         } else {
             static const char *const create[] = {"LOCAL PROFILE", "CLOUD PROFILE", "BACK"};
             static const char *const confirm[] = {"CANCEL", "DELETE FROM THIS DEVICE"};
             const char *label = pk.page == PICK_NEW ? create[i] : pk.page == PICK_CONFIRM ? confirm[i] :
-                pk.page == PICK_DELETE ? "BACK" : i == nprof ? "NEW PROFILE  >" : "DELETE PROFILE  >";
+                "NEW PROFILE  >";
             snprintf(buf, sizeof buf, "%s", label);
         }
         upcase(buf);
         ui_text(r, x + 22, ry, 1, fg, buf);
     }
-    if (pk.page == PICK_DELETE)
-        fit_text(r, x + 8, y + h - 24, bw - 16, UI_GREY, "SIGN OUT OF A PROFILE TO REMOVE IT");
     if (pk.page == PICK_SIGNIN && pk.sel < nprof && pk.sel >= pk.first &&
         pk.sel < pk.first + PICK_VISIBLE) {
         const Profile *p = &prof[pk.sel];
@@ -1236,7 +1254,9 @@ void signin_draw_picker(SDL_Renderer *r, int sw, int sh)
             fit_text(r, x + 8, sy + 20, bw - 16, UI_GREY, buf);
         }
     }
-    const char *prompt = pk.dev >= DEV_PAD1 ? "A SELECT   B BACK" : "ENTER / FIRE SELECT   ESC BACK";
+    const char *prompt = pk.page == PICK_SIGNIN && pk.sel < nprof ?
+        (pk.dev >= DEV_PAD1 ? "A SELECT   RIGHT DELETE   B BACK" : "ENTER SELECT   DEL REMOVE   ESC BACK") :
+        (pk.dev >= DEV_PAD1 ? "A SELECT   B BACK" : "ENTER / FIRE SELECT   ESC BACK");
     if (SDL_GetTicks() < pk.note_until) prompt = pk.note;
     fit_text(r, x + 8, y + h - 12, bw - 16, UI_GREY, prompt);
 }

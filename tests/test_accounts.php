@@ -49,6 +49,8 @@ try {
  account_reject(fn()=>ofp_account_register($db,'Short','short@example.invalid','short'),'short password rejected');
  account_check(!ofp_account_login($db,'Pilot','wrong')&&!ofp_account_login($db,'Nobody','fixture-password-123'),'bad credentials rejected');
  $a=ofp_account_login($db,'PILOT','fixture-password-123');account_check($a['id']===$id&&$a['password_hash']!=='fixture-password-123','password hash and case-insensitive login');
+ account_check(ofp_account_login($db,'  PILOT@EXAMPLE.INVALID  ','fixture-password-123',true)['id']===$id,'email login is case-insensitive');
+ account_check(!ofp_account_login($db,'pilot@example.invalid','wrong',true)&&!ofp_account_login($db,'Pilot','fixture-password-123',true),'email login rejects incorrect credentials');
  $token=ofp_account_session($db,$id);account_check(ofp_account_from_token($db,$token)['id']===$id,'session authenticates');
  account_check($db->query('SELECT token_hash FROM account_sessions')->fetchColumn()===hash('sha256',$token),'only session hash stored');
  $operator=ofp_account_register($db,'Operator','operator@example.invalid','operator-fixture-password');

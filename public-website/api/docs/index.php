@@ -52,7 +52,7 @@ curl 'https://openfp.retrocs.org/api/?action=matches&amp;limit=10'</code></pre>
   <p>Account requests use <code>POST https://openfp.retrocs.org/account/api/</code> with an URL-encoded body. HTTPS is required. Replies are newline-separated <code>key=value</code> fields with <code>Cache-Control: no-store</code>. Never log passwords, session tokens or server secrets.</p>
   <div class="wrap-table"><table><thead><tr><th>Action</th><th>Fields</th><th>Reply</th></tr></thead><tbody>
   <tr><td><code>register</code></td><td><code>username, email, password</code></td><td>202 with <code>status=verification_required</code> and <code>message</code> when activation is required; no credentials until activated. Otherwise 200 with <code>id, username, key, session</code>.</td></tr>
-  <tr><td><code>login</code></td><td><code>username, password</code></td><td><code>id, username, key, session</code></td></tr>
+  <tr><td><code>login</code></td><td><code>email, password</code> (older clients may send <code>username</code>)</td><td><code>id, username, key, session</code></td></tr>
   <tr><td><code>device_start</code></td><td>None; Apple TV pairing</td><td><code>device, pin, url</code>; ten-minute lifetime</td></tr>
   <tr><td><code>device_poll</code></td><td><code>device</code>; poll every five seconds</td><td>202 with <code>status=pending</code>, or 200 with account fields once approved; single use</td></tr>
   <tr><td><code>ticket</code></td><td><code>session, server_id, nonce, key_id</code></td><td><code>ticket</code>; 60-second, single-use server challenge ticket</td></tr>

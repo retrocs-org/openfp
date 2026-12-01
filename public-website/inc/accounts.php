@@ -58,8 +58,10 @@ function ofp_account_register(PDO $db, string $name, string $email, string $pass
     }
     return $id;
 }
-function ofp_account_login(PDO $db, string $name, string $password): ?array {
-    $q = $db->prepare('SELECT * FROM accounts WHERE username_key = ?'); $q->execute([strtolower(trim($name))]);
+function ofp_account_login(PDO $db, string $identifier, string $password, bool $byEmail = false): ?array {
+    $q = $db->prepare($byEmail ? 'SELECT * FROM accounts WHERE email = ?' :
+                                 'SELECT * FROM accounts WHERE username_key = ?');
+    $q->execute([strtolower(trim($identifier))]);
     $a = $q->fetch(PDO::FETCH_ASSOC);
     // A missing user still pays the password-verification cost, at the cost real accounts use
     // (PASSWORD_DEFAULT: bcrypt 10 before PHP 8.4, 12 from 8.4; logins rehash old accounts to it),

@@ -132,6 +132,11 @@ with tempfile.TemporaryDirectory(prefix='openfp-account-http-') as directory:
         account = api({'action': 'register', 'username': name, 'email': name+'@example.invalid', 'password': password})
         assert len(account['session']) == len(account['key']) == 64
         api({'action': 'login', 'username': name, 'password': 'incorrect'}, 401)
+        email = name.upper() + '@EXAMPLE.INVALID'
+        by_email = api({'action': 'login', 'email': '  ' + email + '  ', 'password': password})
+        assert by_email['id'] == account['id'] and by_email['key'] == account['key']
+        api({'action': 'login', 'email': email, 'password': 'incorrect'}, 401)
+        assert api({'action': 'login', 'username': name, 'password': password})['id'] == account['id']
         device = api({'action': 'device_start'})
         assert device['url'] == 'https://openfp.retrocs.org/account/pin'
         assert api({'action': 'device_poll', 'device': device['device']}, 202)['status'] == 'pending'

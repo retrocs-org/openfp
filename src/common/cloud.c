@@ -128,7 +128,7 @@ int cloud_profile_save(const char *session,const CloudPreferences *p,const char 
 int cloud_login_cancel(CloudAccount *a,const char *name,const char *email,const char *password,int create,char error[96],CloudCancel cancel,void *ctx) {
     char body[1600]="",reply[2048];int status;
     http_form(body,sizeof body,"action",create?"register":"login");http_form(body,sizeof body,"username",name);
-    http_form(body,sizeof body,"email",email);http_form(body,sizeof body,"password",password);
+    http_form(body,sizeof body,"email",create || !*name ? email : "");http_form(body,sizeof body,"password",password);
     http_form(body,sizeof body,"client",CLOUD_CLIENT_TYPE);http_form(body,sizeof body,"friends","1");
     status=request_cancel(body,reply,sizeof reply,error,cancel,ctx);memset(body,0,sizeof body);
     if(status==202) {

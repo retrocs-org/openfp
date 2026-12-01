@@ -58,14 +58,17 @@ try {
     if (!ofp_account_rate($db,"api:$action:$ip",$limit,600)) account_reply(429,['error'=>'Too many attempts. Try again later.']);
     ofp_account_prune($db);
     if ($action==='login' || $action==='register') {
-        if (!ofp_account_rate($db,'username:'.strtolower(substr($get('username'),0,15)),40,600)) account_reply(429,['error'=>'Too many attempts. Try again later.']);
+        $emailLogin = $action === 'login' && trim($get('email')) !== '';
+        $identifier = $emailLogin ? strtolower(trim($get('email'))) : $get('username');
+        $rateKey = $emailLogin ? 'login-email:'.hash('sha256',$identifier) : 'username:'.strtolower(substr($identifier,0,15));
+        if (!ofp_account_rate($db,$rateKey,40,600)) account_reply(429,['error'=>'Too many attempts. Try again later.']);
         if ($action==='register') {
             ofp_account_register($db,$get('username'),$get('email'),$get('password'));
             if (ofp_account_config()['require_email_verification'])
                 account_reply(202,['status'=>'verification_required','message'=>'Check your email to activate your account, then sign in.']);
         }
-        $a=ofp_account_login($db,$get('username'),$get('password'));
-        if (!$a) account_reply(401,['error'=>'Username or password is incorrect.']);
+        $a=ofp_account_login($db,$identifier,$get('password'),$emailLogin);
+        if (!$a) account_reply(401,['error'=>$emailLogin ? 'Email or password is incorrect.' : 'Username or password is incorrect.']);
     } elseif ($action==='device_start') {
         account_reply(200,ofp_device_start($db)+['url'=>'https://openfp.retrocs.org/account/pin']);
     } elseif ($action==='device_poll') {
