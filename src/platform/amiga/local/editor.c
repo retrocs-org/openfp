@@ -136,12 +136,13 @@ enum {
     ED_COVERAGE,
     ED_DIFF,
     ED_BRIDGES,
-    ED_SHOW_TRIGGERS
+    ED_SHOW_TRIGGERS, ED_LOCK_GROUND, ED_LOCK_BUILDINGS, ED_LOCK_ZONES,
+    ED_RESTORE_AREA, ED_REACH, ED_BRIDGE_OUT, ED_CHECK_CAMPAIGN
 };
-enum { ED_MENU_VISIBLE = 9, ED_MENU_ROWS = 12 };
+enum { ED_MENU_VISIBLE = 9, ED_MENU_ROWS = 13 };
 static const int ed_actions[][ED_MENU_ROWS] = {
     {ED_SHOW_FILE, ED_SHOW_OPTIONS, ED_SHOW_NETWORK, ED_SHOW_TESTS, ED_VALIDATE, ED_SHOW_TRIGGERS, ED_SHOW_EDIT,
-     ED_SHOW_BOTS, ED_RESUME, ED_EXIT},
+     ED_SHOW_BOTS, ED_CHECK_CAMPAIGN, ED_RESUME, ED_EXIT},
     {ED_OPEN, ED_SAVE, ED_SAVE_AS, ED_RECENTS, ED_VERSIONS, ED_PREFABS, ED_SHOW_RANDOM, ED_RESET, ED_BACK},
     {ED_WORLD, ED_WEATHER, ED_TIME, ED_MUSIC, ED_MAP_SIZE, ED_GAME_MODE, ED_PLAYERS, ED_BRIDGES, ED_APPLY, ED_BACK},
     {ED_UPLOAD, ED_PRIVATE_SAVE, ED_PRIVATE_LIST, ED_BACK},
@@ -151,14 +152,14 @@ static const int ed_actions[][ED_MENU_ROWS] = {
     {ED_TEMPLATE_FLAG, ED_TEMPLATE_CONQUEST, ED_TEMPLATE_TDM, ED_BACK},
     {ED_BOT_START, ED_BOT_LONG, ED_BOT_EXPORT, ED_BOT_CANCEL, ED_SHOW_ANALYSIS, ED_BACK},
     {ED_SELECT, ED_CUT, ED_MOVE, ED_DUPLICATE, ED_DELETE_SELECTION, ED_REPLACE_SELECTION, ED_SHOW_SHAPES,
-     ED_INSPECT, ED_BACK},
+     ED_INSPECT, ED_LOCK_GROUND, ED_LOCK_BUILDINGS, ED_LOCK_ZONES, ED_RESTORE_AREA, ED_BACK},
     {ED_LINE, ED_RECTANGLE, ED_CIRCLE, ED_FILLED_RECTANGLE, ED_FILLED_CIRCLE, ED_FILL, ED_PICK, ED_SHOW_VIEW, ED_BACK},
     {ED_HEAT, ED_HEAT_SOURCE, ED_KEEP_BASELINE, ED_COMPARE, ED_BACK},
-    {ED_ZOOM_OUT, ED_ZOOM_IN, ED_GRID, ED_COVERAGE, ED_DIFF, ED_BACK},
+    {ED_ZOOM_OUT, ED_ZOOM_IN, ED_GRID, ED_COVERAGE, ED_DIFF, ED_REACH, ED_BRIDGE_OUT, ED_BACK},
     {ED_RANDOM, ED_GEN_SEED, ED_GEN_WATER, ED_GEN_FOREST, ED_GEN_ROCKS, ED_GEN_ROADS, ED_GEN_BUILDINGS,
      ED_GEN_SYMMETRY, ED_BACK},
     {ED_TEST, ED_TEST_TEAM, ED_TEST_ALLIES, ED_TEST_FOES, ED_TEST_LEVEL, ED_BACK}};
-static const int ed_rows[] = {10, 9, 10, 4, 9, 5, 4, 6, 9, 9, 5, 6, 9, 6};
+static const int ed_rows[] = {11, 9, 10, 4, 9, 5, 4, 6, 13, 9, 5, 8, 9, 6};
 static int ed_first_row(void) { return ed_row >= ED_MENU_VISIBLE ? ed_row - ED_MENU_VISIBLE + 1 : 0; }
 static int ed_option_bridges;                            /* Options: broken bridges stay broken */
 static WorldgenStyle ed_gen = WORLDGEN_STYLE_DEFAULT;    /* Random Map's amounts */
@@ -230,8 +231,27 @@ static int ed_mark, ed_mark_x, ed_mark_y, ed_paste, ed_paste_valid, ed_paste_x =
                                                                     ed_symmetry;
 static MapPlaytest *ed_bot, *ed_baseline;
 static MapSelection ed_selection;
+static unsigned ed_layers = MAP_LAYER_ALL, ed_move_layers;
+static MapReachJob *ed_reach_job;
+static MapBridgeJob *ed_bridge_job;
+static MapReachability ed_reach;
+static MapBridgeReport ed_bridge;
+static int ed_show_reach, ed_show_bridge;
+static void ed_plan_reset_check(void);
+
+static void ed_clear_route_overlays(void)
+{
+    map_reach_cancel(ed_reach_job);
+    map_bridge_check_cancel(ed_bridge_job);
+    ed_reach_job = NULL;
+    ed_bridge_job = NULL;
+    ed_show_reach = ed_show_bridge = 0;
+}
 static MapShape ed_shape;
 static MapShapeMask ed_shape_mask;
+static MapTerrainPlan ed_plan;
+static int ed_plan_changes, ed_point_count, ed_point_move;
+static MapWaypoint ed_points[MAP_WAYPOINTS];
 static int ed_selected, ed_shape_stage, ed_shape_valid, ed_shape_tile, ed_paste_move, ed_heat, ed_heat_source,
     ed_heat_stale, ed_bot_saved, ed_heat_pending;
 static int ed_paste_transaction(int commit, char error[64]);
@@ -257,6 +277,7 @@ static void ed_hflush(void) {
     }
 }
 static void ed_hbegin(void) {
+    ed_clear_route_overlays();
     if (map_history_begin(&ed_history, &game, ed_name, 0))
         strcpy(ed_note, "UNDO UNAVAILABLE - NOT ENOUGH MEMORY");
     map_check_cancel(ed_check_job);
@@ -269,6 +290,7 @@ static void ed_hbegin(void) {
 static void ed_history_move(int redo) {
     int modes = 0;
     ed_hflush();
+    ed_clear_route_overlays();
     if (map_history_move(&ed_history, &game, ed_name, &modes, redo)) {
         ed_selected = ed_paste = ed_shape_stage = 0;
         ed_world = game.biome;
@@ -287,22 +309,27 @@ static void ed_history_move(int redo) {
 }
 static void ed_copy_finish(void) {
     char error[64];
-    int copied = !map_clip_copy(&ed_clip, &game.map, ed_mark_x, ed_mark_y, ed_x, ed_y, error);
+    MapSelection rect = {ed_mark_x, ed_mark_y, ed_x, ed_y};
+    int copied = ed_layers == MAP_LAYER_ALL ?
+        !map_clip_copy(&ed_clip, &game.map, rect.x0, rect.y0, rect.x1, rect.y1, error) :
+        !map_clip_copy_layers(&ed_clip, &game.map, game.bases, rect, ed_layers, error);
     if (!copied)
         snprintf(ed_note, sizeof ed_note, "%.39s", error);
     else
         snprintf(ed_note, sizeof ed_note, "%.39s", "COPIED - PREVIEW PASTE FROM EDITING TOOLS");
-    if (copied) {
-        ed_selection =
+    ed_selection =
             (MapSelection){ed_mark_x < ed_x ? ed_mark_x : ed_x, ed_mark_y < ed_y ? ed_mark_y : ed_y,
                            ed_mark_x > ed_x ? ed_mark_x : ed_x, ed_mark_y > ed_y ? ed_mark_y : ed_y};
-        ed_selected = 1;
-    }
+    ed_selected = 1;
     ed_mark = 0;
     ed_wait_fire = 1;
     ed_dirty = 1;
 }
 static void ed_clip_transform(int turns, int h, int v) {
+    if (ed_clip.layers) {
+        strcpy(ed_note, "COPY ALL LAYERS TO TRANSFORM A PREFAB");
+        return;
+    }
     if (ed_paste_move) {
         strcpy(ed_note, "DUPLICATE TO TRANSFORM A SELECTION");
         return;
@@ -390,10 +417,10 @@ static void ed_bot_export(void) {
 }
 
 static AmigaPublicList share_job;                     /* F8: the map on its way to the web site's gallery */
-enum { BRUSH_TOP = 47, BRUSH_ROW = 18, BRUSH_VISIBLE = 8, TERRAIN_BRUSHES = 16,
+enum { BRUSH_TOP = 47, BRUSH_ROW = 18, BRUSH_VISIBLE = 8, TERRAIN_BRUSHES = 19,
        OVERVIEW_X = 80, OVERVIEW_Y = 47, OVERVIEW_SIZE = 160 };
 enum { TOOL_SAND, TOOL_ROAD, TOOL_WATER, TOOL_ROCK, TOOL_BUSH, TOOL_TREE, TOOL_WALL, TOOL_ICE, TOOL_OIL, TOOL_CRATER,
-       TOOL_SHALLOW, TOOL_SHORE, TOOL_BRIDGE, TOOL_WRECK, TOOL_PATH, TOOL_SMOOTH,
+       TOOL_SHALLOW, TOOL_SHORE, TOOL_BRIDGE, TOOL_WRECK, TOOL_PATH, TOOL_SMOOTH, TOOL_RIVER, TOOL_SPAN, TOOL_SCATTER,
        TOOL_TOWER, TOOL_BUNKER, TOOL_DEPOT, TOOL_BARRACKS, TOOL_DOME, TOOL_HQ, TOOL_AID,
        TOOL_POW, TOOL_RADAR, TOOL_POWER, TOOL_WAREHOUSE, TOOL_FLAG, TOOL_HELIPAD,
        TOOL_GATE_H, TOOL_GATE_V, TOOL_MG, TOOL_CANNON, TOOL_ROCKET, TOOL_HEAVY, TOOL_TWIN, TOOL_MORTAR,
@@ -404,6 +431,7 @@ static const struct { int kind; const char *name; } ed_brushes[] = {
     { TILE_ICE, "ICE" }, { TILE_OIL, "OIL SPILL" }, { TILE_CRATER, "CRATER" },
     { TILE_SHALLOW, "SHALLOW" }, { TILE_WATER, "SHORE" }, { TILE_BRIDGE, "BRIDGE" }, { TILE_WRECK, "WRECKED BRIDGE" },
     { TILE_ROAD, "PATH" }, { TILE_SAND, "SMOOTH" },
+    { TILE_WATER, "RIVER" }, { TILE_BRIDGE, "SPAN" }, { TILE_TREE, "SCATTER" },
     { ST_TOWER, "TOWER" }, { ST_BUNKER, "BUNKER" }, { ST_DEPOT, "DEPOT" },
     { ST_BARRACKS, "BARRACKS" }, { ST_DOME, "DOME" }, { ST_HQ, "HQ" }, { ST_FIRSTAID, "FIRST AID" },
     { ST_POWCAMP, "POW CAMP" }, { ST_RADAR, "RADAR" }, { ST_POWER, "POWER" }, { ST_WAREHOUSE, "WAREHOUSE" },
@@ -413,9 +441,9 @@ static const struct { int kind; const char *name; } ed_brushes[] = {
     { ST_GARAGE, "GARAGE" }
 };
 enum { CAT_GROUND, CAT_ROADS, CAT_NATURE, CAT_BASE, CAT_COUNT };
-static const uint8_t ground_tools[] = { TOOL_SAND, TOOL_WATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_ICE, TOOL_CRATER };
-static const uint8_t road_tools[] = { TOOL_ROAD, TOOL_OIL, TOOL_BRIDGE, TOOL_PATH, TOOL_WRECK };
-static const uint8_t nature_tools[] = { TOOL_ROCK, TOOL_BUSH, TOOL_TREE, TOOL_SMOOTH };
+static const uint8_t ground_tools[] = { TOOL_SAND, TOOL_WATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_RIVER, TOOL_ICE, TOOL_CRATER };
+static const uint8_t road_tools[] = { TOOL_ROAD, TOOL_OIL, TOOL_BRIDGE, TOOL_PATH, TOOL_SPAN, TOOL_WRECK };
+static const uint8_t nature_tools[] = { TOOL_ROCK, TOOL_BUSH, TOOL_TREE, TOOL_SMOOTH, TOOL_SCATTER };
 static const uint8_t base_tools[] = { TOOL_WALL, TOOL_GATE_H, TOOL_GATE_V, TOOL_GARAGE, TOOL_FLAG, TOOL_HQ,
     TOOL_AID, TOOL_BARRACKS, TOOL_RADAR, TOOL_TOWER, TOOL_BUNKER, TOOL_DEPOT, TOOL_DOME, TOOL_POW, TOOL_POWER,
     TOOL_WAREHOUSE, TOOL_HELIPAD, TOOL_MG, TOOL_CANNON, TOOL_ROCKET, TOOL_HEAVY, TOOL_TWIN, TOOL_MORTAR };
@@ -450,8 +478,11 @@ static int ed_tool(void)
     return list[ed_brush < n ? ed_brush : 0];
 }
 
+#define ED_TERRAIN_DRAFT 4
+
 static void ed_select_brush(int brush)
 {
+    if (ed_shape_stage == ED_TERRAIN_DRAFT && ed_brush != brush) ed_shape_stage = 0;
     ed_brush = brush;
     if (brush < ed_first_brush) ed_first_brush = brush;
     if (brush >= ed_first_brush + BRUSH_VISIBLE) ed_first_brush = brush - BRUSH_VISIBLE + 1;
@@ -459,6 +490,7 @@ static void ed_select_brush(int brush)
 
 static void ed_switch_category(int delta)
 {
+    if (ed_shape_stage == ED_TERRAIN_DRAFT) ed_shape_stage = 0;
     ed_category = (ed_category + CAT_COUNT + delta) % CAT_COUNT;
     ed_brush = ed_first_brush = 0;
 }
@@ -505,6 +537,7 @@ void editor_camera(int *x, int *y)
 
 static void ed_prepare_map(void)
 {
+    ed_clear_route_overlays();
     const Map *m = &game.map;
     game.num_tanks = 0;                                  /* (nothing moving: just the map) */
     game.num_props = 0;
@@ -718,6 +751,7 @@ void editor_start(void)
     ed_baseline = NULL;
     ed_selected = ed_shape_stage = ed_paste_move = ed_heat = 0;
     ed_symmetry = ed_mark = ed_paste = 0;
+    ed_layers = MAP_LAYER_ALL;
     ed_activate();
     ed_autosave_at = net_ms();
     ed_recover = recovery_read(ED_DRAFT, ed_text, sizeof ed_text);
@@ -726,6 +760,8 @@ void editor_start(void)
 
 static void ed_leave(void)
 {
+    ed_clear_route_overlays();
+    ed_plan_reset_check();
     free(ed_library_map);
     ed_library_map = NULL;
     if(cloud_map_job.job.job.pending)amiga_account_cancel(&cloud_map_job.job);
@@ -1001,21 +1037,35 @@ void editor_cursor(const View *view)          /* the tile under the cursor: a go
         ed_box(view, l, t, l, b, WHITE);
         ed_box(view, r, t, r, b, WHITE);
     }
-    if (ed_shape_stage == 2) {
+    if (ed_shape_stage == 2 || ed_shape_stage == ED_TERRAIN_DRAFT) {
         for (int yy = cam_y / TILE_SIZE;
              yy < game.map.h && yy * TILE_SIZE < cam_y + EDITOR_FIELD_H * 16 / ed_ts(); yy++)
             for (int xx = cam_x / TILE_SIZE;
                  xx < game.map.w && xx * TILE_SIZE < cam_x + EDITOR_WIDTH * 16 / ed_ts(); xx++)
-                if (map_shape_has(&ed_shape_mask, xx, yy)) {
+                if (ed_shape_stage == ED_TERRAIN_DRAFT) {
+                    int tile = ed_plan_changes > 0 ? ed_plan.tiles[yy][xx] : 0;
+                    if (tile) ed_ghost(view, tile - 1, 0, xx * TILE_SIZE, yy * TILE_SIZE, TILE_SIZE, TILE_SIZE, 1);
+                } else if (map_shape_has(&ed_shape_mask, xx, yy)) {
                     ed_ghost(view, ed_shape_tile, 0, xx * TILE_SIZE, yy * TILE_SIZE, TILE_SIZE, TILE_SIZE, 1);
                     ed_box(view, xx * TILE_SIZE + 5, yy * TILE_SIZE + 5, xx * TILE_SIZE + 10,
                            yy * TILE_SIZE + 10, ed_shape_valid ? TEAM_ONE : TEAM_TWO);
                 }
     }
-    if (ed_coverage || ed_diff) {                       /* Canvas View's overlays: visible tiles only */
+    if (ed_shape_stage == ED_TERRAIN_DRAFT)
+        for (int i = 0; i < ed_point_count; i++) {
+            int x = (i == ed_point_move ? ed_x : ed_points[i].x) * TILE_SIZE;
+            int y = (i == ed_point_move ? ed_y : ed_points[i].y) * TILE_SIZE;
+            ed_box(view, x + 5, y + 5, x + 10, y + 10, GOLD);
+        }
+    if (ed_coverage || ed_diff || ed_show_reach || ed_show_bridge) {                       /* Canvas View's overlays: visible tiles only */
         for (int yy = cam_y / TILE_SIZE; yy < game.map.h && yy * TILE_SIZE < cam_y + EDITOR_FIELD_H * 16 / ed_ts(); yy++)
             for (int xx = cam_x / TILE_SIZE; xx < game.map.w && xx * TILE_SIZE < cam_x + EDITOR_WIDTH * 16 / ed_ts(); xx++) {
                 int px = xx * TILE_SIZE, py = yy * TILE_SIZE;
+                if (ed_show_reach && !ed_reach_job && ed_reach.tiles[yy][xx])
+                    ed_box(view, px + 6, py + 6, px + 9, py + 9,
+                           ed_reach.tiles[yy][xx] == 1 ? TEAM_ONE : GOLD);
+                if (ed_show_bridge && !ed_bridge_job && ed_bridge.deck[yy][xx])
+                    ed_box(view, px + 3, py + 3, px + 12, py + 12, TEAM_TWO);
                 if (ed_coverage && ed_cover.guns[yy][xx])  /* red: a gun's firing lane; gold: seen, off its lanes */
                     ed_box(view, px + 5, py + 5, px + 10, py + 10, ed_cover.lanes[yy][xx] ? TEAM_TWO : GOLD);
                 if (ed_diff && ed_diff_mask[yy][xx]) {   /* gold ground, blue added, red removed, white changed */
@@ -1080,7 +1130,7 @@ void editor_cursor(const View *view)          /* the tile under the cursor: a go
             b = t + ed_clip.h * TILE_SIZE - 1, pen = ed_paste_valid ? TEAM_ONE : TEAM_TWO;
         for (int yy = 0; yy < ed_clip.h; yy++)
             for (int xx = 0; xx < ed_clip.w; xx++)
-                ed_ghost(view, ed_clip.tiles[yy][xx], 0, l + xx * TILE_SIZE, t + yy * TILE_SIZE, TILE_SIZE,
+                if (ed_clip.tiles[yy][xx] < TILE_COUNT) ed_ghost(view, ed_clip.tiles[yy][xx], 0, l + xx * TILE_SIZE, t + yy * TILE_SIZE, TILE_SIZE,
                          TILE_SIZE, 1);
         for (int i = 0; i < ed_clip.n; i++) {
             MapClipStructure *st = &ed_clip.st[i];
@@ -1179,20 +1229,239 @@ static void ed_refresh_area(int cx, int cy, int r)
     }
 }
 
-/* the chosen ground tool at the cursor: Shore, Smooth and the bridges have their own ways; Path starts
- * its line (from a press, not a drag) */
+/* Drafts and previews use the same terrain planners as the SDL editor. */
+static MapRiverCrossings ed_crossings;
+static MapRiverCrossing ed_crossing_choices[RIVER_CROSSING_LIMIT];
+static MapCrossingJob *ed_crossing_job;
+static MapCrossingWarning ed_crossing_warning;
+static int ed_crossing_count, ed_crossing_cursor;
+static int ed_plan_mode, ed_plan_x, ed_plan_y, ed_plan_dirty;
+static int ed_width = 1, ed_banks = 1, ed_crossing_preset, ed_span_style;
+static int ed_scatter_style, ed_scatter_density = 45, ed_scatter_spacing = 2;
+static int ed_check_pending, ed_confirm_loss;
+static unsigned ed_scatter_seed = 1;
+static char ed_plan_error[64];
+static const char *const ed_crossing_names[] = {"BRIDGE", "FORD", "GAP"};
+static const TileType ed_scatter_tiles[] = {TILE_TREE, TILE_ROCK, TILE_RUBBLE};
+
+static int ed_draft_tool(int tool)
+{
+    return tool == TOOL_PATH || tool == TOOL_RIVER || tool == TOOL_SPAN;
+}
+
+static void ed_plan_reset_check(void)
+{
+    map_crossing_check_cancel(ed_crossing_job);
+    ed_crossing_job = NULL;
+    ed_check_pending = ed_confirm_loss = 0;
+    memset(&ed_crossing_warning, 0, sizeof ed_crossing_warning);
+}
+
+static void ed_update_plan(void)
+{
+    MapWaypoint points[MAP_WAYPOINTS];
+    MapWaypoint cursor = {ed_x, ed_y};
+    int count = ed_point_count;
+    if (!ed_plan_dirty && ed_plan_x == ed_x && ed_plan_y == ed_y) return;
+    ed_plan_dirty = 0;
+    ed_plan_x = ed_x;
+    ed_plan_y = ed_y;
+    ed_plan_error[0] = 0;
+    ed_plan_reset_check();
+    memset(&ed_plan, 0, sizeof ed_plan);
+    memcpy(points, ed_points, (size_t)count * sizeof *points);
+    if (ed_point_move >= 0) points[ed_point_move] = cursor;
+    else if (count < MAP_WAYPOINTS && (points[count - 1].x != ed_x || points[count - 1].y != ed_y))
+        points[count++] = cursor;
+    if (ed_plan_mode == TOOL_SPAN) {
+        ed_plan_changes = map_bridge_plan(&game.map, game.bases, points[0], cursor, ed_width > 1 ? 2 : 1,
+                                          ed_span_style & 1, !(ed_span_style & 2), ed_symmetry, ed_world,
+                                          &ed_plan, ed_plan_error);
+    } else if (ed_plan_mode == TOOL_PATH) {
+        ed_plan_changes = map_waypoint_mask(&game.map, points, count, ed_width, ed_symmetry,
+                                             &ed_shape_mask, ed_plan_error) ? -1 :
+            map_path_plan(&game.map, game.bases, &ed_shape_mask, ed_world, &ed_plan);
+    } else {
+        ed_plan_changes = map_river_plan(&game.map, game.bases, points, count, ed_width, ed_banks,
+                                         ed_symmetry, ed_world, ed_crossing_preset, ed_crossing_choices,
+                                         ed_crossing_count, &ed_crossings, &ed_plan, ed_plan_error);
+        if (ed_crossing_cursor >= ed_crossings.count) ed_crossing_cursor = 0;
+        if (ed_plan_changes > 0) ed_check_pending = 1;
+    }
+}
+
+static void ed_check_crossings(void)
+{
+    if (ed_check_pending) {
+        uint64_t gaps = 0;
+        ed_check_pending = 0;
+        for (int i = 0; i < ed_crossings.count; i++)
+            if (ed_crossings.sites[i].kind == RIVER_GAP) gaps |= UINT64_C(1) << i;
+        if (gaps) {
+            ed_crossing_job = map_crossing_check_begin(&game,
+                game.map.num_points ? MAP_MODE_CONQUEST : MAP_MODE_CLASSIC,
+                ed_plan.tiles, ed_crossings.group, gaps, ed_crossings.available ? TILE_SHALLOW : TILE_ROAD,
+                &ed_crossing_warning);
+            if (!ed_crossing_job) ed_crossing_warning.unavailable = 1;
+        }
+    }
+    if (ed_crossing_job && map_crossing_check_step(ed_crossing_job, 512)) {
+        map_crossing_check_cancel(ed_crossing_job);
+        ed_crossing_job = NULL;
+        if (ed_crossing_warning.lost || ed_crossing_warning.unavailable) {
+            strcpy(ed_note, ed_crossing_warning.lost ? "GAP BLOCKS AN EXISTING ROUTE" : "CROSSING ROUTES COULD NOT BE CHECKED");
+            ed_dirty = 1;
+        }
+    }
+}
+
+static void ed_commit_plan(void)
+{
+    ed_update_plan();
+    if (ed_plan_changes <= 0) {
+        snprintf(ed_note, sizeof ed_note, "%.39s", ed_plan_error[0] ? ed_plan_error : "NO TERRAIN TO CHANGE");
+        return;
+    }
+    if (ed_check_pending || ed_crossing_job) {
+        strcpy(ed_note, "WAIT FOR THE CROSSING ROUTE CHECK");
+        return;
+    }
+    if (!ed_confirm_loss && (ed_crossing_warning.lost || ed_crossing_warning.unavailable)) {
+        ed_confirm_loss = 1;
+        strcpy(ed_note, ed_crossing_warning.lost ? "ROUTE LOST; APPLY AGAIN TO CONFIRM" :
+                                                  "ROUTES UNVERIFIED; APPLY AGAIN");
+        return;
+    }
+    ed_hbegin();
+    map_terrain_apply(&game.map, &ed_plan);
+    ed_shape_stage = 0;
+    ed_saved = 0;
+    ed_wait_fire = 1;
+    ed_prepare_map();
+    strcpy(ed_note, "TERRAIN UPDATED - ONE UNDO STEP");
+}
+
+static void ed_draft_point(int tool)
+{
+    MapWaypoint cursor = {ed_x, ed_y};
+    if (ed_shape_stage != ED_TERRAIN_DRAFT) {
+        ed_plan_mode = tool;
+        ed_shape_stage = ED_TERRAIN_DRAFT;
+        ed_point_count = ed_crossing_count = ed_crossing_cursor = 0;
+        ed_point_move = -1;
+        strcpy(ed_note, tool == TOOL_SPAN ? "FIRE ON OTHER BANK; F5 STYLE" : "FIRE: POINT  F1: APPLY  F2: MOVE");
+    } else if (tool == TOOL_SPAN ||
+               (ed_point_move < 0 && ed_point_count > 1 &&
+                ed_points[ed_point_count - 1].x == ed_x && ed_points[ed_point_count - 1].y == ed_y)) {
+        ed_commit_plan();
+        ed_wait_fire = 1;
+        return;
+    }
+    if (ed_point_move >= 0) {
+        ed_points[ed_point_move] = cursor;
+        ed_point_move = -1;
+    } else if (ed_point_count == MAP_WAYPOINTS) {
+        strcpy(ed_note, "WAYPOINT LIMIT; F1 TO APPLY");
+    } else if (!ed_point_count || ed_points[ed_point_count-1].x != ed_x || ed_points[ed_point_count-1].y != ed_y) {
+        ed_points[ed_point_count++] = cursor;
+    }
+    ed_plan_dirty = ed_wait_fire = ed_dirty = 1;
+}
+
+static void ed_draft_option(int key)
+{
+    int tool = ed_tool();
+    if (tool == TOOL_SCATTER) {
+        if (key == 0x50) ed_scatter_style = (ed_scatter_style + 1) % 3;
+        if (key == 0x51) ed_scatter_density = ed_scatter_density == 75 ? 15 : ed_scatter_density + 15;
+        if (key == 0x52) ed_scatter_spacing = ed_scatter_spacing % 4 + 1;
+        if (key == 0x53) ed_width = ed_width % 4 + 1;
+        static const char *const names[] = {"BUSH", "ROCK", "RUBBLE"};
+        snprintf(ed_note, sizeof ed_note, "%s %d%%  SPACE %d  RADIUS %d", names[ed_scatter_style],
+                 ed_scatter_density, ed_scatter_spacing, ed_width + 1);
+        return;
+    }
+    if (key == 0x50) {
+        ed_commit_plan();
+        return;
+    }
+    if (key == 0x51 || key == 0x52) {
+        if (ed_plan_mode == TOOL_SPAN) return;
+        int at = ed_point_count - 1;
+        while (at >= 0 && (ed_points[at].x != ed_x || ed_points[at].y != ed_y)) at--;
+        if (at < 0) {
+            strcpy(ed_note, "POINT AT A WAYPOINT FIRST");
+            return;
+        }
+        if (key == 0x51) {
+            ed_point_move = at;
+            strcpy(ed_note, "MOVE CURSOR THEN FIRE TO PLACE");
+        } else if (ed_point_count > 1) {
+            memmove(&ed_points[at], &ed_points[at+1], (size_t)(ed_point_count-at-1) * sizeof *ed_points);
+            ed_point_count--;
+            ed_point_move = -1;
+            strcpy(ed_note, "WAYPOINT REMOVED");
+        }
+    } else if (key == 0x53) {
+        ed_width = ed_width % 4 + 1;
+        snprintf(ed_note, sizeof ed_note, "BRUSH WIDTH %d", ed_width);
+    } else if (ed_plan_mode == TOOL_SPAN && key == 0x54) {
+        ed_span_style = (ed_span_style + 1) % 4;
+        snprintf(ed_note, sizeof ed_note, "%s / %s", ed_span_style & 1 ? "WRECKED" : "INTACT",
+                 ed_span_style & 2 ? "NO APPROACHES" : "ROAD APPROACHES");
+    } else if (ed_plan_mode == TOOL_RIVER) {
+        ed_update_plan();
+        if (key == 0x54) {
+            ed_crossing_preset = (ed_crossing_preset + 1) % 3;
+            snprintf(ed_note, sizeof ed_note, "CROSSING PRESET: %s", ed_crossing_names[ed_crossing_preset]);
+        } else if (key == 0x55) {
+            ed_banks = !ed_banks;
+            strcpy(ed_note, ed_banks ? "SHALLOW BANKS ON" : "SHALLOW BANKS OFF");
+        } else if (ed_crossings.available && ed_crossings.count) {
+            if (key == 0x56) ed_crossing_cursor = (ed_crossing_cursor + 1) % ed_crossings.count;
+            MapRiverCrossing choice = ed_crossings.sites[ed_crossing_cursor];
+            if (key == 0x57) {
+                int i;
+                for (i = 0; i < ed_crossing_count; i++)
+                    if (ed_crossing_choices[i].at.x == choice.at.x && ed_crossing_choices[i].at.y == choice.at.y) break;
+                if (i == RIVER_CROSSING_LIMIT) return;
+                if (i == ed_crossing_count) ed_crossing_count++;
+                choice.kind = (choice.kind + 1) % 3;
+                ed_crossing_choices[i] = choice;
+            }
+            snprintf(ed_note, sizeof ed_note, "CROSSING %d/%d (%d,%d) %s", ed_crossing_cursor + 1,
+                     ed_crossings.count, choice.at.x, choice.at.y, ed_crossing_names[choice.kind]);
+            if (key == 0x56) return;
+        }
+    }
+    ed_plan_dirty = 1;
+}
+
+
 static void ed_paint_tool(int pressed)
 {
     Map *m = &game.map;
     int tool = ed_tool();
-    if (tool == TOOL_PATH) {
+    if (ed_draft_tool(tool)) {
+        if (pressed) ed_draft_point(tool);
+        return;
+    }
+    if (tool == TOOL_SCATTER) {
         if (!pressed) return;
-        ed_shape = (MapShape){MAP_SHAPE_PATH, ed_x, ed_y, ed_x, ed_y, 1, ed_symmetry};
-        ed_shape_tile = TILE_ROAD;
-        ed_shape_stage = 2;
-        ed_shape_valid = -1;
+        int changes = map_scatter_plan(m, game.bases, (MapWaypoint){ed_x, ed_y}, ed_width + 1,
+                                       ed_scatter_density, ed_scatter_spacing, ed_scatter_tiles[ed_scatter_style],
+                                       ed_symmetry, ed_scatter_seed, &ed_plan);
         ed_wait_fire = 1;
-        strcpy(ed_note, "MOVE TO THE END; FIRE TO LAY IT");
+        if (changes <= 0) {
+            strcpy(ed_note, "NO SCATTER TERRAIN TO CHANGE");
+            return;
+        }
+        ed_hbegin();
+        map_terrain_apply(m, &ed_plan);
+        ed_scatter_seed++;
+        ed_saved = 0;
+        ed_prepare_map();
+        strcpy(ed_note, "TERRAIN SCATTERED - ONE UNDO STEP");
         return;
     }
     if (tool == TOOL_SHORE) {
@@ -1232,6 +1501,10 @@ static void ed_place(void)
     const StructInfo *info;
     int owner;
     int x, y, k, old_count = m->num_st, result;
+    if (ed_shape_stage == ED_TERRAIN_DRAFT) {
+        ed_draft_point(ed_plan_mode);
+        return;
+    }
     if (ed_shape_stage) {
         ed_shape_apply();
         return;
@@ -1511,7 +1784,8 @@ static void ed_finish_area(void)
     ed_area_keyboard = 0;
 }
 
-static const int details_y[] = { 34, 65, 135, 166, 201 };
+enum { ED_DETAILS_DONE = 7, ED_DETAILS_ROWS = 8 };
+static const int details_y[] = {28, 51, 91, 114, 137, 160, 183, 206};
 static char *ed_detail_field(int row, size_t *cap)
 {
     MapDetails *d = &game.map.details;
@@ -1519,7 +1793,10 @@ static char *ed_detail_field(int row, size_t *cap)
     case 0: *cap = 41; return ed_name;
     case 1: *cap = sizeof d->description; return d->description;
     case 2: *cap = sizeof d->author; return d->author;
-    default: *cap = sizeof d->contact; return d->contact;
+    case 3: *cap = sizeof d->contact; return d->contact;
+    case 4: *cap = sizeof d->next_map; return d->next_map;
+    case 5: *cap = sizeof d->next_loss; return d->next_loss;
+    default: *cap = sizeof d->next_objective; return d->next_objective;
     }
 }
 
@@ -1536,7 +1813,7 @@ static void ed_detail_choose(int row)
             ed_check_overlay = 0;
         }
         ed_detail_edit = -1;
-    } else if (row == 4) {
+    } else if (row == ED_DETAILS_DONE) {
         ed_details = 0;
         ed_wait_fire = 1;
     } else {
@@ -1548,16 +1825,16 @@ static void ed_detail_choose(int row)
 
 static void ed_render_details(void)
 {
-    static const char *const names[] = { "NAME", "DESCRIPTION", "AUTHOR", "CONTACT" };
+    static const char *const names[] = { "NAME", "BRIEFING", "AUTHOR", "CONTACT", "WIN: MAP FILENAME", "LOSS: MAP FILENAME", "OBJECTIVE: TRIGGER # THEN MAP" };
     int i;
     editor_menu_begin();
-    label(18, 23, GOLD, "MAP DETAILS");
-    for (i = 0; i < 4; i++) {
+    label(18, 20, GOLD, "MAP DETAILS");
+    for (i = 0; i < ED_DETAILS_DONE; i++) {
         size_t cap, len;
-        int y = details_y[i], lines = i == 1 ? 5 : 1, line;
+        int y = details_y[i], lines = i == 1 ? 2 : 1, line;
         const char *value = i == ed_detail_edit ? ed_detail_draft : ed_detail_field(i, &cap);
         len = strlen(value);
-        if (lines == 1 && len > 35) value += len - 35;
+        if (i == ed_detail_edit && len > (size_t)(lines * 35)) value += len - lines * 35;
         inset(14, y, 292, details_y[i + 1] - y - 3, i == ed_detail_row ? GOLD : TRACK);
         label(20, y + 10, i == ed_detail_row ? GOLD : WHITE, names[i]);
         for (line = 0; line < lines && *value; line++) {
@@ -1565,12 +1842,12 @@ static void ed_render_details(void)
             size_t n = strlen(value);
             if (n > sizeof chunk - 1) n = sizeof chunk - 1;
             memcpy(chunk, value, n); chunk[n] = 0;
-            label(20, y + 21 + 10 * line, WHITE, chunk);
+            label(20, y + 18 + 10 * line, WHITE, chunk);
             value += n;
         }
     }
-    inset(14, details_y[4], 292, 20, ed_detail_row == 4 ? GOLD : TRACK);
-    label(20, 215, WHITE, ed_detail_edit >= 0 ? "APPLY FIELD" : "DONE");
+    inset(14, details_y[ED_DETAILS_DONE], 292, 17, ed_detail_row == ED_DETAILS_DONE ? GOLD : TRACK);
+    label(20, 218, WHITE, ed_detail_edit >= 0 ? "APPLY FIELD" : "DONE");
     label(16, 237, WHITE, ed_detail_edit >= 0 ? "ENTER APPLY   ESC CANCEL" : "CONTACT IS PUBLIC WHEN UPLOADED");
     editor_menu_present();
 }
@@ -1845,9 +2122,9 @@ void editor_mouse(ULONG type, UWORD code, int x, int y)
     }
     if (ed_details) {
         if (type == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && x >= 14 && x < 306 && y >= details_y[0] && y < 221) {
-            int row = 4;
+            int row = ED_DETAILS_DONE;
             while (y < details_y[row]) row--;
-            if (ed_detail_edit < 0 || row == 4) { ed_detail_row = row; ed_detail_choose(row); }
+            if (ed_detail_edit < 0 || row == ED_DETAILS_DONE) { ed_detail_row = row; ed_detail_choose(row); }
         }
         return;
     }
@@ -1942,7 +2219,7 @@ void editor_mouse(ULONG type, UWORD code, int x, int y)
         }
         else if (on_map(x, y) && !panning) {
             ed_hover(x, y);
-            painting = ed_tool() < TERRAIN_BRUSHES && ed_tool() != TOOL_PATH && !ed_mark && !ed_paste && !ed_shape_stage;
+            painting = ed_tool() < TERRAIN_BRUSHES && !ed_draft_tool(ed_tool()) && ed_tool() != TOOL_SCATTER && !ed_mark && !ed_paste && !ed_shape_stage;
             ed_place();
         } else if (x >= EDITOR_WIDTH && y >= TOP && y < EDITOR_BOTTOM) {
             if (y < 34) {
@@ -2054,7 +2331,7 @@ static void ed_render_menu(void)
                                            "TEST RUN"};
     static const char *const names[][ED_MENU_ROWS] = {
         {"FILE  >", "OPTIONS  >", "NETWORK  >", "TEST RUN  >", "VALIDATE MAP", "TRIGGERS  >", "EDITING TOOLS  >",
-         "BOT PLAYTEST  >", "BACK TO EDITOR", "BACK TO MAIN MENU"},
+         "BOT PLAYTEST  >", "VALIDATE CAMPAIGN CHAIN", "BACK TO EDITOR", "BACK TO MAIN MENU"},
         {"OPEN", "SAVE", "SAVE AS / SEPARATE COPY", "RECENT MAPS", "NAMED VERSIONS", "PREFAB LIBRARY",
          "RANDOM MAP  >", "ERASE MAP", "BACK"},
         {"SET WORLD", "SET WEATHER", "SET TIME OF DAY", "SOUNDTRACK", "SET SIZE", "GAME MODE", "PLAYERS",
@@ -2067,11 +2344,12 @@ static void ed_render_menu(void)
         {"START 20 SHORT MATCHES", "START 40 SHORT MATCHES", "EXPORT FAIRNESS HTML", "CANCEL RUN",
          "HEATMAPS / COMPARE  >", "BACK"},
         {"SELECT AREA", "CUT", "MOVE PREVIEW", "DUPLICATE PREVIEW", "DELETE SELECTION",
-         "REPLACE TERRAIN WITH TOOL", "DRAW SHAPES  >", "OBJECT INSPECTOR", "BACK"},
+         "REPLACE TERRAIN WITH TOOL", "DRAW SHAPES  >", "OBJECT INSPECTOR", "GROUND LAYER", "BUILDINGS LAYER",
+         "ZONES LAYER", "RESTORE AREA FROM VERSION", "BACK"},
         {"LINE", "RECTANGLE", "CIRCLE", "FILLED RECTANGLE", "FILLED CIRCLE", "FILL AREA", "EYEDROPPER",
          "CANVAS VIEW  >", "BACK"},
         {"HEATMAP", "HEAT SOURCE", "KEEP COMPLETED RUN AS BASELINE A", "EXPORT A / B COMPARISON", "BACK"},
-        {"ZOOM OUT", "ZOOM IN", "TOGGLE TILE GRID", "TURRET COVERAGE", "CHANGES SINCE A VERSION", "BACK"},
+        {"ZOOM OUT", "ZOOM IN", "TOGGLE TILE GRID", "TURRET COVERAGE", "CHANGES SINCE A VERSION", "SPAWN REACHABILITY", "BRIDGE-OUT PREVIEW", "BACK"},
         {"GENERATE NEW MAP", "SEED (FIRE: BUILD IT)", "WATER", "FOREST", "ROCKS", "ROADS", "BUILDINGS", "SYMMETRY",
          "BACK"},
         {"TEST RUN MAP", "PLAY AS", "BOTS WITH YOU", "BOTS AGAINST YOU", "BOT LEVEL", "BACK"}};
@@ -2336,9 +2614,12 @@ static void ed_test(void)
 }
 
 static int ed_paste_transaction(int commit, char error[64]) {
-    if (ed_paste_move)
+    if (ed_paste_move && ed_move_layers == MAP_LAYER_ALL)
         return map_selection_edit(&game.map, game.bases, ed_selection, MAP_SELECTION_MOVE, ed_x, ed_y, 0, 0,
                                   ed_world, commit, error);
+    if (ed_paste_move)
+        return map_selection_layers(&game.map, game.bases, ed_selection, MAP_SELECTION_MOVE, ed_x, ed_y,
+                                    ed_world, ed_move_layers, commit, error);
     return map_clip_paste(&game.map, game.bases, &ed_clip, ed_x, ed_y, commit, ed_world, error);
 }
 static void ed_selection_action(int action) {
@@ -2349,14 +2630,17 @@ static void ed_selection_action(int action) {
     }
     MapSelection r = ed_selection;
     if (action == ED_MOVE || action == ED_DUPLICATE || action == ED_CUT) {
-        if (map_clip_copy(&ed_clip, &game.map, r.x0, r.y0, r.x1, r.y1, error)) {
+        int failed = ed_layers == MAP_LAYER_ALL ?
+            map_clip_copy(&ed_clip, &game.map, r.x0, r.y0, r.x1, r.y1, error) :
+            map_clip_copy_layers(&ed_clip, &game.map, game.bases, r, ed_layers, error);
+        if (failed) {
             snprintf(ed_note, sizeof ed_note, "%.39s", error);
             return;
         }
         if (action == ED_CUT) {
             ed_hbegin();
-            if (map_selection_edit(&game.map, game.bases, r, MAP_SELECTION_DELETE, 0, 0, 0, 0, ed_world, 1,
-                                   error)) {
+            if (map_selection_layers(&game.map, game.bases, r, MAP_SELECTION_DELETE, 0, 0,
+                                     ed_world, ed_layers, 1, error)) {
                 snprintf(ed_note, sizeof ed_note, "%.39s", error);
                 return;
             }
@@ -2365,18 +2649,21 @@ static void ed_selection_action(int action) {
         }
         ed_paste = 1;
         ed_paste_move = action == ED_MOVE;
+        ed_move_layers = ed_layers;
         ed_paste_x = -10000;
         strcpy(ed_note, "PREVIEW: FIRE APPLY / MINE CANCEL");
         return;
     }
-    if (action == ED_REPLACE_SELECTION && ed_tool() >= TERRAIN_BRUSHES) {
-        strcpy(ed_note, "CHOOSE THE REPLACEMENT TERRAIN");
+    if (action == ED_REPLACE_SELECTION && (!(ed_layers & MAP_LAYER_GROUND) || ed_tool() >= TERRAIN_BRUSHES)) {
+        strcpy(ed_note, "UNLOCK GROUND AND CHOOSE A TILE");
         return;
     }
     ed_hbegin();
-    if (map_selection_edit(&game.map, game.bases, r,
-                           action == ED_DELETE_SELECTION ? MAP_SELECTION_DELETE : MAP_SELECTION_REPLACE, 0, 0,
-                           game.map.type[r.y0][r.x0], ed_brushes[ed_tool()].kind, ed_world, 1, error))
+    int failed = action == ED_DELETE_SELECTION ?
+        map_selection_layers(&game.map, game.bases, r, MAP_SELECTION_DELETE, 0, 0, ed_world, ed_layers, 1, error) :
+        map_selection_edit(&game.map, game.bases, r, MAP_SELECTION_REPLACE, 0, 0,
+                           game.map.type[r.y0][r.x0], ed_brushes[ed_tool()].kind, ed_world, 1, error);
+    if (failed)
         snprintf(ed_note, sizeof ed_note, "%.39s", error);
     else {
         ed_saved = 0;
@@ -2412,20 +2699,6 @@ static void ed_shape_apply(void) {
     }
     ed_shape.x1 = ed_x;
     ed_shape.y1 = ed_y;
-    if (ed_shape.kind == MAP_SHAPE_PATH) {               /* the Path brush: road, bridges, fords */
-        if (map_shape_mask(&game.map, &ed_shape, &ed_shape_mask, error) ||
-            !map_path_paint(&game.map, game.bases, &ed_shape_mask, ed_world, 0)) {
-            strcpy(ed_note, "NOTHING TO LAY THERE");
-            ed_wait_fire = 1;
-            return;
-        }
-        ed_hbegin();
-        map_path_paint(&game.map, game.bases, &ed_shape_mask, ed_world, 1);
-        ed_shape_stage = 0; ed_saved = 0; ed_wait_fire = 1;
-        ed_prepare_map();
-        strcpy(ed_note, "ROAD LAID - ONE UNDO STEP");
-        return;
-    }
     if (map_shape_mask(&game.map, &ed_shape, &ed_shape_mask, error) ||
         map_shape_paint(&game.map, game.bases, &ed_shape_mask, ed_shape_tile, ed_world, 0, error)) {
         snprintf(ed_note, sizeof ed_note, "%.39s", error);
@@ -2539,6 +2812,27 @@ static void ed_action(int action)
     picked:
         break;
     }
+    case ED_LOCK_GROUND:
+    case ED_LOCK_BUILDINGS:
+    case ED_LOCK_ZONES: {
+        unsigned layer = 1u << (action - ED_LOCK_GROUND);
+        if (ed_layers == layer) strcpy(ed_note, "KEEP AT LEAST ONE LAYER UNLOCKED");
+        else {
+            ed_layers ^= layer;
+            snprintf(ed_note, sizeof ed_note, "%s %s", layer == MAP_LAYER_GROUND ? "GROUND" :
+                     layer == MAP_LAYER_BUILDINGS ? "BUILDINGS" : "ZONES",
+                     ed_layers & layer ? "UNLOCKED" : "LOCKED");
+        }
+        break;
+    }
+    case ED_RESTORE_AREA:
+        if (!ed_selected) strcpy(ed_note, "SELECT AN AREA FIRST");
+        else {
+            ed_library_compare = 2;
+            ed_library_open(EDITOR_VERSION);
+            strcpy(ed_note, "CHOOSE A VERSION FOR THIS AREA");
+        }
+        break;
     case ED_SHOW_SELECTION:
         ed_show_page(ED_SELECTION);
         break;
@@ -2741,6 +3035,31 @@ static void ed_action(int action)
         ed_wait_fire = 1;
         strcpy(ed_note, "FIRE ON THE AREA TO FILL");
         break;
+    case ED_REACH: {
+        int showing = ed_show_reach;
+        ed_clear_route_overlays();
+        if (!showing) {
+            ed_reach_job = map_reach_begin(&game.map, ed_x, ed_y, &ed_reach);
+            ed_show_reach = !!ed_reach_job;
+        }
+        strcpy(ed_note, showing ? "SPAWN REACHABILITY OFF" :
+               ed_reach_job ? "CHECKING SPAWN REACHABILITY" : "POINT AT A SPAWN FIRST");
+        ed_menu = 0;
+        break;
+    }
+    case ED_BRIDGE_OUT: {
+        int showing = ed_show_bridge;
+        ed_clear_route_overlays();
+        if (!showing) {
+            ed_bridge_job = map_bridge_check_begin(&game, ed_x, ed_y,
+                game.map.num_points ? MAP_MODE_CONQUEST : MAP_MODE_CLASSIC, &ed_bridge);
+            ed_show_bridge = !!ed_bridge_job;
+        }
+        strcpy(ed_note, showing ? "BRIDGE-OUT PREVIEW OFF" :
+               ed_bridge_job ? "CHECKING BRIDGE ROUTES" : "POINT AT A BRIDGE FIRST");
+        ed_menu = 0;
+        break;
+    }
     case ED_COVERAGE:
         ed_coverage = (ed_coverage + 1) % 3;
         ed_coverage_stale = 1;
@@ -2750,6 +3069,16 @@ static void ed_action(int action)
         if (ed_diff) { ed_diff = 0; strcpy(ed_note, "CHANGES HIDDEN"); }
         else { ed_library_compare = 1; ed_library_open(EDITOR_VERSION); strcpy(ed_note, "PICK A VERSION TO COMPARE"); }
         break;
+    case ED_CHECK_CAMPAIGN: {
+        char error[96];
+        ed_hflush();
+        if (!ed_saved) strcpy(ed_note, "SAVE THE CAMPAIGN MAP FIRST");
+        else {
+            amiga_campaign_editor_check(ed_path, error);
+            snprintf(ed_note, sizeof ed_note, "%.39s", error);
+        }
+        break;
+    }
     case ED_SHOW_TRIGGERS:
         ed_trig = 1; ed_trig_row = 0; ed_trig_edit = 0; ed_menu = 0;
         break;
@@ -2961,6 +3290,13 @@ static void editor_step_impl(uint32_t now) {
             else if (!ed_zoom) ed_switch_category(1);
             continue;
         }
+        if (!ed_recover && !ed_menu && !ed_zoom && !ed_details && !ed_trig &&
+            (ed_shape_stage == ED_TERRAIN_DRAFT || ed_tool() == TOOL_SCATTER) && k >= 0x50 && k <= 0x57) {
+            ed_draft_option(k);
+            ed_pressed[k] = 0;
+            ed_dirty = 1;
+            continue;
+        }
         if (!ed_recover && !ed_details && !ed_trig) {
             if (k == 0x58) {
                 ed_history_move(0);
@@ -3130,7 +3466,7 @@ static void editor_step_impl(uint32_t now) {
     if (ed_details) {
         if (ed_detail_edit < 0) {
             if (pressed & (IN_UP | IN_DOWN)) {
-                ed_detail_row = (ed_detail_row + ((pressed & IN_UP) ? 4 : 1)) % 5;
+                ed_detail_row = (ed_detail_row + ((pressed & IN_UP) ? ED_DETAILS_ROWS - 1 : 1)) % ED_DETAILS_ROWS;
                 ed_dirty = 1;
             }
             if (pressed & IN_FIRE) ed_detail_choose(ed_detail_row);
@@ -3207,7 +3543,9 @@ static void editor_step_impl(uint32_t now) {
     }
     if (!dx && !dy) ed_next_move = 0;
     if (ed_wait_fire && !(input & IN_FIRE)) ed_wait_fire = 0;
-    if (!ed_wait_fire && !panning && ((ed_tool() < TERRAIN_BRUSHES ? input | pressed : pressed) & IN_FIRE)) ed_place();
+    if (!ed_wait_fire && !panning &&
+        ((ed_tool() < TERRAIN_BRUSHES && !ed_draft_tool(ed_tool()) && ed_tool() != TOOL_SCATTER ?
+          input | pressed : pressed) & IN_FIRE)) ed_place();
     if ((int32_t)(now - local_draw) >= 0) {
         game.weather = ed_show_weather && game.map.has_weather && ed_weather_allowed() &&
                        weather_allowed((Biome)ed_world, game.map.weather) ?
@@ -3299,15 +3637,17 @@ void editor_step(uint32_t now) {
         ed_heat_pending = 0;
         ed_heat_refresh();
     }
+    if (ed_shape_stage == ED_TERRAIN_DRAFT) {
+        ed_update_plan();
+        ed_check_crossings();
+    } else if (ed_crossing_job || ed_check_pending) ed_plan_reset_check();
     if (ed_shape_stage == 2 && (ed_shape.x1 != ed_x || ed_shape.y1 != ed_y || ed_shape_valid < 0 ||
                                 ed_history.current != previous)) {
         char error[64];
         ed_shape.x1 = ed_x;
         ed_shape.y1 = ed_y;
         ed_shape_valid = !map_shape_mask(&game.map, &ed_shape, &ed_shape_mask, error);
-        if (ed_shape_valid && ed_shape.kind == MAP_SHAPE_PATH)
-            ed_shape_valid = map_path_paint(&game.map, game.bases, &ed_shape_mask, ed_world, 0) > 0;
-        else if (ed_shape_valid)
+        if (ed_shape_valid)
             ed_shape_valid =
                 !map_shape_paint(&game.map, game.bases, &ed_shape_mask, ed_shape_tile, ed_world, 0, error);
     }
@@ -3317,6 +3657,18 @@ void editor_step(uint32_t now) {
     }
     if (ed_diff && ed_history.current != previous)
         map_diff(&ed_diff_base, &game.map, ed_diff_mask, &ed_diff_info);
+    if (ed_reach_job && map_reach_step(ed_reach_job, 512)) {
+        map_reach_cancel(ed_reach_job);
+        ed_reach_job = NULL;
+        snprintf(ed_note, sizeof ed_note, "%d OPEN / %d BREACH ONLY", ed_reach.open, ed_reach.breach);
+        ed_dirty = 1;
+    }
+    if (ed_bridge_job && map_bridge_check_step(ed_bridge_job, 512)) {
+        map_bridge_check_cancel(ed_bridge_job);
+        ed_bridge_job = NULL;
+        snprintf(ed_note, sizeof ed_note, "%d DECK TILES / %d ROUTES LOST", ed_bridge.tiles, ed_bridge.count);
+        ed_dirty = 1;
+    }
     if (ed_check_job && map_check_step(ed_check_job, 128)) {
         map_check_cancel(ed_check_job);
         ed_check_job = NULL;
@@ -3496,8 +3848,27 @@ static void ed_library_load(void) {
         return;
     char error[64];
     if (ed_library_compare && ed_library == EDITOR_VERSION) {   /* Canvas View: what's changed since this one */
-        ed_library_compare = 0;
         if (!ed_library_valid || !ed_library_map) { strcpy(ed_note, "CAN'T READ THAT VERSION"); return; }
+        if (ed_library_compare == 2) {
+            if (map_restore_area_layers(&game.map, game.bases, ed_library_map, ed_selection, ed_world,
+                                        ed_layers, 0, error) < 0) {
+                snprintf(ed_note, sizeof ed_note, "%.39s", error);
+                return;
+            }
+            ed_hbegin();
+            if (map_restore_area_layers(&game.map, game.bases, ed_library_map, ed_selection, ed_world,
+                                        ed_layers, 1, error) < 0) {
+                snprintf(ed_note, sizeof ed_note, "%.39s", error);
+                return;
+            }
+            ed_saved = 0;
+            ed_library = ed_library_compare = ed_menu = 0;
+            ed_wait_fire = ed_dirty = 1;
+            ed_prepare_map();
+            strcpy(ed_note, "AREA RESTORED - ONE UNDO STEP");
+            return;
+        }
+        ed_library_compare = 0;
         ed_diff_base = *ed_library_map;
         ed_diff = 1;
         ed_library = 0;

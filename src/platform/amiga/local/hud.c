@@ -1029,6 +1029,20 @@ void draw_frame(void)
         label(x, 30, WHITE, objective_feed.text);
     }
 #ifdef OFP_AMIGA_ONLINE
+    if (!title_on && (!editor_on || editor_test_running())) {
+        int team = online_playing ? online_view_tank() : replay_on ? replay_follow : 0;
+        if (team >= 0 && team < game.num_tanks) {
+            const char *message = game_trigger_message(&game, game.tanks[team].team & 1);
+            if (message) {
+                char line[39];
+                snprintf(line, sizeof line, "%.38s", message);
+                int x = (WIDTH - (int)strlen(line) * 8) / 2;
+                fill(INK, 4, 33, WIDTH - 5, 45);
+                label(x, 43, GOLD, line);
+                BltBitMapRastPort(frame, 4, 33, &presentation, 4, 33, WIDTH - 8, 13, 0xc0);
+            }
+        }
+    }
     if (online_playing) {
         ConnectionFeedback progress = connection_feedback(&online, game.tick, net_ms(), online_retry_since != 0);
         if (progress.text[0]) {

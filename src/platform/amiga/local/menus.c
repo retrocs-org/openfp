@@ -93,7 +93,7 @@ uint32_t local_tick, local_draw;
 static const char *const main_items[MAIN_P1] = {
     "PLAY  >", "TOOLS  >", "SETTINGS  >", "ABOUT  >", "QUIT"
 };
-static const char *const play_items[] = { "LOCAL GAME  >", "NETWORK GAME  >", "TRAINING", "CHALLENGES  >", "BACK" };
+static const char *const play_items[] = { "LOCAL GAME  >", "NETWORK GAME  >", "TRAINING", "CHALLENGES  >", "CAMPAIGNS  >", "BACK" };
 static const char *const tool_items[TOOL_ROWS] = { "REPLAYS", "MAP EDITOR", "BENCHMARK", "INPUT TEST", "BACK" };
 static const char *const setting_items[SET_ROWS] = { "GAME OPTIONS", "GRAPHICS", "AUDIO", "CONTROLS", "BACK" };
 static const char *const remap_names[6] = { "FORWARD", "BACKWARD", "LEFT", "RIGHT", "FIRE", "LAY MINE" };
@@ -521,6 +521,8 @@ int menu_rows(void)
     case MENU_PROFILE_EDIT: return cloud_conflict ? 3 : cloud_form ? 6 : EDIT_ROWS;
     case MENU_PROFILE_DELETE: return 2;
     case MENU_RESULTS: return 3;
+    case MENU_CAMPAIGN: return 5;
+    case MENU_CAMPAIGN_BRIEF: case MENU_CAMPAIGN_RESULT: return 2;
     case MENU_DIAGNOSTICS: return 2;
     case MENU_CONTROLS: return CONTROL_ROWS;
     case MENU_KEYMAP: return KEYS_ROWS;
@@ -567,6 +569,10 @@ static void menu_move(int delta)
 /* left/right (or a joystick's): a row's value, as the desktop's menus */
 void menu_side_step(int dir)
 {
+    if (menu_page == MENU_CAMPAIGN && menu_row == 0) {
+        amiga_campaign_select(dir);
+        return;
+    }
     if (online.socket_open && !profile_menu_active()) {   /* lobby and rematch controls */
         if (online.state == NC_LOBBY) netc_lobby_team_step(&online, dir);
         else if (online.state == NC_ENDED) menu_row = (menu_row + (dir < 0 ? 2 : 1)) % 3;
@@ -2447,13 +2453,13 @@ static void draw_hub(int tools)
 
 static void draw_play(void)
 {
-    static const char *const hints[] = { "SET UP A MATCH", "SERVER BROWSER", "LEARN TO PLAY", "SHORT MISSIONS" };
+    static const char *const hints[] = { "SET UP A MATCH", "SERVER BROWSER", "LEARN TO PLAY", "SHORT MISSIONS", "LINKED MAPS" };
     int i, back = menu_rows() - 1;
     local_logo();
     console_panel(8, 68, 311, 184, PANEL);
     label(18, 83, GOLD, "PLAY");
     fill(TRACK, 18, 90, 301, 90);
-    for (i = 0; i < back; i++) option_row(i, 15, 304, 103 + 23 * i, play_items[i], hints[i]);
+    for (i = 0; i < back; i++) option_row(i, 15, 304, 103 + 17 * i, play_items[i], hints[i]);
     console_panel(8, 193, 311, 236, PANEL);
     option_row(back, 15, 304, 217, play_items[back], NULL);
 }
@@ -2899,6 +2905,8 @@ void online_menu(void)
         option_row(3, 15, 304, 217, names[3], NULL);
     } else if (menu_page == MENU_PLAY) {
         draw_play();
+    } else if (menu_page >= MENU_CAMPAIGN && menu_page <= MENU_CAMPAIGN_RESULT) {
+        amiga_campaign_draw();
     } else if (menu_page == MENU_PROFILE_EDIT) {
         draw_profile_edit();
     } else if (menu_page == MENU_PROFILE_DELETE) {
@@ -2935,7 +2943,7 @@ void online_menu(void)
             (menu_page == MENU_NETWORK || menu_page == MENU_REPLAYS || menu_page == MENU_LOCAL || menu_page == MENU_TEAMS ||
              (menu_page >= MENU_OPTIONS && menu_page <= MENU_AUDIO) || menu_page == MENU_TOOLS || menu_page == MENU_SIGNIN ||
              menu_page == MENU_CONTROLS || menu_page == MENU_KEYMAP ||
-             menu_page == MENU_PROFILE_EDIT) ? "" : online_status;
+             menu_page == MENU_PROFILE_EDIT || menu_page >= MENU_CAMPAIGN) ? "" : online_status;
         for (y = online.socket_open && !profiles ? 136 : 213;
              *message && y <= (online.socket_open && !profiles ? 148 : 225); y += 12) {
             size_t n = strlen(message);

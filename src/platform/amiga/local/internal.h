@@ -137,7 +137,8 @@ enum { RAW_EVENTS = IDCMP_RAWKEY | IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW,
        ONLINE_LOOKAHEAD = 4, ONLINE_DRAW_MS = 40, ONLINE_CATCHUP = 8,
        LOCAL_TICK_MS = 1000 / TICK_RATE };
 enum { MENU_MAIN, MENU_OPTIONS, MENU_GRAPHICS, MENU_AUDIO, MENU_LOCAL, MENU_NETWORK, MENU_REPLAYS, MENU_PLAY, MENU_TOOLS, MENU_SETTINGS,
-       MENU_TEAMS, MENU_SIGNIN, MENU_CONTROLS, MENU_PROFILE_EDIT, MENU_PROFILE_DELETE, MENU_KEYMAP, MENU_ABOUT, MENU_CHALLENGES, MENU_DIAGNOSTICS, MENU_RESULTS };
+       MENU_TEAMS, MENU_SIGNIN, MENU_CONTROLS, MENU_PROFILE_EDIT, MENU_PROFILE_DELETE, MENU_KEYMAP, MENU_ABOUT, MENU_CHALLENGES, MENU_DIAGNOSTICS, MENU_RESULTS,
+       MENU_CAMPAIGN, MENU_CAMPAIGN_BRIEF, MENU_CAMPAIGN_RESULT };
 enum { TOOL_REPLAYS, TOOL_EDITOR, TOOL_BENCHMARK, TOOL_CONTROLLERS, TOOL_BACK, TOOL_ROWS };
 enum { SET_GAME, SET_GRAPHICS, SET_AUDIO, SET_CONTROLS, SET_BACK, SET_ROWS };
 enum { GRAPH_MARKS, GRAPH_WEATHER, GRAPH_EXPLOSIONS, GRAPH_FIRES, GRAPH_SURFACE, GRAPH_AUTO, GRAPH_CONTRAST, GRAPH_FLASHES, GRAPH_BACK, GRAPH_ROWS };
@@ -360,6 +361,15 @@ void check_server(void);
 void online_set_playing(int playing);
 void online_disconnect(const char *reason);
 void local_begin(int one_player, int side, int second_cls);
+void amiga_campaign_menu(void);
+void amiga_campaign_action(void);
+void amiga_campaign_select(int direction);
+int amiga_campaign_active(void);
+void amiga_campaign_result(void);
+void amiga_campaign_result_action(void);
+void amiga_campaign_draw(void);
+void amiga_campaign_close(void);
+int amiga_campaign_editor_check(const char *path, char error[96]);
 void local_join_second(void);
 void local_step(uint32_t now);
 void rec_begin(const MatchSetup *ms, const char *map);

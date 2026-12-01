@@ -118,6 +118,8 @@ int main(int argc, char **argv)
             else if (replay_finish_name(0)) {}
             else if (team_finish_name(0)) {}
             else if (paused) unpause();                  /* (ESC again: back to it) */
+            else if (local_playing && amiga_campaign_active() && (game.winner >= 0 || game.time_up))
+                amiga_campaign_result();
             else if (local_playing && (game.winner >= 0 || game.time_up || (training_on && tr.step >= TR_DONE))) {
                 local_playing = 0; training_on = 0; operation.phase = OP_INACTIVE;      /* (over: ESC, as the banner says, to the menu) */
                 online_set_playing(0);
@@ -138,6 +140,8 @@ int main(int argc, char **argv)
             }
             else if (menu_page == MENU_LOCAL || menu_page == MENU_CHALLENGES) menu_change(MENU_PLAY);
             else if (menu_page == MENU_RESULTS) menu_change(MENU_MAIN);
+            else if (menu_page == MENU_CAMPAIGN) { amiga_campaign_close(); menu_change(MENU_PLAY); }
+            else if (menu_page == MENU_CAMPAIGN_BRIEF || menu_page == MENU_CAMPAIGN_RESULT) amiga_campaign_menu();
             else if (menu_page == MENU_REPLAYS || menu_page == MENU_DIAGNOSTICS) menu_change(MENU_TOOLS);
             else if (menu_page == MENU_ABOUT) { menu_change(MENU_MAIN); menu_row = MAIN_ABOUT; }
             else if (menu_page == MENU_CONTROLS || menu_page == MENU_KEYMAP) submenu_back();
@@ -165,7 +169,8 @@ int main(int argc, char **argv)
                 else if (local_playing) {
                     paused = 0; local_playing = 0; training_on = 0; operation.phase = OP_INACTIVE;
                     online_set_playing(0);
-                    if (!editor_return_from_test()) menu_change(MENU_MAIN);
+                    if (amiga_campaign_active()) amiga_campaign_menu();
+                    else if (!editor_return_from_test()) menu_change(MENU_MAIN);
                 }
                 else {
                     paused = 0;
@@ -197,6 +202,8 @@ int main(int argc, char **argv)
             WaitTOF();
             continue;
         }
+        if (local_playing && amiga_campaign_active() && (game.winner >= 0 || game.time_up))
+            amiga_campaign_result();
         if (local_playing && (game.winner >= 0 || game.time_up)) {
             record_result(game.winner == (game.tanks[0].team & 1));
             if (!training_on && !operation.phase && !editor_test_running()) {

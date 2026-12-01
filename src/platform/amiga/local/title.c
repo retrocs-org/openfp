@@ -307,6 +307,10 @@ void menu_accept(void)
         }
     } else if (menu_page == MENU_RESULTS) {
         match_results_action();
+    } else if (menu_page == MENU_CAMPAIGN || menu_page == MENU_CAMPAIGN_BRIEF) {
+        amiga_campaign_action();
+    } else if (menu_page == MENU_CAMPAIGN_RESULT) {
+        amiga_campaign_result_action();
     } else if (menu_page == MENU_PLAY) {
         switch (menu_row) {
         case 0: menu_change(MENU_LOCAL); break;
@@ -318,7 +322,8 @@ void menu_accept(void)
             break;
         case 2: training_start(); break;
         case 3: menu_change(MENU_CHALLENGES); break;
-        case 4: menu_change(MENU_MAIN); break;
+        case 4: amiga_campaign_menu(); break;
+        case 5: menu_change(MENU_MAIN); break;
         }
     } else if (menu_page == MENU_CHALLENGES) {
         if (menu_row < 3) { selected_challenge = menu_row; start_desert_operation(); }

@@ -126,7 +126,7 @@ if(OFP_BUILD_SDL2)
     src/platform/sdl2/audio.c
     src/platform/sdl2/settings.c
     src/platform/sdl2/menu.c
-    src/platform/sdl2/maps.c
+    src/platform/sdl2/maps.c src/common/campaign.c
     src/platform/sdl2/editor.c
     src/platform/sdl2/map_publish.c
     src/platform/sdl2/cloud_maps.c
@@ -212,7 +212,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
   endif()
   add_test(NAME overview_cache COMMAND test_overview_cache)
   set_tests_properties(overview_cache PROPERTIES TIMEOUT 10)
-  add_executable(test_browser_async src/platform/sdl2/select.c src/platform/sdl2/maps.c src/platform/sdl2/settings.c tests/test_browser_async.c src/platform/sdl2/netui.c src/platform/sdl2/input.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c src/platform/sdl2/fx.c)
+  add_executable(test_browser_async src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c src/platform/sdl2/settings.c tests/test_browser_async.c src/platform/sdl2/netui.c src/platform/sdl2/input.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c src/platform/sdl2/fx.c)
   target_compile_definitions(test_browser_async PRIVATE TEST_PREF_DIR="${CMAKE_BINARY_DIR}/browser-fixture" OFP_DATA_DIR="${OFP_DATA_DIR}" http_request=fixture_http_request http_request_cancel=fixture_http_cancel http_init=fixture_http_init)
   target_compile_options(test_browser_async PRIVATE ${OFP_WARN} -UNDEBUG)
   target_link_libraries(test_browser_async PRIVATE ofp_common ofp_core ofp_third_party SDL2::SDL2)
@@ -272,7 +272,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
   target_link_libraries(test_replay_library_async PRIVATE ofp_common ofp_third_party SDL2::SDL2)
   add_test(NAME replay_library_async COMMAND test_replay_library_async)
   set_tests_properties(replay_library_async PROPERTIES TIMEOUT 10)
-  add_executable(test_profile_conflicts src/platform/sdl2/select.c src/platform/sdl2/maps.c src/platform/sdl2/settings.c tests/test_profile_conflicts.c src/platform/sdl2/input.c src/platform/sdl2/osk.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c src/platform/sdl2/fx.c)
+  add_executable(test_profile_conflicts src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c src/platform/sdl2/settings.c tests/test_profile_conflicts.c src/platform/sdl2/input.c src/platform/sdl2/osk.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c src/platform/sdl2/fx.c)
   target_compile_definitions(test_profile_conflicts PRIVATE TEST_PREF_DIR="${CMAKE_BINARY_DIR}/profile-fixture" OFP_DATA_DIR="${OFP_DATA_DIR}" cloud_login_cancel=fixture_login cloud_profile_load_cancel=fixture_profile_load cloud_profile_save_cancel=fixture_profile_save)
   target_compile_options(test_profile_conflicts PRIVATE ${OFP_WARN} -UNDEBUG)
   target_link_libraries(test_profile_conflicts PRIVATE ofp_common ofp_third_party SDL2::SDL2)
@@ -284,7 +284,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
   endif()
   add_executable(test_stick tests/test_stick.c src/platform/sdl2/profiles.c src/platform/sdl2/input.c src/platform/sdl2/osk.c
                  src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c src/platform/sdl2/fx.c
-                 src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c)
+                 src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c)
   target_compile_definitions(test_stick PRIVATE OFP_DATA_DIR=\"${OFP_DATA_DIR}\" OFP_MAX_TANKS=${OFP_MAX_TANKS})
   target_link_libraries(test_stick PRIVATE ofp_common ofp_core ofp_third_party SDL2::SDL2)
   if(UNIX)
@@ -295,7 +295,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
                        ENVIRONMENT "SDL_VIDEODRIVER=dummy;HOME=${CMAKE_BINARY_DIR}/test-home-stick")
   add_executable(test_teams tests/test_teams.c src/platform/sdl2/teams.c src/platform/sdl2/profiles.c src/platform/sdl2/input.c
                  src/platform/sdl2/osk.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c
-                 src/platform/sdl2/fx.c src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c)
+                 src/platform/sdl2/fx.c src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c)
   target_compile_definitions(test_teams PRIVATE OFP_DATA_DIR=\"${OFP_DATA_DIR}\" OFP_MAX_TANKS=${OFP_MAX_TANKS})
   target_link_libraries(test_teams PRIVATE ofp_common ofp_core ofp_third_party SDL2::SDL2)
   if(UNIX)
@@ -305,7 +305,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
   set_tests_properties(teams PROPERTIES PASS_REGULAR_EXPRESSION "teams: ok" TIMEOUT 60 ENVIRONMENT "SDL_VIDEODRIVER=dummy")
   add_executable(test_direct tests/test_direct.c src/platform/sdl2/menu.c src/platform/sdl2/profiles.c src/platform/sdl2/input.c
                  src/platform/sdl2/osk.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c
-                 src/platform/sdl2/fx.c src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c
+                 src/platform/sdl2/fx.c src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c
                  src/platform/sdl2/audio.c)
   target_compile_definitions(test_direct PRIVATE OFP_DATA_DIR=\"${OFP_DATA_DIR}\" OFP_MAX_TANKS=${OFP_MAX_TANKS})
   target_link_libraries(test_direct PRIVATE ofp_common ofp_core ofp_third_party ofp_music SDL2::SDL2)
@@ -317,7 +317,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
                        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;HOME=${CMAKE_BINARY_DIR}/test-home-direct")
   add_executable(test_stats tests/test_stats.c src/platform/sdl2/profiles.c src/platform/sdl2/input.c src/platform/sdl2/osk.c
                  src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c src/platform/sdl2/fx.c
-                 src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c)
+                 src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c)
   target_compile_definitions(test_stats PRIVATE OFP_DATA_DIR=\"${OFP_DATA_DIR}\" OFP_MAX_TANKS=${OFP_MAX_TANKS})
   target_link_libraries(test_stats PRIVATE ofp_common ofp_core ofp_third_party SDL2::SDL2)
   if(UNIX)
@@ -328,7 +328,7 @@ if(OFP_BUILD_SDL2 AND OFP_BUILD_TESTS)
                        ENVIRONMENT "SDL_VIDEODRIVER=dummy")
   add_executable(test_editor tests/test_editor.c src/platform/sdl2/editor.c src/platform/sdl2/profiles.c src/platform/sdl2/input.c
                  src/platform/sdl2/osk.c src/platform/sdl2/ui.c src/platform/sdl2/theme.c src/platform/sdl2/render.c
-                 src/platform/sdl2/fx.c src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c
+                 src/platform/sdl2/fx.c src/platform/sdl2/settings.c src/platform/sdl2/select.c src/platform/sdl2/maps.c src/common/campaign.c
                  src/platform/sdl2/audio.c)
   target_compile_definitions(test_editor PRIVATE OFP_DATA_DIR=\"${OFP_DATA_DIR}\" OFP_MAX_TANKS=${OFP_MAX_TANKS})
   target_link_libraries(test_editor PRIVATE ofp_common ofp_core ofp_third_party ofp_music SDL2::SDL2)

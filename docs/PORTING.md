@@ -71,6 +71,29 @@ The clients ensure a 64 KB stack when launched from the Shell or Workbench.
 Settings, profiles and saved servers are kept beside the online executable in
 `OpenFirePower.cfg`.
 
+### Map editing and campaigns
+
+In the Amiga editor, River is in Ground, Path and Span are in Roads, and
+Scatter is in Nature. Fire or click to add waypoints. Fire on the last waypoint
+again or press F1 to apply. F2 moves the waypoint under the cursor and F3 removes
+it. F4 cycles width. For rivers, F5 cycles the default crossing type, F6 toggles
+shallow banks, F7 selects a crossing, and F8 changes its type. Applying a gap
+waits for the route check and asks for a second confirmation if a route is lost
+or the check could not run. For spans, choose the opposite bank and press Fire.
+F5 cycles intact and wrecked templates with or without road approaches. For
+Scatter, F1 through F4 control terrain, density, spacing and radius.
+
+Editing Tools → More Tools contains the layer locks and area restoration.
+Draw Shapes → Canvas View contains the spawn reachability and bridge-out
+overlays. Point at the spawn or bridge before opening the menu.
+
+Use Details to enter a briefing and win, loss, or objective links, and save
+the mission maps in `PROGDIR:maps`. Links use the destination filename. The
+objective field starts with a one-based trigger number followed by the filename.
+Validate Campaign Chain checks the saved map and its links. Open Play →
+Campaigns to start or resume. Progress is written after each mission and
+resumes at the next mission's briefing.
+
 ### Staging and packaging
 
 `tools/amiga/stage.sh DESTINATION [CPU]` builds the clients and diagnostics and
