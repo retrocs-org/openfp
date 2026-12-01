@@ -3813,10 +3813,15 @@ int main(int argc, char **argv)
                     else if (!ev.key.repeat || k == SDLK_q || k == SDLK_e || ((ed.details || ed.palette) && k == SDLK_BACKSPACE)) ed_key = (int)k;
                 }
                 if (pad == PAD_BACK) ed_key = SDLK_ESCAPE;
-                if (ed.shape_stage == ED_RIVER_DRAFT) {
+                if (ed.shape_stage == ED_TERRAIN_DRAFT || editor_scatter_selected(&ed)) {
                     if (pad == PAD_X) ed_key = SDLK_b;
+                    if (pad == PAD_ZOOM) ed_key = SDLK_t;
+                    if (pad == PAD_UPDATE) ed_key = SDLK_m;
                     if (pad == PAD_LB && ed.brush > 1) ed_key = SDLK_0 + ed.brush - 1;
-                    if (pad == PAD_RB && ed.brush < 5) ed_key = SDLK_0 + ed.brush + 1;
+                    if (pad == PAD_RB) {
+                        if (ed.brush < 5) ed_key = SDLK_0 + ed.brush + 1;
+                        ed.blocked_nav |= IN_FIRE;
+                    }
                 }
                 if (pad == PAD_PAUSE) ed_key = ED_KEY_MENU;      /* (START: the map's menu) */
                 continue;

@@ -17,12 +17,12 @@
 #include "platform/sdl2/render.h"
 #include "platform/sdl2/ui.h"
 
-enum { K_TILE, K_STRUCT, K_ERASE, K_SHORE, K_PATH, K_SMOOTH, K_RIVER };   /* (K_SHORE: deep water ringed with shallow; K_PATH: a road from A to B) */
+enum { K_TILE, K_STRUCT, K_ERASE, K_SHORE, K_PATH, K_SMOOTH, K_RIVER, K_BRIDGE_TEMPLATE, K_SCATTER };   /* (K_SHORE: deep water ringed with shallow; K_PATH: a road from A to B) */
 enum { TOOL_SAND, TOOL_ROAD, TOOL_WATER, TOOL_ROCK, TOOL_BUSH, TOOL_WALL, TOOL_RUBBLE,
        TOOL_TOWER, TOOL_BUNKER, TOOL_DEPOT, TOOL_BARRACKS, TOOL_DOME, TOOL_HQ, TOOL_AID, TOOL_POW,
        TOOL_RADAR, TOOL_POWER, TOOL_WAREHOUSE, TOOL_HELIPAD, TOOL_MG, TOOL_TWIN, TOOL_CANNON,
        TOOL_ROCKET, TOOL_HEAVY, TOOL_MORTAR, TOOL_CANOPY, TOOL_GATE_H,
-       TOOL_GATE_V, TOOL_FLAG, TOOL_GARAGE, TOOL_ICE, TOOL_OIL, TOOL_CRATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_BRIDGE, TOOL_PATH, TOOL_SMOOTH, TOOL_WRECK, TOOL_ERASE, TOOL_RIVER };
+       TOOL_GATE_V, TOOL_FLAG, TOOL_GARAGE, TOOL_ICE, TOOL_OIL, TOOL_CRATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_BRIDGE, TOOL_PATH, TOOL_SMOOTH, TOOL_WRECK, TOOL_ERASE, TOOL_RIVER, TOOL_BRIDGE_TEMPLATE, TOOL_SCATTER };
 static const struct { const char *name; int kind, v; } tools[] = {
     { "SAND", K_TILE, TILE_SAND }, { "ROAD", K_TILE, TILE_ROAD }, { "WATER", K_TILE, TILE_WATER },
     { "ROCK", K_TILE, TILE_ROCK }, { "BUSHES", K_TILE, TILE_TREE }, { "WALL", K_TILE, TILE_WALL },
@@ -37,14 +37,16 @@ static const struct { const char *name; int kind, v; } tools[] = {
     { "GATE V", K_STRUCT, ST_GATE_V }, { "FLAG BASE", K_STRUCT, ST_FLAGHOUSE }, { "GARAGE", K_STRUCT, ST_GARAGE }, { "ICE", K_TILE, TILE_ICE }, { "OIL SPILL", K_TILE, TILE_OIL }, { "CRATER", K_TILE, TILE_CRATER },
     { "SHALLOW", K_TILE, TILE_SHALLOW }, { "SHORE", K_SHORE, TILE_WATER }, { "BRIDGE", K_TILE, TILE_BRIDGE },
     { "PATH", K_PATH, TILE_ROAD }, { "SMOOTH", K_SMOOTH, 0 }, { "WRECKED BRIDGE", K_TILE, TILE_WRECK }, { "ERASE", K_ERASE, 0 },
-    { "RIVER", K_RIVER, TILE_WATER },
+    { "RIVER", K_RIVER, TILE_WATER }, { "BRIDGE TEMPLATE", K_BRIDGE_TEMPLATE, TILE_BRIDGE },
+    { "SCATTER", K_SCATTER, TILE_TREE },
 };
+enum { TERRAIN_DRAG_SPAN = 1, TERRAIN_DRAG_POINT };
 enum { TOOL_TOP = 46, TOOL_ROW = 18, TOOLS_VISIBLE = 5, SIDEBAR_X = 289, BAR_Y = 199 };
 enum { CAT_GROUND, CAT_ROADS, CAT_NATURE, CAT_BASE, CATEGORY_COUNT };
 enum { BAR_MAP, BAR_AREA, BAR_TIME, BAR_WEATHER, BAR_DETAILS, BAR_COUNT };
 static const uint8_t ground[] = { TOOL_SAND, TOOL_WATER, TOOL_SHALLOW, TOOL_SHORE, TOOL_ICE, TOOL_CRATER, TOOL_ERASE, TOOL_RIVER };
-static const uint8_t roads[] = { TOOL_ROAD, TOOL_RUBBLE, TOOL_OIL, TOOL_BRIDGE, TOOL_PATH, TOOL_WRECK };
-static const uint8_t nature[] = { TOOL_ROCK, TOOL_BUSH, TOOL_CANOPY, TOOL_SMOOTH };
+static const uint8_t roads[] = { TOOL_ROAD, TOOL_RUBBLE, TOOL_OIL, TOOL_BRIDGE, TOOL_PATH, TOOL_WRECK, TOOL_BRIDGE_TEMPLATE };
+static const uint8_t nature[] = { TOOL_ROCK, TOOL_BUSH, TOOL_CANOPY, TOOL_SMOOTH, TOOL_SCATTER };
 static const uint8_t base[] = { TOOL_WALL, TOOL_GATE_H, TOOL_GATE_V, TOOL_GARAGE, TOOL_FLAG, TOOL_HQ,
     TOOL_AID, TOOL_BARRACKS, TOOL_RADAR, TOOL_TOWER, TOOL_BUNKER, TOOL_DEPOT, TOOL_DOME, TOOL_POW,
     TOOL_POWER, TOOL_WAREHOUSE, TOOL_HELIPAD, TOOL_MG, TOOL_TWIN, TOOL_CANNON, TOOL_ROCKET, TOOL_HEAVY, TOOL_MORTAR };
@@ -87,6 +89,15 @@ static void undo_push(Editor *e);
 static MapPlaytest *bot_test, *bot_baseline;
 static int bot_saved_snapshot;
 static MapShapeMask shape_mask, river_banks_mask;
+static MapTerrainPlan terrain_plan;
+static const TileType scatter_tiles[] = {TILE_TREE, TILE_ROCK, TILE_RUBBLE};
+static const char *const scatter_names[] = {"TREES", "ROCKS", "RUBBLE"};
+
+int editor_scatter_selected(const Editor *e)
+{
+    return !e->menu && !e->shape_stage && !e->paste && !e->mark && !e->trig_pick &&
+           tools[e->tool].kind == K_SCATTER;
+}
 static MapCoverage coverage_map;
 /* TEST & VALIDATE's choices: kept while the game runs (opening another map keeps them) */
 static struct { int team, allies, foes, level; } test_opts = { TEAM_PLAYER, 0, 1, AI_NORMAL };
@@ -134,6 +145,7 @@ static int category_tools(const Editor *e, uint8_t *list)
         int tool = categories[e->category].tools[i];
         int classic = e->g->biome == BIOME_CLASSIC || (e->g->map.custom_bases && e->g->map.mode == MAP_MODE_CLASSIC);
         if (tools[tool].kind == K_TILE && !map_surface_allowed((Biome)e->g->biome, classic, (TileType)tools[tool].v)) continue;
+        if (tool == TOOL_BRIDGE_TEMPLATE && !map_surface_allowed((Biome)e->g->biome, classic, TILE_BRIDGE)) continue;
         if (tool == TOOL_RIVER && !map_surface_allowed((Biome)e->g->biome, classic, TILE_WATER)) continue;
         if (tools[tool].kind == K_SHORE && !map_surface_allowed((Biome)e->g->biome, classic, TILE_SHALLOW)) continue;
         if (tool == TOOL_GARAGE && !e->g->map.custom_bases) continue;
@@ -148,7 +160,10 @@ static void select_tool(Editor *e, int index)
     uint8_t list[sizeof base];
     int n = category_tools(e, list);
     if (index < 0 || index >= n) return;
-    if (e->shape_stage == ED_RIVER_DRAFT && list[index] != TOOL_RIVER) e->shape_stage = 0;
+    if (e->shape_stage == ED_TERRAIN_DRAFT && list[index] != e->tool) {
+        e->shape_stage = 0;
+        e->terrain_drag = 0;
+    }
     e->tool = list[index];
     if (index < e->first_tool) e->first_tool = index;
     if (index >= e->first_tool + TOOLS_VISIBLE) e->first_tool = index - TOOLS_VISIBLE + 1;
@@ -378,6 +393,9 @@ static void editor_open_impl(Editor *e, Game *g, const char *text, const char *p
     e->g = g;
     e->seed = seed;
     e->brush = 1;
+    e->river_banks = e->bridge_approaches = 1;
+    e->scatter_density = 60;
+    e->scatter_spacing = 2;
     e->show_time = e->show_weather = 1;
     e->detail_edit = -1;
     if (!text || editor_load_game(g, text, seed, draft) != 0) {
@@ -638,54 +656,88 @@ static void paste_confirm(Editor *e) {
     }
 }
 
-static void river_point(Editor *e)
+static int terrain_preview(Editor *e, char error[64])
 {
-    if (e->shape_stage != ED_RIVER_DRAFT) {
-        e->shape_stage = ED_RIVER_DRAFT;
-        e->river_count = 0;
-        e->river_banks = 1;
-        e->river_move = -1;
+    int kind = tools[e->tool].kind;
+    MapWaypoint points[MAP_WAYPOINTS];
+    MapWaypoint cursor = {e->cx, e->cy};
+    int n = e->waypoint_count;
+    if (kind == K_BRIDGE_TEMPLATE)
+        return map_bridge_plan(&e->g->map, e->g->bases, e->waypoints[0], cursor, e->brush > 1 ? 2 : 1,
+                               e->bridge_wreck, e->bridge_approaches, e->symmetry, e->g->biome, &terrain_plan, error);
+    memcpy(points, e->waypoints, (size_t)n * sizeof *points);
+    if (e->waypoint_move >= 0) points[e->waypoint_move] = cursor;
+    else if (n < MAP_WAYPOINTS && (points[n - 1].x != cursor.x || points[n - 1].y != cursor.y))
+        points[n++] = cursor;
+    if (kind == K_RIVER)
+        return map_river_plan(&e->g->map, e->g->bases, points, n, e->brush, e->river_banks,
+                              e->symmetry, e->g->biome, &shape_mask, &river_banks_mask, error);
+    if (map_waypoint_mask(&e->g->map, points, n, e->brush, e->symmetry, &shape_mask, error)) {
+        memset(&terrain_plan, 0, sizeof terrain_plan);
+        return -1;
     }
-    if (e->river_move >= 0) {
-        e->river[e->river_move] = (MapRiverPoint){e->cx, e->cy};
-        e->river_move = -1;
+    return map_path_plan(&e->g->map, e->g->bases, &shape_mask, e->g->biome, &terrain_plan);
+}
+
+static void terrain_confirm(Editor *e)
+{
+    char error[64];
+    int kind = tools[e->tool].kind;
+    int changes = terrain_preview(e, error);
+    if (changes <= 0) { say(e, changes < 0 ? error : "NO TERRAIN TO CHANGE"); return; }
+    undo_push(e);
+    if (kind == K_RIVER) map_river_apply(&e->g->map, &shape_mask, &river_banks_mask);
+    else map_terrain_apply(&e->g->map, &terrain_plan);
+    e->shape_stage = 0;
+    e->terrain_drag = 0;
+    e->dirty = 1;
+    e->wait_fire = 1;
+    e->blocked_buttons |= SDL_BUTTON(SDL_BUTTON_LEFT);
+    say(e, kind == K_RIVER ? "RIVER LAID - ONE UNDO STEP" :
+           kind == K_PATH ? "ROAD LAID - ONE UNDO STEP" : "BRIDGE LAID - ONE UNDO STEP");
+}
+
+static int waypoint_at_cursor(const Editor *e)
+{
+    for (int i = e->waypoint_count - 1; i >= 0; i--)
+        if (e->waypoints[i].x == e->cx && e->waypoints[i].y == e->cy) return i;
+    return -1;
+}
+
+static void terrain_point(Editor *e)
+{
+    int kind = tools[e->tool].kind;
+    if (e->shape_stage != ED_TERRAIN_DRAFT) {
+        e->shape_stage = ED_TERRAIN_DRAFT;
+        e->waypoint_count = 0;
+        e->waypoint_move = -1;
+        e->terrain_drag = 0;
+    } else if (kind == K_BRIDGE_TEMPLATE) {
+        terrain_confirm(e);
+        return;
+    }
+    if (e->waypoint_move >= 0) {
+        e->waypoints[e->waypoint_move] = (MapWaypoint){e->cx, e->cy};
+        e->waypoint_move = -1;
         e->shape_valid = -1;
         e->wait_fire = 1;
         return;
     }
-    int n = e->river_count;
-    if (n && e->river[n - 1].x == e->cx && e->river[n - 1].y == e->cy) return;
-    if (n == MAP_RIVER_WAYPOINTS) { say(e, "RIVER WAYPOINT LIMIT REACHED"); return; }
-    e->river[n] = (MapRiverPoint){e->cx, e->cy};
-    e->river_count++;
+    int n = e->waypoint_count;
+    if (n && e->waypoints[n - 1].x == e->cx && e->waypoints[n - 1].y == e->cy) return;
+    if (n == MAP_WAYPOINTS) { say(e, "WAYPOINT LIMIT REACHED"); return; }
+    e->waypoints[n] = (MapWaypoint){e->cx, e->cy};
+    e->waypoint_count++;
     e->wait_fire = 1;
     e->shape_valid = -1;
-    if (!n) say(e, "CLICK OR FIRE TO ADD POINTS");
+    if (!n) say(e, kind == K_BRIDGE_TEMPLATE ? "CHOOSE THE OPPOSITE BANK" : "CLICK OR FIRE TO ADD POINTS");
 }
 
-static int river_preview(Editor *e, char error[64])
+static int scatter_preview(Editor *e)
 {
-    MapRiverPoint points[MAP_RIVER_WAYPOINTS];
-    int n = e->river_count;
-    memcpy(points, e->river, (size_t)n * sizeof *points);
-    if (e->river_move >= 0) points[e->river_move] = (MapRiverPoint){e->cx, e->cy};
-    else if (n < MAP_RIVER_WAYPOINTS && (points[n - 1].x != e->cx || points[n - 1].y != e->cy))
-        points[n++] = (MapRiverPoint){e->cx, e->cy};
-    return map_river_plan(&e->g->map, e->g->bases, points, n, e->brush, e->river_banks,
-                          e->symmetry, e->g->biome, &shape_mask, &river_banks_mask, error);
-}
-
-static void river_confirm(Editor *e)
-{
-    char error[64];
-    int changes = river_preview(e, error);
-    if (changes <= 0) { say(e, changes < 0 ? error : "NO TERRAIN TO CHANGE"); return; }
-    undo_push(e);
-    map_river_apply(&e->g->map, &shape_mask, &river_banks_mask);
-    e->shape_stage = 0;
-    e->dirty = 1;
-    e->wait_fire = 1;
-    say(e, "RIVER LAID - ONE UNDO STEP");
+    return map_scatter_plan(&e->g->map, e->g->bases, (MapWaypoint){e->cx, e->cy}, e->brush,
+                            e->scatter_density, e->scatter_spacing, scatter_tiles[e->scatter_tile],
+                            e->symmetry, e->seed, &terrain_plan);
 }
 
 static void apply(Editor *e, int pressed)
@@ -699,8 +751,9 @@ static void apply(Editor *e, int pressed)
         }
         return;
     }
-    if (e->shape_stage == ED_RIVER_DRAFT || (k == K_RIVER && !e->shape_stage && !e->mark && !e->paste)) {
-        if (pressed) river_point(e);
+    if (e->shape_stage == ED_TERRAIN_DRAFT ||
+        ((k == K_PATH || k == K_RIVER || k == K_BRIDGE_TEMPLATE) && !e->shape_stage && !e->mark && !e->paste)) {
+        if (pressed) terrain_point(e);
         return;
     }
     if (e->shape_stage == 3) {                           /* Fill Area, armed from the menu */
@@ -730,15 +783,11 @@ static void apply(Editor *e, int pressed)
             paste_confirm(e);
         return;
     }
-    if (k == K_PATH) {                                   /* the Path brush: here to there, a road (bridges, fords) */
-        if (pressed) {
-            int b = e->brush < 1 ? 1 : e->brush > 5 ? 5 : e->brush;
-            e->shape = (MapShape){MAP_SHAPE_PATH, e->cx, e->cy, e->cx, e->cy, b, e->symmetry};
-            e->shape_tile = TILE_ROAD;
-            e->shape_stage = 2;
-            e->shape_valid = -1;
-            e->wait_fire = 1;
-            say(e, "MOVE TO THE END; FIRE TO LAY THE ROAD");
+    if (k == K_SCATTER) {
+        if (scatter_preview(e)) {
+            if (pressed || !history.active) undo_push(e);
+            map_terrain_apply(&e->g->map, &terrain_plan);
+            e->dirty = 1;
         }
         return;
     }
@@ -1816,6 +1865,9 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
     int click;
     int menu_action = e->menu != E_CLOSED;
     int right_panel = mx >= SIDEBAR_X && mx < 378 && my >= 4 && my < BAR_Y;
+    if (key == SDLK_m && !(SDL_GetModState() & KMOD_CTRL) &&
+        (e->shape_stage == ED_TERRAIN_DRAFT || editor_scatter_selected(e)))
+        e->blocked_nav |= nav & IN_MINE;   /* M can also be mapped to the menu's erase action. */
     e->blocked_nav &= nav;
     e->blocked_buttons &= buttons;
     nav &= ~e->blocked_nav;
@@ -1912,7 +1964,7 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
         e->last_my = my;
         return ED_NOTHING;
     }
-    if (!e->menu && !e->overview && click) {
+    if (!e->menu && !e->overview && e->shape_stage != ED_TERRAIN_DRAFT && click) {
         int button;
         for (button = 0; button < BAR_COUNT; button++)
             if (SDL_PointInRect(&(SDL_Point){ mx, my }, &bar[button])) break;
@@ -1986,6 +2038,7 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
         e->wait_fire = 1;
         e->blocked_buttons |= buttons;
         e->blocked_nav |= nav & IN_MINE;
+        e->terrain_drag = 0;
         say(e, "SELECTION CANCELLED");
         return ED_NOTHING;
     }
@@ -2009,33 +2062,42 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
             return ED_NOTHING;
         }
     }
-    if (!e->menu && e->shape_stage == ED_RIVER_DRAFT) {
+    if (!e->menu && e->shape_stage == ED_TERRAIN_DRAFT) {
         if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == ED_KEY_MENU) {
-            river_confirm(e);
+            terrain_confirm(e);
             return ED_NOTHING;
         }
         if (key == SDLK_BACKSPACE) {
-            if (e->river_move >= 0) e->river_move = -1;
-            else if (--e->river_count == 0) e->shape_stage = 0;
+            if (e->waypoint_move >= 0) e->waypoint_move = -1;
+            else if (--e->waypoint_count == 0) e->shape_stage = 0;
             e->shape_valid = -1;
             return ED_NOTHING;
         }
-        if (key == SDLK_m) {
-            for (int i = e->river_count - 1; i >= 0; i--)
-                if (e->river[i].x == e->cx && e->river[i].y == e->cy) {
-                    e->river_move = i;
-                    e->shape_valid = -1;
-                    say(e, "MOVE THE POINT, THEN CLICK OR FIRE");
-                    return ED_NOTHING;
-                }
-            say(e, "PLACE THE CURSOR ON A RIVER POINT");
+        if (key == SDLK_m && tools[e->tool].kind != K_BRIDGE_TEMPLATE) {
+            int point = waypoint_at_cursor(e);
+            if (point >= 0) {
+                e->waypoint_move = point;
+                e->shape_valid = -1;
+                say(e, "MOVE THE POINT, THEN CLICK OR FIRE");
+            } else say(e, "PLACE THE CURSOR ON A WAYPOINT");
             return ED_NOTHING;
         }
-        if (key == SDLK_b) {
-            e->river_banks ^= 1;
+        if (key == SDLK_t && tools[e->tool].kind == K_BRIDGE_TEMPLATE) {
+            e->bridge_approaches ^= 1;
             e->shape_valid = -1;
             return ED_NOTHING;
         }
+        if (key == SDLK_b && tools[e->tool].kind != K_PATH) {
+            if (tools[e->tool].kind == K_BRIDGE_TEMPLATE) e->bridge_wreck ^= 1;
+            else e->river_banks ^= 1;
+            e->shape_valid = -1;
+            return ED_NOTHING;
+        }
+    }
+    if (editor_scatter_selected(e) && !(SDL_GetModState() & KMOD_CTRL)) {
+        if (key == SDLK_m) { e->scatter_tile = (e->scatter_tile + 1) % 3; return ED_NOTHING; }
+        if (key == SDLK_b) { e->scatter_density = e->scatter_density % 100 + 20; return ED_NOTHING; }
+        if (key == SDLK_t) { e->scatter_spacing = e->scatter_spacing % 3 + 1; return ED_NOTHING; }
     }
     if (!e->menu && (key == ED_KEY_MENU || key == SDLK_ESCAPE)) {
         editor_page(e, E_MAIN);
@@ -2272,7 +2334,7 @@ after_menu:
     if (key == SDLK_h)
         e->grid ^= 1;
     if (wheel && !right_panel) {
-        if (e->shape_stage == ED_RIVER_DRAFT) {
+        if (e->shape_stage == ED_TERRAIN_DRAFT || editor_scatter_selected(e)) {
             if (wheel > 0 && e->brush < 5) e->brush++;
             if (wheel < 0 && e->brush > 1) e->brush--;
         } else step_tool(e, wheel > 0 ? -1 : 1);
@@ -2333,7 +2395,7 @@ after_menu:
             e->cy = (my - VIEW.y + cam_y) / tile_size(e);
         }
         if (e->drag && (up & pan)) {
-            if ((up & SDL_BUTTON(SDL_BUTTON_RIGHT)) && e->drag_moved < 4 && e->mouse_tile && e->shape_stage != ED_RIVER_DRAFT) {
+            if ((up & SDL_BUTTON(SDL_BUTTON_RIGHT)) && e->drag_moved < 4 && e->mouse_tile && e->shape_stage != ED_TERRAIN_DRAFT) {
                 int t = e->tool;                                  /* a plain right click: erase */
                 e->tool = TOOL_ERASE;
                 apply(e, 1);
@@ -2341,8 +2403,32 @@ after_menu:
             }
             if (!(buttons & pan)) e->drag = 0;
         }
-        if (!e->drag && (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) && e->mouse_tile)
-            apply(e, (down & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0);
+        if (!e->drag && (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) && e->mouse_tile) {
+            int pressed_mouse = (down & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
+            int bridge = tools[e->tool].kind == K_BRIDGE_TEMPLATE;
+            int move = pressed_mouse && e->shape_stage == ED_TERRAIN_DRAFT && !bridge && e->waypoint_move < 0 ?
+                       waypoint_at_cursor(e) : -1;
+            if (move >= 0) {
+                e->waypoint_move = move;
+                e->terrain_drag = TERRAIN_DRAG_POINT;
+                e->shape_valid = -1;
+            } else {
+                int start_bridge = pressed_mouse && !e->shape_stage && bridge && !e->mark && !e->paste;
+                apply(e, pressed_mouse);
+                if (start_bridge && e->shape_stage == ED_TERRAIN_DRAFT) e->terrain_drag = TERRAIN_DRAG_SPAN;
+            }
+        }
+        if (e->terrain_drag && (up & SDL_BUTTON(SDL_BUTTON_LEFT))) {
+            int drag_kind = e->terrain_drag;
+            e->terrain_drag = 0;
+            if (e->shape_stage == ED_TERRAIN_DRAFT && drag_kind == TERRAIN_DRAG_POINT) {
+                if (e->mouse_tile && e->waypoint_move >= 0) terrain_point(e);
+                else { e->waypoint_move = -1; e->shape_valid = -1; }
+            } else if (e->mouse_tile && e->shape_stage == ED_TERRAIN_DRAFT &&
+                       (e->waypoints[0].x != e->cx || e->waypoints[0].y != e->cy)) {
+                terrain_confirm(e);
+            }
+        }
         e->last_mx = mx; e->last_my = my; e->last_buttons = buttons;
     }
     if (!e->wait_fire && (nav & IN_FIRE)) apply(e, (pressed & IN_FIRE) != 0);
@@ -2414,18 +2500,6 @@ static void shape_apply(Editor *e, int pressed) {
     char error[64];
     e->shape.x1 = e->cx;
     e->shape.y1 = e->cy;
-    if (e->shape.kind == MAP_SHAPE_PATH) {
-        if (map_shape_mask(&e->g->map, &e->shape, &shape_mask, error)) { say(e, error); return; }
-        if (!map_path_paint(&e->g->map, e->g->bases, &shape_mask, e->g->biome, 0)) { say(e, "NOTHING TO LAY THERE"); return; }
-        undo_push(e);
-        map_path_paint(&e->g->map, e->g->bases, &shape_mask, e->g->biome, 1);
-        e->shape_stage = 0;
-        e->dirty = 1;
-        e->wait_fire = 1;
-        e->blocked_buttons |= SDL_BUTTON(SDL_BUTTON_LEFT);
-        say(e, "ROAD LAID - ONE UNDO STEP");
-        return;
-    }
     if (map_shape_mask(&e->g->map, &e->shape, &shape_mask, error) ||
         map_shape_paint(&e->g->map, e->g->bases, &shape_mask, e->shape_tile, e->g->biome, 0, error)) {
         say(e, error);
@@ -2915,14 +2989,14 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
     if (!e->inspector) {
         if (k == K_TILE || k == K_SHORE || k == K_PATH)
             w = h = e->brush;
-        if (k == K_SMOOTH)
+        if (k == K_SMOOTH || k == K_SCATTER)
             w = h = 2 * e->brush + 1;
         if (k == K_STRUCT) {
             w = struct_info[v].w;
             h = struct_info[v].h;
         }
-        q.x = VIEW.x + (k == K_TILE || k == K_SHORE || k == K_PATH || k == K_SMOOTH ? e->cx - (w - 1) / 2 - ((w - 1) & 1) : e->cx) * ts - cam_x;
-        q.y = VIEW.y + (k == K_TILE || k == K_SHORE || k == K_PATH || k == K_SMOOTH ? e->cy - (h - 1) / 2 - ((h - 1) & 1) : e->cy) * ts - cam_y;
+        q.x = VIEW.x + (k == K_TILE || k == K_SHORE || k == K_PATH || k == K_SMOOTH || k == K_SCATTER ? e->cx - (w - 1) / 2 - ((w - 1) & 1) : e->cx) * ts - cam_x;
+        q.y = VIEW.y + (k == K_TILE || k == K_SHORE || k == K_PATH || k == K_SMOOTH || k == K_SCATTER ? e->cy - (h - 1) / 2 - ((h - 1) & 1) : e->cy) * ts - cam_y;
         q.w = w * ts;
         q.h = h * ts;
         SDL_RenderSetClipRect(r, &VIEW);
@@ -2988,27 +3062,30 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
             SDL_SetRenderDrawColor(r, 100, 210, 255, 255);
             SDL_RenderDrawRect(r, &sel);
         }
-        if (e->shape_stage >= 2) {                           /* a shape, or the area a fill would cover */
+        int scatter = editor_scatter_selected(e);
+        int planned = scatter || (e->shape_stage == ED_TERRAIN_DRAFT && k != K_RIVER);
+        if (e->shape_stage >= 2 || scatter) {
             SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-            SDL_SetRenderDrawColor(r, e->shape_valid ? 90 : 255, e->shape_valid ? 230 : 70, 100, 130);
             for (int yy = cam_y / ts; yy < e->g->map.h && yy * ts < cam_y + VIEW.h; yy++)
-                for (int xx = cam_x / ts; xx < e->g->map.w && xx * ts < cam_x + VIEW.w; xx++)
-                    if (map_shape_has(&shape_mask, xx, yy) ||
-                        (e->shape_stage == ED_RIVER_DRAFT && map_shape_has(&river_banks_mask, xx, yy))) {
-                        SDL_Rect tile = {VIEW.x + xx * ts - cam_x, VIEW.y + yy * ts - cam_y, ts, ts};
-                        int preview = e->shape_tile;
-                        if (e->shape_stage == ED_RIVER_DRAFT)
-                            preview = map_shape_has(&shape_mask, xx, yy) ? TILE_WATER : TILE_SHALLOW;
-                        render_editor_art(r, st, preview, 0, &tile, 170);
-                        SDL_SetRenderDrawColor(r, e->shape_valid ? 90 : 255, e->shape_valid ? 230 : 70, 100,
-                                               100);
-                        SDL_RenderFillRect(r, &tile);
-                    }
+                for (int xx = cam_x / ts; xx < e->g->map.w && xx * ts < cam_x + VIEW.w; xx++) {
+                    int preview = -1;
+                    if (planned) preview = terrain_plan.tiles[yy][xx] - 1;
+                    else if (map_shape_has(&shape_mask, xx, yy))
+                        preview = e->shape_stage == ED_TERRAIN_DRAFT ? TILE_WATER : e->shape_tile;
+                    else if (e->shape_stage == ED_TERRAIN_DRAFT && map_shape_has(&river_banks_mask, xx, yy))
+                        preview = TILE_SHALLOW;
+                    if (preview < 0) continue;
+                    SDL_Rect tile = {VIEW.x + xx * ts - cam_x, VIEW.y + yy * ts - cam_y, ts, ts};
+                    render_editor_art(r, st, preview, 0, &tile, 170);
+                    int valid = scatter || e->shape_valid;
+                    SDL_SetRenderDrawColor(r, valid ? 90 : 255, valid ? 230 : 70, 100, 100);
+                    SDL_RenderFillRect(r, &tile);
+                }
             SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-            if (e->shape_stage == ED_RIVER_DRAFT)
-                for (int i = 0; i < e->river_count; i++) {
-                    int point_x = i == e->river_move ? e->cx : e->river[i].x;
-                    int point_y = i == e->river_move ? e->cy : e->river[i].y;
+            if (e->shape_stage == ED_TERRAIN_DRAFT)
+                for (int point = 0; point < e->waypoint_count; point++) {
+                    int point_x = point == e->waypoint_move ? e->cx : e->waypoints[point].x;
+                    int point_y = point == e->waypoint_move ? e->cy : e->waypoints[point].y;
                     ui_fill(r, VIEW.x + point_x * ts + ts / 2 - cam_x - 2,
                             VIEW.y + point_y * ts + ts / 2 - cam_y - 2, 4, 4, UI_WHITE);
                 }
@@ -3083,7 +3160,8 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
                 SDL_Rect icon = {297, y, 16, 16};
                 int type = tools[ti].v;
                 render_editor_art(r, st, tools[ti].kind == K_TILE ? type : tools[ti].kind == K_SHORE ? TILE_SHALLOW :
-                                  tools[ti].kind == K_RIVER ? TILE_WATER : tools[ti].kind == K_PATH ? TILE_ROAD : tools[ti].kind == K_SMOOTH ? TILE_TREE : TILE_SAND,
+                                  tools[ti].kind == K_RIVER ? TILE_WATER : tools[ti].kind == K_BRIDGE_TEMPLATE ? TILE_BRIDGE :
+                                  tools[ti].kind == K_SCATTER ? scatter_tiles[e->scatter_tile] : tools[ti].kind == K_PATH ? TILE_ROAD : tools[ti].kind == K_SMOOTH ? TILE_TREE : TILE_SAND,
                                   tools[ti].kind == K_STRUCT ? type : 0, &icon, 255);
                 snprintf(buf, sizeof buf, "%.7s", ti == TOOL_SHALLOW && e->g->biome == BIOME_VOLCANIC ? "CRUST" : tools[ti].name);
                 ui_text(r, 315, y + 4, 1, ti == e->tool ? c->value : UI_WHITE, buf);
@@ -3097,6 +3175,12 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
         } else if (k == K_SHORE) {
             snprintf(buf, sizeof buf, "B%d SHORE %d", e->brush, editor_shore_width(e->brush));
             ui_text(r, 296, 140, 1, c->value, buf);
+        } else if (k == K_BRIDGE_TEMPLATE) {
+            snprintf(buf, sizeof buf, "%dW %s", e->brush > 1 ? 2 : 1, e->bridge_wreck ? "WRECK" : "DECK");
+            ui_text(r, 296, 140, 1, c->value, buf);
+        } else if (k == K_SCATTER) {
+            snprintf(buf, sizeof buf, "%s %d", scatter_names[e->scatter_tile], e->brush);
+            ui_text(r, 296, 140, 1, c->value, buf);
         } else if (k == K_RIVER) {
             snprintf(buf, sizeof buf, "RIVER %d", e->brush);
             ui_text(r, 296, 140, 1, c->value, buf);
@@ -3105,14 +3189,24 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
             ui_text(r, 296, 140, 1, c->value, buf);
         }
     }
+    if (!e->inspector && !e->overview && editor_scatter_selected(e)) {
+        char help[64];
+        snprintf(help, sizeof help, "M: %s   B: %d%%   T: SPACING %d", scatter_names[e->scatter_tile],
+                 e->scatter_density, e->scatter_spacing);
+        ui_box(r, 8, 181, 275, 14);
+        ui_text(r, 13, 185, 1, UI_WHITE, help);
+    }
     if (e->inspector) {
         ui_box(r, 8, BAR_Y, 369, 14);
         ui_text(r, 19, BAR_Y + 4, 1, UI_WHITE, "INSPECT OBJECTS   FIRE:SELECT   MINE:DONE");
-    } else if (e->shape_stage == ED_RIVER_DRAFT) {
+    } else if (e->shape_stage == ED_TERRAIN_DRAFT) {
+        const char *help = k == K_PATH ? "CLICK/FIRE: ADD  M: MOVE  ENTER/START: LAY" :
+                           k == K_BRIDGE_TEMPLATE ?
+                           (e->bridge_approaches ? "B/X: DECK TYPE  T/Y: APPROACHES ON" : "B/X: DECK TYPE  T/Y: APPROACHES OFF") :
+                           (e->river_banks ? "ENTER/START: LAY   M: MOVE   B/X: BANKS ON" :
+                                             "ENTER/START: LAY   M: MOVE   B/X: BANKS OFF");
         ui_box(r, 8, BAR_Y, 369, 14);
-        ui_text(r, 13, BAR_Y + 4, 1, UI_WHITE,
-                e->river_banks ? "ENTER/START: LAY   M: MOVE   B/X: BANKS ON" :
-                                 "ENTER/START: LAY   M: MOVE   B/X: BANKS OFF");
+        ui_text(r, 13, BAR_Y + 4, 1, UI_WHITE, help);
     } else {
         {
             int allow_weather = editor_weather_allowed(e);
@@ -3208,15 +3302,17 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
         e->paste_y = e->cy;
         say(e, e->paste_valid ? "READY TO PASTE" : error);
     }
-    if (e->shape_stage == ED_RIVER_DRAFT &&
-        (e->river_x != e->cx || e->river_y != e->cy || e->river_width != e->brush ||
+    if (e->shape_stage == ED_TERRAIN_DRAFT &&
+        (e->preview_x != e->cx || e->preview_y != e->cy || e->preview_width != e->brush ||
          e->shape_valid < 0 || history.current != before)) {
         char error[64];
-        e->river_x = e->cx;
-        e->river_y = e->cy;
-        e->river_width = e->brush;
-        e->shape_valid = river_preview(e, error) > 0;
+        e->preview_x = e->cx;
+        e->preview_y = e->cy;
+        e->preview_width = e->brush;
+        e->shape_valid = terrain_preview(e, error) > 0;
+        if (!e->shape_valid && tools[e->tool].kind == K_BRIDGE_TEMPLATE && error[0]) say(e, error);
     }
+    if (editor_scatter_selected(e)) scatter_preview(e);
     if (e->shape_stage == 3 &&
         (e->shape.x1 != e->cx || e->shape.y1 != e->cy || e->shape_valid < 0 || history.current != before)) {
         char error[64];                                  /* Fill Area: the region under the cursor, live */
@@ -3233,9 +3329,7 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
         e->shape.x1 = e->cx;
         e->shape.y1 = e->cy;
         e->shape_valid = !map_shape_mask(&e->g->map, &e->shape, &shape_mask, error);
-        if (e->shape_valid && e->shape.kind == MAP_SHAPE_PATH)
-            e->shape_valid = map_path_paint(&e->g->map, e->g->bases, &shape_mask, e->g->biome, 0) > 0;
-        else if (e->shape_valid)
+        if (e->shape_valid)
             e->shape_valid =
                 !map_shape_paint(&e->g->map, e->g->bases, &shape_mask, e->shape_tile, e->g->biome, 0, error);
     }

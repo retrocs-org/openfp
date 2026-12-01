@@ -371,6 +371,26 @@ the controller's back button cancels it. The brush respects symmetry and
 rejects routes through roads, bridges, walls, buildings, protected camp
 ground or spawns.
 
+## Path, Bridge Template and Scatter
+
+- **Path** in Roads places editable waypoints. Click or press Fire to add a
+  point. Drag an existing waypoint to move it, or press **M** over it, move
+  the cursor and press Fire. Backspace removes the last point. **1–5** sets
+  the width, and Enter or Start commits the preview in one undo step.
+  Paths bridge deep water and keep existing fords.
+- **Bridge Template** in Roads spans a straight stretch of deep water.
+  Drag from one dry bank to the other, or choose each bank with Fire.
+  Use **1** or **2** for the deck width. The second lane extends east
+  for a north–south crossing and south for an east–west crossing.
+  **B** or controller **X** toggles intact and wrecked decks.
+  **T** or controller **Y** toggles a road tile at each end of each lane.
+- **Scatter** in Nature stamps or paints trees, rocks, or rubble on open
+  ground. **M** cycles the material, **B** cycles density from 20% to 100%,
+  and **T** changes spacing from one to three tiles. On a controller these
+  are Right Stick, **X**, and **Y**. Use **1–5** or the mouse wheel to change
+  the brush radius. The preview uses a fixed pattern, respects symmetry
+  and leaves roads, buildings and spawns in place. Undo removes one stroke.
+
 ## Local campaigns
 
 Choose a first map in **Local Game**, then open **Tools → Campaign**. With

@@ -35,6 +35,13 @@ static void drag_zone(int x0, int y0, int x1, int y1)
     editor_update(&e, 0, 0, 106 + x1, 22 + y1, 0, 0);
 }
 
+static void terrain_mouse(int x, int y, int buttons)
+{
+    int camera_x, camera_y;
+    game_camera(&g, 0, 280, 193, 256, &camera_x, &camera_y);
+    editor_update(&e, 0, 0, 5 + x * 16 + 8 - camera_x, 3 + y * 16 + 8 - camera_y, buttons, 0);
+}
+
 static void detail(int y, const char *value)
 {
     click(50, y);
@@ -1107,15 +1114,21 @@ static int check_path_smooth(void)
     g.map.mode = MAP_MODE_FLAG;
     for (y = 50; y <= 80; y++) for (x = 50; x <= 80; x++) map_set(&g.map, x, y, TILE_SAND);
     for (y = 50; y <= 80; y++) { map_set(&g.map, 64, y, TILE_SHALLOW); map_set(&g.map, 65, y, TILE_WATER); map_set(&g.map, 66, y, TILE_WATER); }
-    map_set(&g.map, 58, 60, TILE_ROCK);
+    map_set(&g.map, 56, 60, TILE_ROCK);
     key(SDLK_SLASH); editor_text(&e, "path"); key(SDLK_RETURN);
     ok &= !strcmp(e.msg, "PATH");
     e.brush = 1; e.cx = 55; e.cy = 60; press(IN_FIRE);   /* from here ... */
-    ok &= e.shape_stage == 2;
-    e.cx = 75; e.cy = 64; key(0); press(IN_FIRE);         /* ... to there */
+    ok &= e.shape_stage == ED_TERRAIN_DRAFT;
+    at(62, 60, 0); press(IN_FIRE);
+    terrain_mouse(62, 60, SDL_BUTTON(SDL_BUTTON_LEFT));
+    terrain_mouse(62, 61, SDL_BUTTON(SDL_BUTTON_LEFT));
+    terrain_mouse(62, 61, 0);
+    at(75, 64, 0);
+    ok &= e.waypoint_count == 2 && e.waypoints[1].y == 61 && g.map.type[64][75] == TILE_SAND;
+    key(SDLK_RETURN);
     ok &= e.shape_stage == 0 && strstr(e.msg, "ROAD LAID") != NULL;
     for (y = 58; y <= 66; y++) for (x = 54; x <= 76; x++) { road += g.map.type[y][x] == TILE_ROAD; bridge += g.map.type[y][x] == TILE_BRIDGE; }
-    ok &= g.map.type[60][55] == TILE_ROAD && g.map.type[60][58] == TILE_ROAD;   /* (through the rock) */
+    ok &= g.map.type[60][55] == TILE_ROAD && g.map.type[60][56] == TILE_ROAD;   /* (through the rock) */
     ok &= bridge >= 2 && bridge <= 4 && road >= 20;
     {   /* four ways joined: every road tile (but the ends) has two road or bridge neighbours along the way */
         int lonely = 0;
@@ -1132,7 +1145,7 @@ static int check_path_smooth(void)
     }
     for (y = 58; y <= 66; y++) ok &= g.map.type[y][64] == TILE_SHALLOW;   /* (the ford: as it was) */
     key(SDLK_u);
-    ok &= g.map.type[60][55] == TILE_SAND && g.map.type[60][58] == TILE_ROCK;   /* (one undo) */
+    ok &= g.map.type[60][55] == TILE_SAND && g.map.type[60][56] == TILE_ROCK;   /* (one undo) */
     /* Smooth: a lone rock in sand goes, a sand hole in a rock field fills */
     for (y = 68; y <= 76; y++) for (x = 68; x <= 76; x++) map_set(&g.map, x, y, x >= 72 ? TILE_ROCK : TILE_SAND);
     map_set(&g.map, 69, 70, TILE_ROCK); map_set(&g.map, 74, 72, TILE_SAND);
@@ -1181,7 +1194,9 @@ static int check_river(void)
           g.map.type[54][52] == TILE_SAND;
     at(52, 62, 0); press(IN_FIRE);
     key(SDLK_BACKSPACE);
-    at(52, 54, SDLK_m);
+    at(52, 54, 0);
+    editor_update(&e, IN_MINE, SDLK_m, -1, -1, 0, 0);
+    key(0);
     at(52, 53, 0); press(IN_FIRE);
     key(SDLK_b);
     at(52, 62, 0); key(SDLK_RETURN);
@@ -1195,10 +1210,87 @@ static int check_river(void)
     return ok;
 }
 
+static int check_bridge_template(void)
+{
+    int ok = 1;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    for (int y = 55; y <= 67; y++)
+        for (int x = 55; x <= 70; x++)
+            map_set(&g.map, x, y, x >= 61 && x <= 64 ? TILE_WATER : TILE_SAND);
+    key(SDLK_SLASH); editor_text(&e, "bridge template"); key(SDLK_RETURN);
+    at(60, 60, SDLK_2); press(IN_FIRE);
+    at(65, 62, 0); key(SDLK_RETURN);
+    ok &= e.shape_stage == ED_TERRAIN_DRAFT && !e.shape_valid && g.map.type[60][61] == TILE_WATER;
+    at(65, 60, 0);
+    ok &= e.shape_valid && g.map.type[60][61] == TILE_WATER;
+    key(SDLK_RETURN);
+    ok &= g.map.type[60][61] == TILE_BRIDGE && g.map.type[61][64] == TILE_BRIDGE &&
+          g.map.type[60][60] == TILE_ROAD && g.map.type[61][65] == TILE_ROAD &&
+          g.map.type[62][63] == TILE_WATER;
+    key(SDLK_u);
+    ok &= g.map.type[60][61] == TILE_WATER && g.map.type[61][65] == TILE_SAND;
+    key(SDLK_SLASH); editor_text(&e, "bridge template"); key(SDLK_RETURN);
+    at(60, 60, SDLK_1); press(IN_FIRE);
+    key(SDLK_b); key(SDLK_t);
+    at(65, 60, 0); press(IN_FIRE);
+    ok &= g.map.type[60][61] == TILE_WRECK && g.map.type[60][60] == TILE_SAND &&
+          g.map.type[61][61] == TILE_WATER;
+    key(SDLK_u);
+    key(SDLK_SLASH); editor_text(&e, "bridge template"); key(SDLK_RETURN);
+    terrain_mouse(60, 60, SDL_BUTTON(SDL_BUTTON_LEFT));
+    terrain_mouse(65, 60, SDL_BUTTON(SDL_BUTTON_LEFT));
+    ok &= e.shape_valid && g.map.type[60][61] == TILE_WATER;
+    terrain_mouse(65, 60, 0);
+    ok &= e.shape_stage == 0 && g.map.type[60][61] == TILE_WRECK;
+    printf("editor bridge template width, preview, wrecks, approaches and undo: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+static int check_scatter(void)
+{
+    int ok = 1;
+    static Map before, after;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    for (int y = 54; y <= 66; y++)
+        for (int x = 54; x <= 66; x++)
+            map_set(&g.map, x, y, TILE_SAND);
+    map_set(&g.map, 60, 60, TILE_ROAD);
+    map_set(&g.map, 57, 57, TILE_BRIDGE);
+    ok &= map_place_structure(&g.map, ST_TOWER, 63, 60, TEAM_PLAYER) >= 0;
+    g.map.num_spawns = 1;
+    g.map.spawn_tx[0] = 57;
+    g.map.spawn_ty[0] = 60;
+    key(SDLK_SLASH); editor_text(&e, "scatter"); key(SDLK_RETURN);
+    at(60, 60, SDLK_3);
+    key(SDLK_t);
+    key(SDLK_b); key(SDLK_b);
+    editor_update(&e, IN_MINE, SDLK_m, -1, -1, 0, 0);
+    editor_update(&e, IN_MINE, 0, -1, -1, 0, 0);
+    key(0);
+    before = g.map;
+    key(0);
+    ok &= !memcmp(&before, &g.map, sizeof before);
+    press(IN_FIRE);
+    after = g.map;
+    ok &= g.map.type[57][60] == TILE_ROCK && g.map.type[63][63] == TILE_ROCK &&
+          g.map.type[59][60] == TILE_SAND && g.map.type[60][60] == TILE_ROAD &&
+          g.map.type[57][57] == TILE_BRIDGE && g.map.sid[60][63] && g.map.type[60][57] == TILE_SAND;
+    key(SDLK_u);
+    ok &= !memcmp(before.type, g.map.type, sizeof before.type);
+    key(SDLK_r);
+    ok &= !memcmp(after.type, g.map.type, sizeof after.type);
+    printf("editor scatter settings, preview, protections and undo: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 int main(void) {
     int surfaces_ok=check_surfaces();
     surfaces_ok &= check_path_smooth();
     surfaces_ok &= check_river();
+    surfaces_ok &= check_bridge_template();
+    surfaces_ok &= check_scatter();
     surfaces_ok &= check_palette();
     surfaces_ok &= check_water();
     int ok = 1, k; FILE *f; size_t n;

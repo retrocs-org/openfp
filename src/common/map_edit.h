@@ -96,13 +96,27 @@ int map_fill_mask(const Map *map, const Base bases[2], int x, int y, int tile, i
  * (where the world has them); shallow water and bridges left as they are (fords). Buildings, generated
  * bases and the border are skipped, not refused. Returns the tiles it changes (0: none). */
 int map_path_paint(Map *map, const Base bases[2], const MapShapeMask *mask, int biome, int commit);
-enum { MAP_RIVER_WAYPOINTS = 32 };
-typedef struct { int x, y; } MapRiverPoint;
+enum { MAP_WAYPOINTS = 32 };
+typedef struct { int x, y; } MapWaypoint;
+int map_waypoint_mask(const Map *map, const MapWaypoint *points, int count,
+                      int width, int symmetry, MapShapeMask *mask, char error[64]);
 /* Preview and paint masks for a four-connected river. Returns changed tiles or -1. */
-int map_river_plan(const Map *map, const Base bases[2], const MapRiverPoint *points, int count,
+int map_river_plan(const Map *map, const Base bases[2], const MapWaypoint *points, int count,
                    int width, int banks, int symmetry, int biome, MapShapeMask *deep,
                    MapShapeMask *shallow, char error[64]);
 void map_river_apply(Map *map, const MapShapeMask *deep, const MapShapeMask *shallow);
+
+/* A preview stores the exact changed tiles. Zero means unchanged, otherwise tile type + 1. */
+typedef struct { uint8_t tiles[MAP_H][MAP_W]; } MapTerrainPlan;
+int map_path_plan(const Map *map, const Base bases[2], const MapShapeMask *mask, int biome,
+                  MapTerrainPlan *plan);
+int map_bridge_plan(const Map *map, const Base bases[2], MapWaypoint start, MapWaypoint end,
+                    int width, int wreck, int approaches, int symmetry, int biome,
+                    MapTerrainPlan *plan, char error[64]);
+int map_scatter_plan(const Map *map, const Base bases[2], MapWaypoint center, int radius,
+                     int density, int spacing, TileType tile, int symmetry, uint32_t seed,
+                     MapTerrainPlan *plan);
+void map_terrain_apply(Map *map, const MapTerrainPlan *plan);
 /* Smoothing: one pass of tidying natural ground (sand, water, shallows, rock, bushes, trees, ice, craters)
  * in a square of `radius` round x, y (and its mirror): a lone tile among others of one kind becomes
  * theirs, ragged edges round off. Roads, walls, buildings and bases are left alone. Returns tiles changed. */

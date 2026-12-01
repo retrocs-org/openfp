@@ -1199,21 +1199,137 @@ void map_object_line(const MapObjectInfo *o, int row, char out[16]) {
     snprintf(out, 16, "%.9s", line);
 }
 
-int map_path_paint(Map *m, const Base bases[2], const MapShapeMask *mask, int biome, int commit) {
+static int path_tile(const Map *m, const Base bases[2], int x, int y, int bridges)
+{
+    TileType t = map_get(m, x, y);
+    if (m->sid[y][x] || protected_tile(m, bases, x, y) || t == TILE_SHALLOW ||
+        t == TILE_BRIDGE || t == TILE_ROAD || t == TILE_CRATER) return -1;
+    if (map_water_depth(t) == 2) return bridges ? TILE_BRIDGE : -1;
+    return TILE_ROAD;
+}
+
+static int path_pass(Map *edit, const Map *m, const Base bases[2], const MapShapeMask *mask,
+                     int biome, MapTerrainPlan *plan)
+{
     int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC), n = 0;
     int bridges = map_surface_allowed((Biome)biome, classic, TILE_BRIDGE);
+    if (plan) memset(plan, 0, sizeof *plan);
     for (int y = 1; y < m->h - 1; y++)
         for (int x = 1; x < m->w - 1; x++) {
-            int t = m->type[y][x], to;
-            if (!map_shape_has(mask, x, y) || m->sid[y][x] || protected_tile(m, bases, x, y)) continue;
-            if (t == TILE_SHALLOW || t == TILE_BRIDGE || t == TILE_ROAD) continue;   /* (fords, decks: as they are) */
-            if (t == TILE_WATER) { if (!bridges) continue; to = TILE_BRIDGE; }
-            else if (t == TILE_CRATER) continue;          /* (a chasm: no road across it) */
-            else to = TILE_ROAD;
+            if (!map_shape_has(mask, x, y)) continue;
+            int to = path_tile(m, bases, x, y, bridges);
+            if (to < 0) continue;
             n++;
-            if (commit) map_set(m, x, y, (TileType)to);
+            if (plan) plan->tiles[y][x] = (uint8_t)(to + 1);
+            if (edit) map_set(edit, x, y, (TileType)to);
         }
     return n;
+}
+
+int map_path_paint(Map *m, const Base bases[2], const MapShapeMask *mask, int biome, int commit)
+{
+    return path_pass(commit ? m : NULL, m, bases, mask, biome, NULL);
+}
+
+int map_path_plan(const Map *m, const Base bases[2], const MapShapeMask *mask, int biome,
+                  MapTerrainPlan *plan)
+{
+    return path_pass(NULL, m, bases, mask, biome, plan);
+}
+
+static int terrain_open(const Map *m, const Base bases[2], int x, int y)
+{
+    return x > 0 && y > 0 && x < m->w - 1 && y < m->h - 1 && !m->sid[y][x] &&
+           !protected_tile(m, bases, x, y) && !spawn_tile(m, x, y);
+}
+
+static MapWaypoint mirrored_point(const Map *m, MapWaypoint p, int symmetry)
+{
+    return (MapWaypoint){symmetry == MAP_SYMMETRY_VERTICAL ? p.x : m->w - 1 - p.x,
+                         symmetry == MAP_SYMMETRY_HORIZONTAL ? p.y : m->h - 1 - p.y};
+}
+
+static int terrain_mark(const Map *m, MapTerrainPlan *plan, int x, int y, TileType t)
+{
+    if (m->type[y][x] == t || plan->tiles[y][x]) return 0;
+    plan->tiles[y][x] = (uint8_t)(t + 1);
+    return 1;
+}
+
+int map_bridge_plan(const Map *m, const Base bases[2], MapWaypoint start, MapWaypoint end,
+                    int width, int wreck, int approaches, int symmetry, int biome,
+                    MapTerrainPlan *plan, char error[64])
+{
+    int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
+    int dx = end.x - start.x, dy = end.y - start.y, length = abs(dx) + abs(dy), n = 0;
+    TileType deck = wreck ? TILE_WRECK : TILE_BRIDGE;
+    memset(plan, 0, sizeof *plan);
+    if (!map_surface_allowed((Biome)biome, classic, deck))
+        return fail(error, "BRIDGES ARE UNAVAILABLE IN THIS WORLD");
+    if (width < 1 || width > 2 || length < 2 || (dx && dy))
+        return fail(error, "CHOOSE OPPOSITE BANKS IN A STRAIGHT LINE");
+    dx /= length;
+    dy /= length;
+    for (int lane = 0; lane < width; lane++)
+        for (int step = 0; step <= length; step++) {
+            MapWaypoint p = {start.x + dx * step + abs(dy) * lane,
+                             start.y + dy * step + abs(dx) * lane};
+            for (int copy = 0; copy < (symmetry ? 2 : 1); copy++) {
+                MapWaypoint q = copy ? mirrored_point(m, p, symmetry) : p;
+                TileType ground = map_get(m, q.x, q.y);
+                if (!terrain_open(m, bases, q.x, q.y))
+                    return fail(error, "CROSSING TOUCHES PROTECTED TERRAIN");
+                if (!step || step == length) {
+                    if (ground != TILE_SAND && ground != TILE_ROAD && ground != TILE_RUBBLE &&
+                        ground != TILE_STUMP && ground != TILE_RUINS && ground != TILE_ICE)
+                        return fail(error, "BRIDGE ENDS NEED OPEN DRY BANKS");
+                    if (approaches) n += terrain_mark(m, plan, q.x, q.y, TILE_ROAD);
+                } else {
+                    if (map_water_depth(ground) != 2 && ground != TILE_BRIDGE)
+                        return fail(error, "THE SPAN MUST CROSS DEEP WATER");
+                    n += terrain_mark(m, plan, q.x, q.y, deck);
+                }
+            }
+        }
+    error[0] = 0;
+    return n;
+}
+
+static int scatter_open(const Map *m, const Base bases[2], int x, int y)
+{
+    TileType t = map_get(m, x, y);
+    return terrain_open(m, bases, x, y) && (t == TILE_SAND || t == TILE_STUMP || t == TILE_RUINS);
+}
+
+int map_scatter_plan(const Map *m, const Base bases[2], MapWaypoint center, int radius,
+                     int density, int spacing, TileType tile, int symmetry, uint32_t seed,
+                     MapTerrainPlan *plan)
+{
+    int n = 0;
+    memset(plan, 0, sizeof *plan);
+    if (radius < 1 || radius > 5 || density < 1 || density > 100 || spacing < 1 || spacing > 3 ||
+        (tile != TILE_TREE && tile != TILE_ROCK && tile != TILE_RUBBLE)) return 0;
+    for (int y = center.y - radius; y <= center.y + radius; y++)
+        for (int x = center.x - radius; x <= center.x + radius; x++) {
+            if (x % spacing || y % spacing || !scatter_open(m, bases, x, y)) continue;
+            MapWaypoint other = mirrored_point(m, (MapWaypoint){x, y}, symmetry);
+            if (symmetry && !scatter_open(m, bases, other.x, other.y)) continue;
+            uint32_t hash = seed ^ (uint32_t)x * 0x9e3779b9u ^ (uint32_t)y * 0x85ebca6bu;
+            hash ^= hash >> 16;
+            hash *= 0x7feb352du;
+            hash ^= hash >> 15;
+            if (hash % 100u >= (unsigned)density) continue;
+            n += terrain_mark(m, plan, x, y, tile);
+            if (symmetry) n += terrain_mark(m, plan, other.x, other.y, tile);
+        }
+    return n;
+}
+
+void map_terrain_apply(Map *m, const MapTerrainPlan *plan)
+{
+    for (int y = 1; y < m->h - 1; y++)
+        for (int x = 1; x < m->w - 1; x++)
+            if (plan->tiles[y][x]) map_set(m, x, y, (TileType)(plan->tiles[y][x] - 1));
 }
 
 static int natural(int t) {
@@ -1296,23 +1412,30 @@ static int shore_ground(int t) {
     return t == TILE_SAND || t == TILE_ROAD || t == TILE_STUMP || t == TILE_TREE || t == TILE_RUBBLE ||
            t == TILE_RUINS || t == TILE_CANOPY || t == TILE_ICE || t == TILE_OIL;
 }
-int map_river_plan(const Map *m, const Base bases[2], const MapRiverPoint *points, int count,
+int map_waypoint_mask(const Map *m, const MapWaypoint *points, int count,
+                      int width, int symmetry, MapShapeMask *mask, char error[64])
+{
+    memset(mask, 0, sizeof *mask);
+    if (count < 2 || count > MAP_WAYPOINTS) return fail(error, "ADD A SECOND POINT");
+    for (int i = 1; i < count; i++) {
+        MapShape segment = { MAP_SHAPE_PATH, points[i - 1].x, points[i - 1].y,
+                             points[i].x, points[i].y, width, symmetry };
+        if (shape_add(m, &segment, mask, error)) return -1;
+    }
+    error[0] = 0;
+    return 0;
+}
+
+int map_river_plan(const Map *m, const Base bases[2], const MapWaypoint *points, int count,
                    int width, int banks, int symmetry, int biome, MapShapeMask *deep,
                    MapShapeMask *shallow, char error[64])
 {
     int changes = 0;
     int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
-    memset(deep, 0, sizeof *deep);
     memset(shallow, 0, sizeof *shallow);
+    if (map_waypoint_mask(m, points, count, width, symmetry, deep, error)) return -1;
     if (!map_surface_allowed((Biome)biome, classic, TILE_WATER))
         return fail(error, "RIVERS ARE UNAVAILABLE IN THIS WORLD");
-    if (count < 2 || count > MAP_RIVER_WAYPOINTS)
-        return fail(error, "ADD A SECOND RIVER POINT");
-    for (int i = 1; i < count; i++) {
-        MapShape segment = { MAP_SHAPE_PATH, points[i - 1].x, points[i - 1].y,
-                             points[i].x, points[i].y, width, symmetry };
-        if (shape_add(m, &segment, deep, error)) return -1;
-    }
     banks = banks && map_surface_allowed((Biome)biome, classic, TILE_SHALLOW);
     for (int y = 1; y < m->h - 1; y++)
         for (int x = 1; x < m->w - 1; x++) {
