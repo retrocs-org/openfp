@@ -1435,31 +1435,11 @@ static int campaign_map = -1;
 static uint8_t campaign_visited[MAPS_MAX];
 static MatchBriefing campaign_brief;
 
-static const char *map_basename(const char *path)
-{
-    const char *name = path;
-    for (; *path; path++)
-        if (*path == '/' || *path == '\\') name = path + 1;
-    return name;
-}
+static int campaign_empty_briefings;
 
-/* Follow only an exact filename among maps the client already discovered. */
 static int campaign_find(const char *name, int current)
 {
-    int found = -1, matches = 0;
-    if (!name[0] || strcmp(name, map_basename(name))) return -1;
-    for (int i = 0; i < num_maps; i++) {
-        const char *path = maps[i].path, *base = map_basename(path);
-        if (strcmp(base, name)) continue;
-        if (current >= 0) {
-            const char *peer = maps[current].path;
-            size_t directory = (size_t)(map_basename(peer) - peer);
-            if ((size_t)(base - path) == directory && !strncmp(path, peer, directory)) return i;
-        }
-        found = i;
-        matches++;
-    }
-    return matches == 1 ? found : -1;
+    return maps_campaign_next(maps, num_maps, current, name);
 }
 
 static int campaign_open(int index)
@@ -5039,8 +5019,10 @@ int main(int argc, char **argv)
                     if (first < 0) first = campaign_find("desert-night.ofpmap", -1);
                 }
                 memset(campaign_visited, 0, sizeof campaign_visited);
-                if (campaign_open(first)) {
-                    menu_notice(&menu, "CAMPAIGN MAP COULD NOT BE OPENED");
+                char error[96];
+                if (maps_campaign_validate(maps, num_maps, first, &campaign_empty_briefings, error) ||
+                    campaign_open(first)) {
+                    menu_notice(&menu, error[0] ? error : "CAMPAIGN MAP COULD NOT BE OPENED");
                     if (smoke_campaign) { puts("campaign FAILED"); running = 0; exit_status = 1; }
                 }
                 else {
@@ -5333,8 +5315,15 @@ int main(int argc, char **argv)
             select_draw(ren, &theme, styles, &sel, LOGICAL_W * (big_screen ? 2 : 1), LOGICAL_H * (big_screen ? 2 : 1));
         else if (screen == SCREEN_REPLAYS)
             draw_replays(ren);
-        else if (screen == SCREEN_BRIEFING)
+        else if (screen == SCREEN_BRIEFING) {
             tactical_brief_draw(ren, &campaign_brief, game.map.details.description, LOGICAL_W, LOGICAL_H);
+            if (campaign_empty_briefings) {
+                char warning[48];
+                snprintf(warning, sizeof warning, "%d MISSING BRIEFING%s", campaign_empty_briefings,
+                         campaign_empty_briefings == 1 ? "" : "S");
+                ui_text(ren, 218, 18, 1, UI_WHITE, warning);
+            }
+        }
         else {
             if (net_on && netc.catch_to > net_next) objective_reset(&objective_feed);
             objective_observe(&objective_feed, &game);

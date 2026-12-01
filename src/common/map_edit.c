@@ -349,7 +349,7 @@ int map_clip_copy(MapClip *clip, const Map *m, int x0, int y0, int x1, int y1, c
                 free(next);
                 return fail(error, "SELECT WHOLE BUILDINGS; COPY IS UNCHANGED");
             }
-            next->st[next->n++] = (MapClipStructure){s->type, (uint8_t)(s->x - x0), (uint8_t)(s->y - y0)};
+            next->st[next->n++] = (MapClipStructure){s->type, (uint8_t)(s->x - x0), (uint8_t)(s->y - y0), s->team};
         }
     for (int y = 0; y < next->h; y++)
         for (int x = 0; x < next->w; x++) {
@@ -555,12 +555,15 @@ static int paste_into(Map *m, const Base bases[2], const MapClip *clip, int x, i
     }
     return paste_scripts(m, clip, x, y, error);
 }
+static int paste_layers(Map *m, const Base bases[2], const MapClip *clip, int x, int y,
+                        int biome, int moving, char error[64]);
+
 int map_clip_paste(Map *m, const Base bases[2], const MapClip *clip, int x, int y, int commit, int biome,
                    char error[64]) {
     if (biome < 0 || biome >= BIOME_COUNT)
         return fail(error, "INVALID DESTINATION WORLD");
-    if (clip->terrain_only) return terrain_clip_paste(m, bases, clip, x, y, biome, 0, commit, error);
-    for (int cy = 0; cy < clip->h && cy < MAP_CLIP_MAX; cy++)
+    if (clip->terrain_only && !clip->layers) return terrain_clip_paste(m, bases, clip, x, y, biome, 0, commit, error);
+    for (int cy = 0; !clip->layers && cy < clip->h && cy < MAP_CLIP_MAX; cy++)
         for (int cx = 0; cx < clip->w && cx < MAP_CLIP_MAX; cx++)
             if (!map_surface_allowed(
                     (Biome)biome, biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC),
@@ -571,7 +574,8 @@ int map_clip_paste(Map *m, const Base bases[2], const MapClip *clip, int x, int 
     if (!next)
         return fail(error, "NOT ENOUGH MEMORY TO PREVIEW");
     *next = *m;
-    int result = paste_into(next, bases, clip, x, y, error);
+    int result = clip->layers ? paste_layers(next, bases, clip, x, y, biome, 0, error) :
+                                paste_into(next, bases, clip, x, y, error);
     if (!result && commit)
         *m = *next;
     free(next);
@@ -773,6 +777,158 @@ static int structure_overlaps(const Structure *s, MapSelection r)
     return s->x <= r.x1 && s->y <= r.y1 && s->x + f->w > r.x0 && s->y + f->h > r.y0;
 }
 
+static int area_overlaps(MapSelection a, MapSelection b)
+{
+    return a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0;
+}
+
+static int area_contains(MapSelection outer, MapSelection inner)
+{
+    return outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && outer.x1 >= inner.x1 && outer.y1 >= inner.y1;
+}
+
+static MapSelection zone_area(const MapZone *z)
+{
+    return (MapSelection){z->x, z->y, z->x + z->w - 1, z->y + z->h - 1};
+}
+
+static MapSelection structure_area(const Structure *s)
+{
+    return (MapSelection){s->x, s->y, s->x + struct_info[s->type].w - 1, s->y + struct_info[s->type].h - 1};
+}
+
+static uint32_t zone_references(const Map *m, int id)
+{
+    uint32_t refs = 0;
+    for (int i = 0; i < m->num_triggers && i < MAP_TRIGGERS; i++)
+        for (int place = 0; place < 3; place++) {
+            int x, y, zone;
+            if (trig_place(&m->triggers[i], place, &x, &y, &zone) && zone == id)
+                refs |= UINT32_C(1) << i;
+        }
+    return refs;
+}
+
+uint32_t map_zone_references(const Map *m, MapSelection rect)
+{
+    uint32_t refs = 0;
+    rect = ordered(rect);
+    for (int i = 0; i < MAP_ZONES; i++)
+        if (m->zones[i].used && area_overlaps(rect, zone_area(&m->zones[i])))
+            refs |= zone_references(m, i + 1);
+    return refs;
+}
+
+int map_clip_copy_layers(MapClip *clip, const Map *m, const Base bases[2], MapSelection r,
+                        unsigned layers, char error[64])
+{
+    if (!layers) return fail(error, "UNLOCK A SELECTION LAYER FIRST");
+    r = ordered(r);
+    MapClip *copy = malloc(sizeof *copy);
+    if (!copy) return fail(error, "NOT ENOUGH MEMORY FOR COPY");
+    if (map_clip_copy_terrain(copy, m, bases, r, error)) { free(copy); return -1; }
+    copy->layers = (int)layers;
+    if (!(layers & MAP_LAYER_GROUND)) memset(copy->tiles, TILE_COUNT, sizeof copy->tiles);
+    if (layers & MAP_LAYER_BUILDINGS)
+        for (int i = 0; i < m->num_st; i++) {
+            const Structure *s = &m->st[i];
+            if (!live(m, i) || !structure_overlaps(s, r)) continue;
+            if (!area_contains(r, structure_area(s)) || copy->n == MAP_CLIP_STRUCTS) {
+                free(copy);
+                return fail(error, "SELECT WHOLE BUILDINGS OR LOCK THE BUILDINGS LAYER");
+            }
+            copy->st[copy->n++] = (MapClipStructure){s->type, (uint8_t)(s->x - r.x0),
+                                                    (uint8_t)(s->y - r.y0), s->team};
+        }
+    if (layers & MAP_LAYER_ZONES)
+        for (int i = 0; i < MAP_ZONES; i++) {
+            MapZone z = m->zones[i];
+            if (!z.used || !area_overlaps(r, zone_area(&z))) continue;
+            if (!area_contains(r, zone_area(&z))) {
+                free(copy);
+                return fail(error, "SELECT WHOLE ZONES OR LOCK THE ZONES LAYER");
+            }
+            z.x = (uint8_t)(z.x - r.x0);
+            z.y = (uint8_t)(z.y - r.y0);
+            copy->zone_ids[copy->nzones] = (uint8_t)i;
+            copy->zones[copy->nzones++] = z;
+        }
+    *clip = *copy;
+    free(copy);
+    return 0;
+}
+
+static int paste_layers(Map *m, const Base bases[2], const MapClip *clip, int x, int y,
+                        int biome, int moving, char error[64])
+{
+    if (terrain_clip_paste(m, bases, clip, x, y, biome, moving, 1, error)) return -1;
+    for (int i = 0; i < clip->n; i++) {
+        const MapClipStructure *s = &clip->st[i];
+        if (put_structure_owned(m, bases, s->type, x + s->x, y + s->y, s->team, error)) return -1;
+    }
+    for (int i = 0; i < clip->nzones; i++) {
+        int slot = moving ? clip->zone_ids[i] : 0;
+        if (!moving) while (slot < MAP_ZONES && m->zones[slot].used) slot++;
+        if (slot == MAP_ZONES) return fail(error, "NO FREE ZONE SLOTS");
+        MapZone z = clip->zones[i];
+        z.x = (uint8_t)(x + z.x);
+        z.y = (uint8_t)(y + z.y);
+        m->zones[slot] = z;
+    }
+    return 0;
+}
+
+int map_selection_layers(Map *m, const Base bases[2], MapSelection r, int action, int x, int y,
+                         int biome, unsigned layers, int commit, char error[64])
+{
+    if (action != MAP_SELECTION_MOVE && action != MAP_SELECTION_DUPLICATE && action != MAP_SELECTION_DELETE)
+        return fail(error, "INVALID LAYER SELECTION ACTION");
+    r = ordered(r);
+    MapClip *clip = malloc(sizeof *clip);
+    Map *next = malloc(sizeof *next);
+    if (!clip || !next) { free(clip); free(next); return fail(error, "NOT ENOUGH MEMORY FOR SELECTION"); }
+    int result = map_clip_copy_layers(clip, m, bases, r, layers, error);
+    if (result) goto done;
+    *next = *m;
+    if (action == MAP_SELECTION_MOVE || action == MAP_SELECTION_DELETE) {
+        for (int i = 0; i < clip->n; i++) {
+            const MapClipStructure *s = &clip->st[i];
+            int id = next->sid[r.y0 + s->y][r.x0 + s->x] - 1;
+            if (s->type == ST_GARAGE || s->type == ST_FLAGHOUSE) {
+                result = fail(error, "LOCKED CAMPS, GARAGES AND FLAGS STAY IN PLACE");
+                goto done;
+            }
+            MapSelection footprint = structure_area(&next->st[id]);
+            for (int sy = footprint.y0; sy <= footprint.y1; sy++)
+                for (int sx = footprint.x0; sx <= footprint.x1; sx++)
+                    if (protected_tile(m, bases, sx, sy)) {
+                        result = fail(error, "LOCKED CAMPS, GARAGES AND FLAGS STAY IN PLACE");
+                        goto done;
+                    }
+            remove_st(next, id);
+        }
+        if (layers & MAP_LAYER_GROUND)
+            for (int dy = 0; dy < clip->h; dy++)
+                for (int dx = 0; dx < clip->w; dx++)
+                    if (clip->tiles[dy][dx] != TILE_COUNT) map_set(next, r.x0 + dx, r.y0 + dy, TILE_SAND);
+        for (int i = 0; i < clip->nzones; i++) {
+            int slot = clip->zone_ids[i];
+            if (action == MAP_SELECTION_DELETE && zone_references(m, slot + 1)) {
+                result = fail(error, "ZONE IS REFERENCED BY TRIGGERS; MOVE IT INSTEAD");
+                goto done;
+            }
+            next->zones[slot] = (MapZone){0};
+        }
+    }
+    if (action == MAP_SELECTION_MOVE || action == MAP_SELECTION_DUPLICATE)
+        result = paste_layers(next, bases, clip, x, y, biome, action == MAP_SELECTION_MOVE, error);
+    if (!result && commit) *m = *next;
+done:
+    free(next);
+    free(clip);
+    return result;
+}
+
 static int structure_unchanged(const Map *other, const Structure *s)
 {
     int sid = other->sid[s->y][s->x];
@@ -781,8 +937,8 @@ static int structure_unchanged(const Map *other, const Structure *s)
     return s->x == t->x && s->y == t->y && s->type == t->type && s->team == t->team;
 }
 
-int map_restore_area(Map *m, const Base bases[2], const Map *version, MapSelection r,
-                     int biome, int commit, char error[64])
+int map_restore_area_layers(Map *m, const Base bases[2], const Map *version, MapSelection r,
+                            int biome, unsigned layers, int commit, char error[64])
 {
     if (biome < 0 || biome >= BIOME_COUNT) return fail(error, "INVALID DESTINATION WORLD");
     r = ordered(r);
@@ -792,7 +948,7 @@ int map_restore_area(Map *m, const Base bases[2], const Map *version, MapSelecti
     if (!next) return fail(error, "NOT ENOUGH MEMORY TO RESTORE AREA");
     *next = *m;
     int changes = 0, result = -1;
-    for (int saved = 0; saved < 2; saved++) {
+    for (int saved = 0; (layers & MAP_LAYER_BUILDINGS) && saved < 2; saved++) {
         const Map *source = saved ? version : m, *other = saved ? m : version;
         for (int i = 0; i < source->num_st; i++) {
             const Structure *s = &source->st[i];
@@ -823,7 +979,7 @@ int map_restore_area(Map *m, const Base bases[2], const Map *version, MapSelecti
         }
     }
     int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
-    for (int y = r.y0; y <= r.y1; y++)
+    for (int y = r.y0; (layers & MAP_LAYER_GROUND) && y <= r.y1; y++)
         for (int x = r.x0; x <= r.x1; x++) {
             TileType tile = map_get(version, x, y);
             if (version->sid[y][x] || !terrain_editable(next, bases, x, y) || next->type[y][x] == tile) continue;
@@ -834,12 +990,35 @@ int map_restore_area(Map *m, const Base bases[2], const Map *version, MapSelecti
             map_set(next, x, y, tile);
             changes++;
         }
+    if (layers & MAP_LAYER_ZONES)
+        for (int i = 0; i < MAP_ZONES; i++) {
+            const MapZone *old = &m->zones[i], *saved = &version->zones[i];
+            MapSelection a = zone_area(old), b = zone_area(saved);
+            if ((!old->used || !area_overlaps(r, a)) && (!saved->used || !area_overlaps(r, b))) continue;
+            if (!memcmp(old, saved, sizeof *old)) continue;
+            if ((old->used && !area_contains(r, a)) || (saved->used && !area_contains(r, b))) {
+                fail(error, "EXPAND THE SELECTION TO INCLUDE WHOLE ZONES");
+                goto done;
+            }
+            if (!saved->used && zone_references(m, i + 1)) {
+                fail(error, "A TRIGGER STILL REFERENCES THIS ZONE");
+                goto done;
+            }
+            next->zones[i] = *saved;
+            changes++;
+        }
     if (commit && changes) *m = *next;
     error[0] = 0;
     result = changes;
 done:
     free(next);
     return result;
+}
+
+int map_restore_area(Map *m, const Base bases[2], const Map *version, MapSelection r,
+                     int biome, int commit, char error[64])
+{
+    return map_restore_area_layers(m, bases, version, r, biome, MAP_LAYER_GROUND | MAP_LAYER_BUILDINGS, commit, error);
 }
 
 int map_selection_edit(Map *m, const Base bases[2], MapSelection r, int action, int x, int y, int from,

@@ -18,7 +18,7 @@ int main(void) {
     c.h = 4;
     c.tiles[0][0] = TILE_ROAD;
     c.n = 1;
-    c.st[0] = (MapClipStructure){ST_BUNKER, 2, 1};
+    c.st[0] = (MapClipStructure){ST_BUNKER, 2, 1, TEAM_PLAYER};
     assert(!editor_library_save(TEST_DIR, EDITOR_PREFAB, "Crossing", BIOME_DESERT, &c, NULL, error));
     assert(editor_library_list(TEST_DIR, EDITOR_PREFAB, entries) == 1);
     assert(!strcmp(entries[0].name, "Crossing"));

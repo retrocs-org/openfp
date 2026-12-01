@@ -2,6 +2,7 @@
 #include "platform/sdl2/maps.h"
 #include "common/atomic_file.h"
 #include "core/world.h"
+#include "core/match.h"
 #include "platform/sdl2/pref_path.h"
 #include "platform/sdl2/theme.h"
 #include <SDL.h>
@@ -199,4 +200,81 @@ int maps_find(const MapEntry *maps, int n, const char *path)
     for (i = 0; path && path[0] && i < n; i++)
         if (!strcmp(maps[i].path, path)) return i;
     return -1;
+}
+
+
+static const char *map_basename(const char *path)
+{
+    const char *name = path;
+    for (; *path; path++)
+        if (*path == '/' || *path == '\\') name = path + 1;
+    return name;
+}
+
+int maps_campaign_next(const MapEntry *maps, int n, int current, const char *name)
+{
+    int found = CAMPAIGN_MISSING, matches = 0, same = CAMPAIGN_MISSING, local = 0;
+    if (!name[0] || strcmp(name, map_basename(name))) return CAMPAIGN_BAD_LINK;
+    for (int i = 0; i < n; i++) {
+        const char *path = maps[i].path, *base = map_basename(path);
+        if (strcmp(base, name)) continue;
+        if (current >= 0 && current < n) {
+            const char *peer = maps[current].path;
+            size_t directory = (size_t)(map_basename(peer) - peer);
+            if ((size_t)(base - path) == directory && !strncmp(path, peer, directory)) {
+                same = i;
+                local++;
+            }
+        }
+        found = i;
+        matches++;
+    }
+    if (local) return local == 1 ? same : CAMPAIGN_AMBIGUOUS;
+    return matches > 1 ? CAMPAIGN_AMBIGUOUS : found;
+}
+
+int maps_campaign_validate(const MapEntry *maps, int n, int first, int *empty, char error[96])
+{
+    uint8_t seen[MAPS_MAX] = {0};
+    *empty = 0;
+    if (first < 0 || first >= n || n > MAPS_MAX) {
+        snprintf(error, 96, "FIRST CAMPAIGN MAP IS MISSING");
+        return -1;
+    }
+    Game *game = malloc(sizeof *game);
+    if (!game) { snprintf(error, 96, "NOT ENOUGH MEMORY TO CHECK CAMPAIGN"); return -1; }
+    int result = -1;
+    for (int i = first;;) {
+        if (seen[i]) {
+            snprintf(error, 96, "CAMPAIGN LOOP AT %.55s", maps[i].name);
+            break;
+        }
+        seen[i] = 1;
+        char *text = maps_read(maps[i].path);
+        MatchSetup setup = {0};
+        setup.seed = (uint32_t)(31001 + i);
+        setup.biome = text ? (uint8_t)mapfile_biome(text) : BIOME_CLASSIC;
+        setup.camp_garages = 4;
+        setup.players = 1;
+        setup.cls[0] = TANK_MEDIUM;
+        int valid = text && !match_start(game, &setup, text);
+        free(text);
+        if (!valid) {
+            snprintf(error, 96, "CANNOT LOAD MISSION %.60s", maps[i].name);
+            break;
+        }
+        const MapDetails *details = &game->map.details;
+        if (!details->description[strspn(details->description, " \t")]) (*empty)++;
+        if (!details->next_map[0]) { result = 0; error[0] = 0; break; }
+        int next = maps_campaign_next(maps, n, i, details->next_map);
+        if (next < 0) {
+            const char *reason = next == CAMPAIGN_AMBIGUOUS ? "AMBIGUOUS" :
+                                 next == CAMPAIGN_BAD_LINK ? "INVALID" : "MISSING";
+            snprintf(error, 96, "%.38s: %s LINK %.32s", maps[i].name, reason, details->next_map);
+            break;
+        }
+        i = next;
+    }
+    free(game);
+    return result;
 }

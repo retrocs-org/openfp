@@ -29,10 +29,11 @@ int map_history_move(MapHistory *h, Game *g, char name[64], int *modes, int redo
 void map_history_saved(MapHistory *h);
 int map_history_dirty(const MapHistory *h);
 typedef struct {
-    uint8_t type, x, y;
+    uint8_t type, x, y, team;
 } MapClipStructure;
 typedef struct {
-    int w, h, n, terrain_only;
+    int w, h, n, terrain_only, layers;
+    uint8_t zone_ids[MAP_ZONES];
     uint8_t tiles[MAP_CLIP_MAX][MAP_CLIP_MAX];
     MapClipStructure st[MAP_CLIP_STRUCTS];
     /* Scripted events inside the copy: the zones wholly in it and the triggers that only act on places
@@ -79,6 +80,14 @@ int map_terrain_selection_edit(Map *map, const Base bases[2], MapSelection rect,
 /* Restores only ground and whole non-base structures. Positive on changes, -1 if unsafe. */
 int map_restore_area(Map *map, const Base bases[2], const Map *version, MapSelection rect,
                      int biome, int commit, char error[64]);
+enum { MAP_LAYER_GROUND = 1, MAP_LAYER_BUILDINGS = 2, MAP_LAYER_ZONES = 4, MAP_LAYER_ALL = 7 };
+int map_clip_copy_layers(MapClip *clip, const Map *map, const Base bases[2], MapSelection rect,
+                        unsigned layers, char error[64]);
+int map_selection_layers(Map *map, const Base bases[2], MapSelection rect, int action, int x, int y,
+                         int biome, unsigned layers, int commit, char error[64]);
+int map_restore_area_layers(Map *map, const Base bases[2], const Map *version, MapSelection rect,
+                            int biome, unsigned layers, int commit, char error[64]);
+uint32_t map_zone_references(const Map *map, MapSelection rect);
 enum {
     MAP_SHAPE_LINE,
     MAP_SHAPE_RECTANGLE,

@@ -116,7 +116,7 @@ static void clipboard_test(void) {
     clip.w = 8;
     clip.h = 5;
     clip.n = 1;
-    clip.st[0] = (MapClipStructure){ST_HQ, 1, 1};
+    clip.st[0] = (MapClipStructure){ST_HQ, 1, 1, TEAM_PLAYER};
     saved = clip;
     assert(map_clip_transform(&clip, 1, 0, 0, error));
     assert(!memcmp(&clip, &saved, sizeof clip));
@@ -630,7 +630,60 @@ static void bridge_out(void)
     assert(!report.count);
 }
 
+static void layers_and_spawn_reachability(void)
+{
+    char error[64];
+    static Map version;
+    static MapReachability reach;
+    assert(!map_edit_template(&g, MAP_MODE_FLAG, 2, SIZE_LARGE, error));
+    g.biome = BIOME_JUNGLE;
+    MapSelection area = {50, 50, 52, 52};
+    map_set(&g.map, 50, 50, TILE_ROAD);
+    map_set(&g.map, 65, 65, TILE_ICE);
+    int id = map_place_structure(&g.map, ST_TOWER, 51, 51, TEAM_ENEMY);
+    assert(id >= 0);
+    g.map.zones[0] = (MapZone){1, 50, 50, 2, 2};
+    g.map.triggers[0] = (MapTrigger){.cond=TRIG_ENTER,.cval=1,.act=TRIGA_WIN};
+    g.map.num_triggers = 1;
+    assert(map_zone_references(&g.map, area) == 1);
+    assert(map_selection_layers(&g.map, g.bases, area, MAP_SELECTION_DELETE, 0, 0,
+                                g.biome, MAP_LAYER_ZONES, 1, error) < 0);
+    version = g.map;
+    assert(!map_selection_layers(&g.map, g.bases, area, MAP_SELECTION_MOVE, 65, 65,
+                                 g.biome, MAP_LAYER_BUILDINGS | MAP_LAYER_ZONES, 1, error));
+    assert(g.map.type[50][50] == TILE_ROAD && g.map.type[65][65] == TILE_ICE);
+    assert(!g.map.sid[51][51] && g.map.sid[66][66] && g.map.st[g.map.sid[66][66]-1].team == TEAM_ENEMY);
+    assert(g.map.zones[0].x == 65 && g.map.triggers[0].cval == 1);
+    assert(map_restore_area_layers(&g.map, g.bases, &version, area, g.biome, MAP_LAYER_ZONES, 1, error) < 0);
+    MapSelection both = {50, 50, 66, 66};
+    assert(map_restore_area_layers(&g.map, g.bases, &version, both, g.biome, MAP_LAYER_ZONES, 1, error) == 1);
+    assert(g.map.zones[0].x == 50 && g.map.sid[66][66] && !g.map.sid[51][51]);
+    assert(!map_selection_layers(&g.map, g.bases, area, MAP_SELECTION_DUPLICATE, 70, 70,
+                                  g.biome, MAP_LAYER_ZONES, 1, error));
+    assert(g.map.zones[1].x == 70 && g.map.num_triggers == 1);
+
+    map_fill(&g.map, TILE_SAND);
+    g.map.arena = 1;
+    g.map.num_spawns = 2;
+    g.map.spawn_tx[0] = 30; g.map.spawn_ty[0] = 60;
+    g.map.spawn_tx[1] = 90; g.map.spawn_ty[1] = 90;
+    for (int y = 1; y < g.map.h - 1; y++)
+        map_set(&g.map, 63, y, y == 60 ? TILE_WALL : TILE_WATER);
+    MapReachJob *job = map_reach_begin(&g.map, 30, 60, &reach);
+    assert(job);
+    while (!map_reach_step(job, 1024)) {}
+    map_reach_cancel(job);
+    assert(reach.open && reach.breach && reach.tiles[60][62] == 1 && reach.tiles[60][65] == 2);
+    assert(reach.tiles[61][63] == 0 && !map_reach_begin(&g.map, 31, 60, &reach));
+    job = map_reach_begin(&g.map, 90, 90, &reach);
+    assert(job);
+    while (!map_reach_step(job, 1024)) {}
+    map_reach_cancel(job);
+    assert(reach.tiles[60][62] == 2 && reach.tiles[60][65] == 1);
+}
+
 int main(void) {
+    layers_and_spawn_reachability();
     terrain_selection_and_restore();
     bridge_out();
     diff_test();

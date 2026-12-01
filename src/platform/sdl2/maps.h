@@ -28,4 +28,8 @@ int   maps_write(const char *path, const char *text);  /* 0 = ok */
 const char *maps_editor_dir(void);
 const char *maps_user_dir(void);                       /* ends in a separator; created on first use */
 
+enum { CAMPAIGN_MISSING = -1, CAMPAIGN_AMBIGUOUS = -2, CAMPAIGN_BAD_LINK = -3 };
+int maps_campaign_next(const MapEntry *maps, int n, int current, const char *name);
+int maps_campaign_validate(const MapEntry *maps, int n, int first, int *empty, char error[96]);
+
 #endif

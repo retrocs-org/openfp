@@ -387,6 +387,27 @@ whole buildings in that rectangle in one undo step. Expand the rectangle if
 it cuts through a changed building. Starts, garages, flags, scripts, zones,
 and map-wide settings stay with the current draft.
 
+### Selection layer locks
+
+**Selection Tools** has separate locks for ground, buildings, and zones.
+Zones are locked by default. Unlock zones to copy, move, or restore whole
+zones. The canvas lists the trigger numbers that reference the selection’s
+zones. Moving a zone keeps its ID and references. Copying allocates a new ID.
+Deleting a referenced zone is refused. When ground is locked, moving a
+building changes only its old and new footprints.
+
+Area restore applies only to unlocked layers. A zone restore keeps the saved
+zone ID. Select both the current and saved rectangles if a zone moved.
+Restores that would remove a zone still used by a trigger are refused.
+
+### Spawn reachability overlay
+
+Put the cursor on a garage or an arena spawn and run **Spawn Reachability**
+under Canvas View or from the command palette. Green marks tiles reachable
+from that start. Amber marks tiles reachable only by breaching destructible
+terrain or buildings. Friendly gates count as open without a breach. Escape
+hides the overlay, and map edits clear it.
+
 ## Bridge-out route preview
 
 Place the cursor on an intact deck and run **Bridge Out at Cursor** from
@@ -421,7 +442,10 @@ to the selected route’s start. The simulation runs on a copy of the map.
 Choose a first map in **Local Game**, then open **Tools → Campaign**. With
 Random selected, the bundled two-mission campaign starts at Desert Night.
 The tactical briefing uses each map's description. Win as Camp to continue
-to the next mission. A loss or draw offers a retry.
+to the next mission. A loss or draw offers a retry. Before the first
+briefing, the campaign checks that every link resolves to a loadable map.
+A missing or ambiguous link, an invalid filename, or a loop blocks launch.
+Blank mission descriptions are counted in a warning on the briefing screen.
 
 To chain your own maps, set **Next Mission File** in the editor’s **Details**
 panel. In a map file, add `next_map=second.ofpmap` before the tile section.

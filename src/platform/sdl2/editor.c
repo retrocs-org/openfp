@@ -62,6 +62,8 @@ static unsigned history_generation;
 static MapCheckJob *check_job;
 static MapBridgeJob *bridge_job;
 static MapBridgeReport bridge_report;
+static MapReachJob *reach_job;
+static MapReachability reach;
 static MapClip clip;
 static EditorLibraryEntry library_entries[EDITOR_LIBRARY_MAX];
 static char recent_paths[EDITOR_RECENT_MAX][1024];
@@ -395,6 +397,9 @@ static void editor_open_impl(Editor *e, Game *g, const char *text, const char *p
     map_check_cancel(check_job);
     check_job = NULL;
     diff_name[0] = 0;
+    map_reach_cancel(reach_job);
+    reach_job = NULL;
+    e->layer_locks = MAP_LAYER_ZONES;
     e->g = g;
     e->seed = seed;
     e->brush = 1;
@@ -603,6 +608,9 @@ static void fill(Editor *e, TileType t)
 static int copy_selection(Editor *e, MapSelection r, char error[64])
 {
     if (e->terrain_only) return map_clip_copy_terrain(&clip, &e->g->map, e->g->bases, r, error);
+    if (e->layer_locks != MAP_LAYER_ZONES)
+        return map_clip_copy_layers(&clip, &e->g->map, e->g->bases, r,
+                                    MAP_LAYER_ALL & ~e->layer_locks, error);
     return map_clip_copy(&clip, &e->g->map, r.x0, r.y0, r.x1, r.y1, error);
 }
 
@@ -974,7 +982,8 @@ enum {
     E_VERSIONS,
     E_SAVE_AS,
     E_INSPECT,
-    E_DIFF, E_TERRAIN_ONLY, E_RESTORE_AREA, E_BRIDGE_OUT
+    E_DIFF, E_TERRAIN_ONLY, E_RESTORE_AREA, E_BRIDGE_OUT, E_REACH,
+    E_LOCK_GROUND, E_LOCK_BUILDINGS, E_LOCK_ZONES
 };
 enum { MENU_X = 42, MENU_Y = 25, MENU_W = 300, MENU_TOP = 52, MENU_ROW = 15, OPEN_VISIBLE = 8, MENU_VISIBLE = 9, MENU_ROWS_MAX = 14 };
 static const struct {
@@ -1041,6 +1050,9 @@ static const struct {
                      {"OBJECT INSPECTOR", E_INSPECT},
                      {"TERRAIN ONLY", E_TERRAIN_ONLY},
                      {"RESTORE VERSION AREA", E_RESTORE_AREA},
+                     {"LOCK GROUND LAYER", E_LOCK_GROUND},
+                     {"LOCK BUILDINGS LAYER", E_LOCK_BUILDINGS},
+                     {"LOCK ZONES LAYER", E_LOCK_ZONES},
                      {"BACK", E_BACK}},
     [E_SHAPES] = {{"LINE", E_SHAPE_LINE},
                   {"RECTANGLE", E_SHAPE_RECT},
@@ -1056,6 +1068,7 @@ static const struct {
                 {"TOGGLE TILE GRID", E_GRID},
                 {"TURRET COVERAGE", E_COVERAGE},
                 {"CHANGES SINCE A VERSION", E_DIFF},
+                {"SPAWN REACHABILITY", E_REACH},
                 {"BACK", E_BACK}},
     [E_TEST] = {{"TEST FROM THE START", SDLK_F9},
                 {"TEST FROM THE CURSOR", SDLK_F10},
@@ -1201,13 +1214,15 @@ static void restore_selected_area(Editor *e)
         return;
     }
     char error[64];
-    int changes = map_restore_area(&e->g->map, e->g->bases, &diff_base, e->selection, e->g->biome, 0, error);
+    int changes = map_restore_area_layers(&e->g->map, e->g->bases, &diff_base, e->selection, e->g->biome,
+                                          MAP_LAYER_ALL & ~e->layer_locks, 0, error);
     if (changes <= 0) {
-        say(e, changes < 0 ? error : "NO GROUND OR BUILDING CHANGES TO RESTORE");
+        say(e, changes < 0 ? error : "NO CHANGES ON UNLOCKED LAYERS");
         return;
     }
     undo_push(e);
-    if (map_restore_area(&e->g->map, e->g->bases, &diff_base, e->selection, e->g->biome, 1, error) < 0)
+    if (map_restore_area_layers(&e->g->map, e->g->bases, &diff_base, e->selection, e->g->biome,
+                                MAP_LAYER_ALL & ~e->layer_locks, 1, error) < 0)
         say(e, error);
     else {
         e->dirty = e->diff = 1;
@@ -1483,8 +1498,25 @@ static int editor_menu_input(Editor *e, InputBits pressed, int key, int mx, int 
         eyedropper(e);
         editor_page(e, E_CLOSED);
         return 0;
+    case E_REACH:
+        editor_page(e, E_CLOSED);
+        {
+            MapReachJob *job = map_reach_begin(&e->g->map, e->cx, e->cy, &reach);
+            if (!job) say(e, "PLACE THE CURSOR ON A GARAGE OR ARENA SPAWN");
+            else {
+                map_reach_cancel(reach_job);
+                reach_job = job;
+                e->reach_overlay = 1;
+            }
+        }
+        return 0;
+    case E_LOCK_GROUND: case E_LOCK_BUILDINGS: case E_LOCK_ZONES:
+        e->layer_locks ^= 1 << (action - E_LOCK_GROUND);
+        e->terrain_only = e->layer_locks == (MAP_LAYER_BUILDINGS | MAP_LAYER_ZONES);
+        return 0;
     case E_TERRAIN_ONLY:
         e->terrain_only ^= 1;
+        e->layer_locks = MAP_LAYER_ZONES | (e->terrain_only ? MAP_LAYER_BUILDINGS : 0);
         editor_page(e, E_CLOSED);
         say(e, e->terrain_only ? "SELECTIONS EDIT TERRAIN ONLY" : "SELECTIONS INCLUDE BUILDINGS");
         return 0;
@@ -2194,6 +2226,12 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
         if (key == SDLK_b) { e->scatter_density = e->scatter_density % 100 + 20; return ED_NOTHING; }
         if (key == SDLK_t) { e->scatter_spacing = e->scatter_spacing % 3 + 1; return ED_NOTHING; }
     }
+    if (!e->menu && e->reach_overlay && key == SDLK_ESCAPE) {
+        map_reach_cancel(reach_job);
+        reach_job = NULL;
+        e->reach_overlay = 0;
+        return ED_NOTHING;
+    }
     if (!e->menu && (key == ED_KEY_MENU || key == SDLK_ESCAPE)) {
         editor_page(e, E_MAIN);
         return ED_NOTHING;
@@ -2537,6 +2575,9 @@ after_menu:
 }
 
 static int paste_transaction(Editor *e, int commit, char error[64]) {
+    if (e->paste_move && clip.layers)
+        return map_selection_layers(&e->g->map, e->g->bases, e->selection, MAP_SELECTION_MOVE,
+                                    e->cx, e->cy, e->g->biome, (unsigned)clip.layers, commit, error);
     if (e->paste_move && clip.terrain_only)
         return map_terrain_selection_edit(&e->g->map, e->g->bases, e->selection, MAP_SELECTION_MOVE,
                                           e->cx, e->cy, 0, 0, e->g->biome, commit, error);
@@ -2545,6 +2586,22 @@ static int paste_transaction(Editor *e, int commit, char error[64]) {
                                   0, e->g->biome, commit, error);
     return map_clip_paste(&e->g->map, e->g->bases, &clip, e->cx, e->cy, commit, e->g->biome, error);
 }
+static int edit_selected_layers(Editor *e, MapSelection r, int action, int from, int to, int commit,
+                                char error[64])
+{
+    if (action == MAP_SELECTION_REPLACE && (e->layer_locks & MAP_LAYER_GROUND)) {
+        snprintf(error, 64, "UNLOCK THE GROUND LAYER TO REPLACE TERRAIN");
+        return -1;
+    }
+    if (e->terrain_only || (action == MAP_SELECTION_REPLACE && e->layer_locks != MAP_LAYER_ZONES))
+        return map_terrain_selection_edit(&e->g->map, e->g->bases, r, action, 0, 0, from, to,
+                                           e->g->biome, commit, error);
+    if (e->layer_locks != MAP_LAYER_ZONES)
+        return map_selection_layers(&e->g->map, e->g->bases, r, action, 0, 0, e->g->biome,
+                                    MAP_LAYER_ALL & ~e->layer_locks, commit, error);
+    return map_selection_edit(&e->g->map, e->g->bases, r, action, 0, 0, from, to, e->g->biome, commit, error);
+}
+
 static void selection_action(Editor *e, int action) {
     char error[64];
     if (!e->selected) {
@@ -2552,8 +2609,6 @@ static void selection_action(Editor *e, int action) {
         return;
     }
     MapSelection r = e->selection;
-    int (*edit)(Map *, const Base *, MapSelection, int, int, int, int, int, int, int, char *) =
-        e->terrain_only ? map_terrain_selection_edit : map_selection_edit;
     if (action == E_MOVE || action == E_DUPLICATE || action == E_CUT) {
         if (copy_selection(e, r, error)) {
             say(e, error);
@@ -2561,7 +2616,7 @@ static void selection_action(Editor *e, int action) {
         }
         if (action == E_CUT) {
             undo_push(e);
-            if (edit(&e->g->map, e->g->bases, r, MAP_SELECTION_DELETE, 0, 0, 0, 0, e->g->biome,
+            if (edit_selected_layers(e, r, MAP_SELECTION_DELETE, 0, 0,
                                    1, error)) {
                 say(e, error);
                 return;
@@ -2578,8 +2633,8 @@ static void selection_action(Editor *e, int action) {
         return;
     }
     undo_push(e);
-    if (edit(&e->g->map, e->g->bases, r, op, 0, 0, e->terrain_only ? -1 : e->g->map.type[r.y0][r.x0], tools[e->tool].v,
-                           e->g->biome, 1, error))
+    if (edit_selected_layers(e, r, op, e->layer_locks != MAP_LAYER_ZONES ? -1 : e->g->map.type[r.y0][r.x0],
+                             tools[e->tool].v, 1, error))
         say(e, error);
     else {
         e->dirty = 1;
@@ -2700,6 +2755,10 @@ static void editor_menu_draw(SDL_Renderer *r, const HudColors *c, const Editor *
             static const char *whose[] = {"OFF", "CAMP TANKS", "FORTRESS TANKS"};
             value = whose[e->coverage % 3];
         }
+        if (e->menu == E_SELECTION && menu_rows[E_SELECTION][i].action >= E_LOCK_GROUND &&
+            menu_rows[E_SELECTION][i].action <= E_LOCK_ZONES)
+            value = (e->layer_locks & (1 << (menu_rows[E_SELECTION][i].action - E_LOCK_GROUND))) ?
+                    "LOCKED" : "EDITABLE";
         if (e->menu == E_SELECTION && menu_rows[E_SELECTION][i].action == E_TERRAIN_ONLY)
             value = e->terrain_only ? "ON" : "OFF";
         if (e->menu == E_EDIT && menu_rows[E_EDIT][i].action == E_SYMMETRY) {
@@ -2917,6 +2976,51 @@ static void bridge_draw(SDL_Renderer *r, const HudColors *c, const Editor *e)
 
 /* Draw only visible route tiles. Validation is invalidated by any undoable map edit. */
 /* Changes since a named version: amber ground, green buildings added, red removed, blue changed side or kind */
+static void reach_draw(SDL_Renderer *r, const Editor *e, int cam_x, int cam_y)
+{
+    if (!e->reach_overlay) return;
+    int ts = tile_size(e);
+    const Map *m = &e->g->map;
+    SDL_RenderSetClipRect(r, &VIEW);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    for (int y = cam_y / ts < 0 ? 0 : cam_y / ts; y < m->h && y * ts < cam_y + VIEW.h; y++)
+        for (int x = cam_x / ts < 0 ? 0 : cam_x / ts; x < m->w && x * ts < cam_x + VIEW.w; x++) {
+            int tile = reach.tiles[y][x];
+            if (!tile) continue;
+            SDL_Rect box = {VIEW.x + x * ts - cam_x, VIEW.y + y * ts - cam_y, ts, ts};
+            SDL_SetRenderDrawColor(r, tile == 1 ? 35 : 255, tile == 1 ? 225 : 170, 105, 100);
+            SDL_RenderFillRect(r, &box);
+        }
+    SDL_Rect start = {VIEW.x + reach.x * ts - cam_x, VIEW.y + reach.y * ts - cam_y, ts, ts};
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
+    SDL_RenderDrawRect(r, &start);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    char line[64];
+    snprintf(line, sizeof line, "START %d,%d   %s", reach.x, reach.y, reach_job ? "CHECKING..." : "ESC HIDES");
+    ui_text_shadow(r, VIEW.x + 3, VIEW.y + 3, 1, UI_WHITE, line);
+    snprintf(line, sizeof line, "%d OPEN (GREEN)  %d BREACH (AMBER)", reach.open, reach.breach);
+    ui_text_shadow(r, VIEW.x + 3, VIEW.y + 13, 1, UI_WHITE, line);
+    SDL_RenderSetClipRect(r, NULL);
+}
+
+static void layer_refs_draw(SDL_Renderer *r, const Editor *e)
+{
+    if (!e->selected || (e->layer_locks & MAP_LAYER_ZONES)) return;
+    uint32_t refs = map_zone_references(&e->g->map, e->selection);
+    if (!refs) return;
+    for (int row = 0; row < 3 && refs; row++) {
+        char line[42] = "";
+        if (!row) strcpy(line, "ZONE TRIGGERS");
+        size_t n = strlen(line);
+        for (int i = 0; i < MAP_TRIGGERS && n + 4 < sizeof line; i++) {
+            if (!(refs & (UINT32_C(1) << i))) continue;
+            n += (size_t)snprintf(line + n, sizeof line - n, " %d", i + 1);
+            refs &= ~(UINT32_C(1) << i);
+        }
+        ui_text_shadow(r, VIEW.x + 3, VIEW.y + VIEW.h - 32 + row * 10, 1, UI_WHITE, line);
+    }
+}
+
 static void diff_draw(SDL_Renderer *r, const Editor *e, int cam_x, int cam_y)
 {
     int ts = tile_size(e), x, y;
@@ -3103,6 +3207,7 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
     canvas_camera(e, &cam_x, &cam_y);
     coverage_draw(r, e, cam_x, cam_y);
     diff_draw(r, e, cam_x, cam_y);
+    reach_draw(r, e, cam_x, cam_y);
     zones_draw(r, e, cam_x, cam_y);
     editor_routes_draw(r, e, cam_x, cam_y);
     bot_heat_draw(r, e, cam_x, cam_y);
@@ -3181,6 +3286,13 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
                     if (type >= 0 && type < TILE_COUNT && SDL_HasIntersection(&tile, &VIEW))
                         render_editor_art(r, st, type, 0, &tile, 170);
                 }
+            if (clip.layers & MAP_LAYER_ZONES)
+                for (int zone = 0; zone < clip.nzones; zone++) {
+                    const MapZone *z = &clip.zones[zone];
+                    SDL_Rect box = {area.x + z->x * ts, area.y + z->y * ts, z->w * ts, z->h * ts};
+                    SDL_SetRenderDrawColor(r, 90, 215, 255, 255);
+                    SDL_RenderDrawRect(r, &box);
+                }
             for (int st_index = 0; st_index < clip.n; st_index++) {
                 const MapClipStructure *b = &clip.st[st_index];
                 SDL_Rect dst = {area.x + b->x * ts, area.y + b->y * ts, struct_info[b->type].w * ts,
@@ -3246,6 +3358,7 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
         SDL_RenderSetClipRect(r, NULL);
     } else
         inspector_draw(r, e, cam_x, cam_y);
+    layer_refs_draw(r, e);
     if (e->msg_t) {
         const char *message = e->msg;
         for (int row = 0; *message; row++) {
@@ -3428,12 +3541,19 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
             say(e, "EDIT KEPT; UNDO MEMORY LIMIT REACHED");
     }
     if (history_generation == generation && history.current != before) {
+        map_reach_cancel(reach_job);
+        reach_job = NULL;
+        e->reach_overlay = 0;
         e->dirty = map_history_dirty(&history);
         map_check_cancel(check_job);
         check_job =
             map_check_begin(e->g, &e->check, e->g->map.num_points ? MAP_MODE_CONQUEST : MAP_MODE_CLASSIC);
         e->validation_pending = check_job != NULL;
         e->check_overlay = 0;
+    }
+    if (reach_job && map_reach_step(reach_job, 4096)) {
+        map_reach_cancel(reach_job);
+        reach_job = NULL;
     }
     if (bridge_job && map_bridge_check_step(bridge_job, 4096)) {
         map_bridge_check_cancel(bridge_job);
@@ -3901,8 +4021,8 @@ static void library_open(Editor *e, int kind) {
 }
 static void name_begin(Editor *e, int action) {
     if (action == 1) {
-        if (e->terrain_only) {
-            say(e, "TURN OFF TERRAIN ONLY TO SAVE A PREFAB");
+        if (e->layer_locks != MAP_LAYER_ZONES) {
+            say(e, "RESET SELECTION LAYERS TO SAVE A PREFAB");
             return;
         }
         if (e->selected) {
@@ -3913,7 +4033,7 @@ static void name_begin(Editor *e, int action) {
                 return;
             }
         }
-        if (!clip.w || clip.terrain_only) {
+        if (!clip.w || clip.terrain_only || clip.layers) {
             say(e, "SELECT AND COPY A FULL PREFAB FIRST");
             return;
         }

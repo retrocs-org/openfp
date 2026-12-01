@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "core_id": "8ceb1cae977676c0dd12952f0a3e8ae4e68ffb8263e04aa026a647079ffc6914",
+  "core_id": "74ff5ca6585b7d33667bbbaa8b092f1fd561d6f3f028a330757d5a30678116d6",
   "worlds": [
     "classic",
     "desert",
@@ -28,8 +28,8 @@
     "data/styles/volcanic/tanks.png": "dc9091b9c8caf1c051274b24268d8173eff1073dfb2ea9253aa78834219f1277",
     "data/styles/wasteland/tanks.png": "26a78c81daa7e59ab5bff97fb517cc7bdac3172c7183d3cab5ef0605f6ac19a1",
     "data/styles/winter/tanks.png": "51874240334cb3ada48a67a41edc83077fe284ab6d0b67d08649751c8b448a83",
-    "src/common/mapcheck.c": "9ed63ffa1b0153ba078cd12f6949508bd9f526f6313668d7e7a2d313d0dda1dc",
-    "src/common/mapcheck.h": "18f99c2c78ea4ab270106b8882817a702c2401e794b2cc60d5de59be996eed2e",
+    "src/common/mapcheck.c": "adec84ce69e655f4d39901c825ee65830f87957b21f3bb660f7d9ae789bdb085",
+    "src/common/mapcheck.h": "51b21005b1fc668ef727be88e05d0019d274dee94cf6e5a2a28cbeb5bd67e8f1",
     "src/common/net.h": "b383a437fcddd0e8a6825c33ae6a5e7011db25a876f36f26f03761a5cbbcceaf",
     "src/common/rules.c": "3bd6862b57d16aa47ec551ec8960ff9e604e1c09cc86dc3d40659a534663393e",
     "src/common/rules.h": "54ff15c716618d6d59a86c7a71cf905fea47b74f5e622b37670638f29b880437",

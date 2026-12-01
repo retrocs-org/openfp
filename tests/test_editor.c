@@ -1334,12 +1334,50 @@ static int check_area_tools(void)
     ok &= e.bridge_report && !e.bridge_pending && g.map.type[60][63] == TILE_BRIDGE;
     key(SDLK_RETURN);
     ok &= !e.bridge_report && e.cx == 30 && e.cy == 40;
+    editor_command("spawn reachability");
+    ok &= e.reach_overlay;
+    for (int i = 0; i < 20; i++) key(0);
+    key(SDLK_ESCAPE);
+    ok &= !e.reach_overlay;
+    editor_command("lock ground layer");
+    ok &= (e.layer_locks & MAP_LAYER_GROUND) != 0;
+    editor_command("lock zones layer");
+    ok &= (e.layer_locks & MAP_LAYER_ZONES) == 0;
     printf("editor terrain selection and bridge-out report: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+static int check_campaign_links(void)
+{
+    static MapEntry maps[3];
+    char error[96], output[MAPFILE_MAX], base[MAPFILE_MAX];
+    int empty = 0, ok = 1;
+    game_init(&g, 300, BIOME_DESERT);
+    if (!mapfile_save(&g.map, g.bases, BIOME_DESERT, "Mission", base, sizeof base)) return 0;
+    const char *body = strchr(base, '\n') + 1;
+    snprintf(maps[0].name, sizeof maps[0].name, "First mission");
+    snprintf(maps[1].name, sizeof maps[1].name, "Second mission");
+    snprintf(maps[0].path, sizeof maps[0].path, "%.960scampaign-first.ofpmap", maps_user_dir());
+    snprintf(maps[1].path, sizeof maps[1].path, "%.960scampaign-second.ofpmap", maps_user_dir());
+    snprintf(output, sizeof output, "OFPMAP 1\ndescription=Secure the flag\nnext_map=campaign-second.ofpmap\n%s", body);
+    ok &= !maps_write(maps[0].path, output) && !maps_write(maps[1].path, base);
+    ok &= !maps_campaign_validate(maps, 2, 0, &empty, error) && empty == 1;
+    snprintf(output, sizeof output, "OFPMAP 1\nnext_map=campaign-first.ofpmap\n%s", body);
+    ok &= !maps_write(maps[1].path, output);
+    ok &= maps_campaign_validate(maps, 2, 0, &empty, error) < 0 && strstr(error, "LOOP");
+    ok &= maps_campaign_validate(maps, 1, 0, &empty, error) < 0 && strstr(error, "MISSING");
+    snprintf(maps[2].path, sizeof maps[2].path, "other/campaign-second.ofpmap");
+    ok &= maps_campaign_next(maps, 3, 0, "campaign-second.ofpmap") == 1;
+    ok &= maps_campaign_next(maps, 3, -1, "campaign-second.ofpmap") == CAMPAIGN_AMBIGUOUS;
+    ok &= maps_campaign_next(maps, 3, 0, "../campaign-second.ofpmap") == CAMPAIGN_BAD_LINK;
+    remove(maps[0].path); remove(maps[1].path);
+    printf("campaign links, loops, missing and ambiguous maps, and blank briefings: %s\n", ok ? "ok" : "FAILED");
     return ok;
 }
 
 int main(void) {
     int surfaces_ok=check_surfaces();
+    surfaces_ok &= check_campaign_links();
     surfaces_ok &= check_path_smooth();
     surfaces_ok &= check_river();
     surfaces_ok &= check_bridge_template();

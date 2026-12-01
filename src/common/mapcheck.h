@@ -58,4 +58,14 @@ MapBridgeJob *map_bridge_check_begin(const Game *g, int x, int y, int legacy_mod
 int map_bridge_check_step(MapBridgeJob *job, unsigned budget);
 void map_bridge_check_cancel(MapBridgeJob *job);
 
+typedef struct {
+    uint8_t tiles[MAP_H][MAP_W];    /* 1: open, 2: breach only */
+    int x, y, team, open, breach;
+} MapReachability;
+
+typedef struct MapReachJob MapReachJob;
+MapReachJob *map_reach_begin(const Map *map, int x, int y, MapReachability *out);
+int map_reach_step(MapReachJob *job, unsigned budget);
+void map_reach_cancel(MapReachJob *job);
+
 #endif

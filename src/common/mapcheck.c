@@ -545,3 +545,89 @@ void map_bridge_check_cancel(MapBridgeJob *job)
     map_check_cancel(job->removed);
     free(job);
 }
+
+
+struct MapReachJob {
+    Map map;
+    MapReachability *out;
+    uint16_t queue[MAP_W * MAP_H];
+    uint8_t seen[MAP_H][MAP_W];
+    int head, tail, breach;
+};
+
+static void reach_seed(MapReachJob *job)
+{
+    MapReachability *out = job->out;
+    Tile t = {out->x, out->y};
+    job->head = job->tail = 0;
+    memset(job->seen, 0, sizeof job->seen);
+    if (passable(&job->map, t, out->team, job->breach)) {
+        job->seen[t.y][t.x] = 1;
+        job->queue[job->tail++] = (uint16_t)(t.y * MAP_W + t.x);
+    }
+}
+
+MapReachJob *map_reach_begin(const Map *m, int x, int y, MapReachability *out)
+{
+    Tile source = {x, y};
+    int team = -1;
+    if (!inside(m, source)) return NULL;
+    if (m->arena) {
+        for (int i = 0; i < m->num_spawns && i < 8; i++)
+            if (m->spawn_tx[i] == x && m->spawn_ty[i] == y) team = x + y >= m->w;
+    } else {
+        for (int i = 0; i < m->num_st; i++) {
+            const Structure *s = &m->st[i];
+            if (s->type != ST_GARAGE || s->team > 1 || s->x >= m->w || s->y >= m->h ||
+                m->sid[s->y][s->x] != i + 1) continue;
+            Tile exit = {s->x + 1, s->y + 3};
+            if (m->sid[y][x] == i + 1 || (x == exit.x && y == exit.y)) {
+                source = exit;
+                team = s->team;
+                break;
+            }
+        }
+    }
+    if (team < 0) return NULL;
+    MapReachJob *job = calloc(1, sizeof *job);
+    if (!job) return NULL;
+    memset(out, 0, sizeof *out);
+    out->x = source.x;
+    out->y = source.y;
+    out->team = team;
+    job->map = *m;
+    job->out = out;
+    reach_seed(job);
+    return job;
+}
+
+int map_reach_step(MapReachJob *job, unsigned budget)
+{
+    if (!job) return 1;
+    if (!budget) budget = 1;
+    while (budget--) {
+        if (job->head == job->tail) {
+            if (job->breach) return 1;
+            job->breach = 1;
+            reach_seed(job);
+            continue;
+        }
+        MapReachability *out = job->out;
+        int cell = job->queue[job->head++];
+        Tile p = {cell % MAP_W, cell / MAP_W};
+        if (!out->tiles[p.y][p.x]) {
+            out->tiles[p.y][p.x] = (uint8_t)(job->breach + 1);
+            if (job->breach) out->breach++;
+            else out->open++;
+        }
+        for (int d = 0; d < 4; d++) {
+            Tile t = {p.x + dx[d], p.y + dy[d]};
+            if (!passable(&job->map, t, out->team, job->breach) || job->seen[t.y][t.x]) continue;
+            job->seen[t.y][t.x] = 1;
+            job->queue[job->tail++] = (uint16_t)(t.y * MAP_W + t.x);
+        }
+    }
+    return 0;
+}
+
+void map_reach_cancel(MapReachJob *job) { free(job); }
