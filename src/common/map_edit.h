@@ -130,7 +130,7 @@ typedef struct {
     uint8_t group[MAP_H][MAP_W];    /* crossing index + 1 */
 } MapRiverCrossings;
 int map_river_plan(const Map *map, const Base bases[2], const MapWaypoint *points, int count,
-                   int width, int banks, int symmetry, int biome, const MapRiverCrossing *choices,
+                   int width, int banks, int symmetry, int biome, int preset, const MapRiverCrossing *choices,
                    int choices_count, MapRiverCrossings *crossings, MapTerrainPlan *plan, char error[64]);
 
 int map_path_plan(const Map *map, const Base bases[2], const MapShapeMask *mask, int biome,

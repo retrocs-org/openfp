@@ -35,7 +35,9 @@ typedef struct {
     int waypoint_count, waypoint_move, preview_x, preview_y, preview_width;
     int river_banks, bridge_wreck, bridge_approaches, terrain_drag;
     MapRiverCrossing river_choices[RIVER_CROSSING_LIMIT];
-    int river_choice_count, river_crossing;
+    int river_choice_count, river_crossing, river_preset;
+    int river_check_state, river_warn_confirm;
+    uint32_t river_check_due;
     int scatter_tile, scatter_density, scatter_spacing;
     int selected, shape_stage, shape_valid, shape_tile, heat_refresh, paste_move, bot_page, heatmap,
         heat_baseline, heat_stale;

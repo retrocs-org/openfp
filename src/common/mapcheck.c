@@ -226,14 +226,14 @@ int map_water_problems(const Map *m, int biome, MapIssue *issues, int max) {
 #undef WATER_ISSUE
     return n;
 }
-static MapCheckJob *check_begin(const Game *g, MapCheck *out, int legacy_mode, MapBridgeReport *bridge) {
+static MapCheckJob *check_begin(const Game *g, MapCheck *out, int legacy_mode, MapBridgeReport *bridge, const Map *terrain) {
     memset(out, 0, sizeof *out);
     MapCheckJob *j = calloc(1, sizeof *j);
     if (!j) {
         issue(out, 1, (Tile){-1, -1}, "NOT ENOUGH MEMORY TO VALIDATE");
         return NULL;
     }
-    j->map = g->map;
+    j->map = terrain ? *terrain : g->map;
     j->bridge = bridge;
     if (bridge)
         for (int y = 1; y < j->map.h - 1; y++)
@@ -316,7 +316,7 @@ static MapCheckJob *check_begin(const Game *g, MapCheck *out, int legacy_mode, M
 }
 MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode)
 {
-    return check_begin(g, out, legacy_mode, NULL);
+    return check_begin(g, out, legacy_mode, NULL, NULL);
 }
 
 static int seen(MapCheckJob *j, Tile t) { return inside(&j->map, t) && j->from[t.y][t.x]; }
@@ -511,7 +511,7 @@ MapBridgeJob *map_bridge_check_begin(const Game *g, int x, int y, int legacy_mod
     report->repairable = !m->bridges_fixed;
     job->report = report;
     job->intact = map_check_begin(g, &job->before, legacy_mode);
-    job->removed = check_begin(g, &job->after, legacy_mode, report);
+    job->removed = check_begin(g, &job->after, legacy_mode, report, NULL);
     if (!job->intact || !job->removed) { map_bridge_check_cancel(job); return NULL; }
     return job;
 }
@@ -631,3 +631,101 @@ int map_reach_step(MapReachJob *job, unsigned budget)
 }
 
 void map_reach_cancel(MapReachJob *job) { free(job); }
+
+
+struct MapCrossingJob {
+    Game *game;                      /* original starts and objectives */
+    Map planned;
+    MapCheck baseline, cut, restored;
+    MapCheckJob *active;
+    MapCrossingWarning *out;
+    uint8_t group[MAP_H][MAP_W];
+    uint64_t gaps;
+    int mode, phase, testing;
+    TileType replacement;
+};
+
+MapCrossingJob *map_crossing_check_begin(const Game *game, int mode,
+                      const uint8_t plan[MAP_H][MAP_W], const uint8_t group[MAP_H][MAP_W],
+                      uint64_t gaps, TileType replacement, MapCrossingWarning *warning)
+{
+    memset(warning, 0, sizeof *warning);
+    MapCrossingJob *job = calloc(1, sizeof *job);
+    if (!job) return NULL;
+    job->game = malloc(sizeof *job->game);
+    if (!job->game) { free(job); return NULL; }
+    *job->game = *game;
+    job->planned = game->map;
+    memcpy(job->group, group, sizeof job->group);
+    job->out = warning;
+    job->mode = mode;
+    job->gaps = gaps;
+    job->replacement = replacement;
+    for (int y = 1; y < game->map.h - 1; y++)
+        for (int x = 1; x < game->map.w - 1; x++)
+            if (plan[y][x]) map_set(&job->planned, x, y, (TileType)(plan[y][x] - 1));
+    job->active = map_check_begin(job->game, &job->baseline, mode);
+    if (!job->active) { map_crossing_check_cancel(job); return NULL; }
+    return job;
+}
+
+static int crossing_lost(const MapCrossingJob *j, int side, int route)
+{
+    const MapRouteMetric *old = &j->baseline.metrics[side][route];
+    return strcmp(old->kind, "GARAGE") && old->distance >= 0 && j->cut.metrics[side][route].distance < 0;
+}
+
+static int crossing_next_gap(MapCrossingJob *j)
+{
+    if (!j->out->lost || !j->gaps) return 1;
+    int index = 0;
+    while (!(j->gaps & (UINT64_C(1) << index))) index++;
+    j->gaps &= ~(UINT64_C(1) << index);
+    j->testing = index;
+    for (int y = 1; y < j->planned.h - 1; y++)
+        for (int x = 1; x < j->planned.w - 1; x++)
+            if (j->group[y][x] == index + 1)
+                map_set(&j->planned, x, y, j->replacement);
+    j->active = check_begin(j->game, &j->restored, j->mode, NULL, &j->planned);
+    for (int y = 1; y < j->planned.h - 1; y++)
+        for (int x = 1; x < j->planned.w - 1; x++)
+            if (j->group[y][x] == index + 1)
+                map_set(&j->planned, x, y, TILE_WATER);
+    if (!j->active) { j->out->unavailable = 1; return 1; }
+    return 0;
+}
+
+int map_crossing_check_step(MapCrossingJob *j, unsigned budget)
+{
+    if (!j || !j->active) return 1;
+    if (!map_check_step(j->active, budget)) return 0;
+    map_check_cancel(j->active);
+    j->active = NULL;
+    if (!j->phase) {
+        j->phase = 1;
+        j->active = check_begin(j->game, &j->cut, j->mode, NULL, &j->planned);
+        if (!j->active) { j->out->unavailable = 1; return 1; }
+        return 0;
+    }
+    for (int side = 0; side < 2; side++)
+        for (int route = 0; route < j->baseline.metric_count[side] && route < j->cut.metric_count[side]; route++) {
+            if (!crossing_lost(j, side, route)) continue;
+            if (j->phase == 1) {
+                if (!j->out->lost++) {
+                    j->out->first_lost = j->baseline.metrics[side][route];
+                    j->out->first_team = side;
+                }
+            } else if (route < j->restored.metric_count[side] && j->restored.metrics[side][route].distance >= 0)
+                j->out->responsible_gaps |= UINT64_C(1) << j->testing;
+        }
+    j->phase = 2;
+    return crossing_next_gap(j);
+}
+
+void map_crossing_check_cancel(MapCrossingJob *j)
+{
+    if (!j) return;
+    map_check_cancel(j->active);
+    free(j->game);
+    free(j);
+}

@@ -375,6 +375,17 @@ crossings. Press **C** (right-stick click) to select a crossing and **T**
 the default where supported. Classic rules use gaps. The preview shows the
 crossing tiles before you apply the whole river.
 
+Press **P** while drafting to cycle the default for crossings without a
+manual override. Changes to the default leave individual choices intact.
+
+When a preview includes a gap, the editor compares routes from starts to
+objectives before and after the planned edit. If any routes disappear, the
+preview names the first affected start and objective and marks a gap in red
+when making it passable would restore a lost route. Some routes can require
+several crossings to be fixed together, so the warning can appear without a
+single red gap. Enter or Start acknowledges a warning, and a second press
+applies the river.
+
 ## Terrain-only selections and area restore
 
 In the SDL editor, choose **Terrain Only** in Selection Tools or search for it
@@ -468,6 +479,15 @@ The equivalent map fields are `next_map=`, `next_loss=`, and
 `next_objective=3 rescue.ofpmap`. Validation follows every configured branch,
 allows different branches to rejoin, and flags loops, missing or ambiguous
 map links, and objective branches with missing or circular trigger dependencies.
+
+### Campaign progress
+
+Campaigns save before the first briefing and whenever a result advances the
+campaign, even if you leave from the results screen. An interrupted match
+resumes from its briefing. Reopen **Tools → Campaign** with the same starting
+map selected to continue or replay a completed mission from that run’s route.
+Replaying a completed mission leaves campaign progress unchanged. Restarting
+requires confirmation and replaces that campaign’s saved route.
 
 ## Scripted events (triggers)
 

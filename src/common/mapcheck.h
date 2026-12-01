@@ -68,4 +68,17 @@ MapReachJob *map_reach_begin(const Map *map, int x, int y, MapReachability *out)
 int map_reach_step(MapReachJob *job, unsigned budget);
 void map_reach_cancel(MapReachJob *job);
 
+typedef struct {
+    int lost, unavailable;
+    uint64_t responsible_gaps;
+    MapRouteMetric first_lost;
+    int first_team;
+} MapCrossingWarning;
+typedef struct MapCrossingJob MapCrossingJob;
+MapCrossingJob *map_crossing_check_begin(const Game *game, int mode,
+                      const uint8_t plan[MAP_H][MAP_W], const uint8_t group[MAP_H][MAP_W],
+                      uint64_t gaps, TileType replacement, MapCrossingWarning *warning);
+int map_crossing_check_step(MapCrossingJob *job, unsigned budget);
+void map_crossing_check_cancel(MapCrossingJob *job);
+
 #endif

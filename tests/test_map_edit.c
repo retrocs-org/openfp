@@ -682,7 +682,38 @@ static void layers_and_spawn_reachability(void)
     assert(reach.tiles[60][62] == 2 && reach.tiles[60][65] == 1);
 }
 
+static void crossing_route_warnings(void)
+{
+    static MapTerrainPlan plan;
+    static uint8_t group[MAP_H][MAP_W];
+    MapCrossingWarning warning;
+    memset(&g, 0, sizeof g);
+    map_fill(&g.map, TILE_SAND);
+    g.biome = BIOME_JUNGLE;
+    g.map.arena = 1;
+    g.map.num_spawns = 2;
+    g.map.spawn_tx[0] = 30; g.map.spawn_ty[0] = 60;
+    g.map.spawn_tx[1] = 90; g.map.spawn_ty[1] = 60;
+    for (int y = 1; y < g.map.h - 1; y++)
+        map_set(&g.map, 63, y, y == 60 ? TILE_ROAD : TILE_WATER);
+    plan.tiles[60][63] = TILE_WATER + 1;
+    group[60][63] = 1;
+    MapCrossingJob *job = map_crossing_check_begin(&g, MAP_MODE_CLASSIC, plan.tiles, group, 1, TILE_SHALLOW, &warning);
+    assert(job);
+    while (!map_crossing_check_step(job, 1024)) {}
+    map_crossing_check_cancel(job);
+    assert(warning.lost == 2 && warning.responsible_gaps == 1 && !warning.unavailable);
+    assert(g.map.type[60][63] == TILE_ROAD);
+    map_set(&g.map, 63, 50, TILE_BRIDGE);
+    job = map_crossing_check_begin(&g, MAP_MODE_CLASSIC, plan.tiles, group, 1, TILE_SHALLOW, &warning);
+    assert(job);
+    while (!map_crossing_check_step(job, 1024)) {}
+    map_crossing_check_cancel(job);
+    assert(!warning.lost && !warning.responsible_gaps);
+}
+
 int main(void) {
+    crossing_route_warnings();
     layers_and_spawn_reachability();
     terrain_selection_and_restore();
     bridge_out();

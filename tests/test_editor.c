@@ -1232,9 +1232,11 @@ static int check_river_crossings(void)
     at(52, 60, SDLK_2); press(IN_FIRE);
     at(68, 60, 0);
     ok &= e.shape_valid && editor_river_crossings(&e);
-    key(SDLK_c); key(SDLK_t);                 /* second crossing: ford */
-    key(SDLK_c); key(SDLK_t); key(SDLK_t);    /* third crossing: gap */
+    key(SDLK_p);                              /* all crossings default to fords */
+    key(SDLK_t); key(SDLK_t);                  /* first crossing: bridge */
+    key(SDLK_c); key(SDLK_c); key(SDLK_t);     /* third crossing: gap */
     ok &= e.river_choice_count == 2 && g.map.type[60][60] == TILE_ROAD;
+    for (int i = 0; i < 80; i++) key(0);
     key(SDLK_RETURN);
     ok &= g.map.type[60][55] == TILE_BRIDGE && g.map.type[59][55] == TILE_BRIDGE &&
           g.map.type[60][60] == TILE_SHALLOW && g.map.type[59][60] == TILE_SHALLOW &&
@@ -1246,6 +1248,34 @@ static int check_river_crossings(void)
     key(SDLK_r);
     ok &= g.map.type[60][55] == TILE_BRIDGE && g.map.type[60][60] == TILE_SHALLOW;
     printf("river crossing choices, preview, and atomic undo: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+static int check_river_route_warning(void)
+{
+    int ok = 1;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    map_fill(&g.map, TILE_SAND);
+    g.map.arena = 1;
+    g.map.num_spawns = 2;
+    g.map.spawn_tx[0] = 30; g.map.spawn_ty[0] = 60;
+    g.map.spawn_tx[1] = 90; g.map.spawn_ty[1] = 60;
+    for (int y = 1; y < g.map.h - 1; y++)
+        map_set(&g.map, 63, y, y == 60 ? TILE_ROAD : TILE_WATER);
+    key(SDLK_SLASH); editor_text(&e, "river"); key(SDLK_RETURN);
+    at(63, 58, 0); press(IN_FIRE);
+    at(63, 62, 0);
+    key(SDLK_t); key(SDLK_t);
+    key(SDLK_RETURN);
+    ok &= e.shape_stage == ED_TERRAIN_DRAFT && strstr(e.msg, "WAIT");
+    for (int i = 0; i < 80; i++) key(0);
+    key(SDLK_RETURN);
+    ok &= e.river_warn_confirm && g.map.type[60][63] == TILE_ROAD;
+    key(SDLK_RETURN);
+    ok &= !e.shape_stage && g.map.type[60][63] == TILE_WATER;
+    key(SDLK_u);
+    ok &= g.map.type[60][63] == TILE_ROAD;
+    printf("river gap warning and confirmation: %s\n", ok ? "ok" : "FAILED");
     return ok;
 }
 
@@ -1464,13 +1494,37 @@ static int check_campaign_branches(void)
     return ok;
 }
 
+static int check_campaign_progress(void)
+{
+    static MapEntry maps[3], shuffled[3];
+    CampaignProgress p = {.first = 0, .next = 2, .count = 2, .route = {0, 1}}, read;
+    const char *names[] = {"progress-raid-a.ofpmap", "progress-raid-b.ofpmap", "progress-raid-c.ofpmap"};
+    for (int i = 0; i < 3; i++)
+        snprintf(maps[i].path, sizeof maps[i].path, "%.960s%s", maps_user_dir(), names[i]);
+    int ok = !maps_campaign_save(maps, 3, &p) && !maps_campaign_load(maps, 3, 0, &read) &&
+             read.next == 2 && read.count == 2 && read.route[0] == 0 && read.route[1] == 1;
+    shuffled[0] = maps[2]; shuffled[1] = maps[0]; shuffled[2] = maps[1];
+    ok &= !maps_campaign_load(shuffled, 3, 1, &read) && read.next == 0 &&
+          read.route[0] == 1 && read.route[1] == 2;
+    p.next = 1;
+    ok &= maps_campaign_save(maps, 3, &p) != 0;
+    ok &= !maps_campaign_load(maps, 3, 0, &read) && read.next == 2;
+    p.next = -1; p.route[p.count++] = 2;
+    ok &= !maps_campaign_save(maps, 3, &p) && !maps_campaign_load(maps, 3, 0, &read) &&
+          read.next == -1 && read.count == 3;
+    printf("campaign progress checkpoints, branch history and reordered maps: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 int main(void) {
     int surfaces_ok=check_surfaces();
     surfaces_ok &= check_campaign_links();
     surfaces_ok &= check_campaign_branches();
+    surfaces_ok &= check_campaign_progress();
     surfaces_ok &= check_path_smooth();
     surfaces_ok &= check_river();
     surfaces_ok &= check_river_crossings();
+    surfaces_ok &= check_river_route_warning();
     surfaces_ok &= check_bridge_template();
     surfaces_ok &= check_scatter();
     surfaces_ok &= check_area_tools();

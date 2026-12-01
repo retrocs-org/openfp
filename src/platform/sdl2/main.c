@@ -80,7 +80,7 @@ static ObjectiveFeedback objective_feed;
 #define MAX_CATCHUP 5      /* ticks per frame before we drop time */
 
 typedef enum { SCREEN_MENU, SCREEN_SELECT, SCREEN_PLAY, SCREEN_EDITOR, SCREEN_TITLE, SCREEN_LOBBY,
-               SCREEN_BROWSER, SCREEN_REPLAYS, SCREEN_GALLERY, SCREEN_TEAMS, SCREEN_BRIEFING } Screen;
+               SCREEN_BROWSER, SCREEN_REPLAYS, SCREEN_GALLERY, SCREEN_TEAMS, SCREEN_BRIEFING, SCREEN_CAMPAIGN } Screen;
 
 /* ---- the title screen, with a battle going on behind it (attract mode) ---------- */
 static Game demo;
@@ -1436,6 +1436,9 @@ static uint8_t campaign_visited[MAPS_MAX];
 static MatchBriefing campaign_brief;
 
 static int campaign_empty_briefings;
+static CampaignProgress campaign_progress;
+static int campaign_row, campaign_restart, campaign_practice;
+static int campaign_result_written, campaign_save_failed, campaign_resume_probe;
 
 static int campaign_find(const char *name, int current)
 {
@@ -1468,6 +1471,7 @@ static int campaign_open(int index)
     last_setup = setup;
     campaign_map = index;
     campaign_visited[index] = 1;
+    campaign_result_written = 0;
     for (int i = 0; i < num_styles; i++)
         if (styles[i].biome == game.biome) { cur_style = i; break; }
     humans = 1;
@@ -1477,6 +1481,67 @@ static int campaign_open(int index)
     objective_reset(&objective_feed);
     audio_reset();
     return 0;
+}
+
+static void campaign_write_progress(void)
+{
+    if (!smoke_campaign || getenv("OFP_TEST_PREF_PATH"))
+        campaign_save_failed = maps_campaign_save(maps, num_maps, &campaign_progress) != 0;
+}
+
+static void campaign_reset_progress(int first)
+{
+    campaign_progress = (CampaignProgress){.first = first, .next = first};
+    memset(campaign_visited, 0, sizeof campaign_visited);
+    campaign_practice = campaign_restart = campaign_row = 0;
+    campaign_save_failed = 0;
+}
+
+static int campaign_followup(void)
+{
+    int won = game.winner == TEAM_PLAYER;
+    const char *link = maps_campaign_branch(&game.map, game.trig_count, won);
+    if (!link[0]) return won ? -1 : campaign_map;
+    int next = campaign_find(link, campaign_map);
+    return next >= 0 && !campaign_visited[next] ? next : -2;
+}
+
+static void campaign_save_result(int next)
+{
+    if (campaign_result_written || campaign_practice || next == campaign_map || next < -1 ||
+        campaign_progress.count >= MAPS_MAX) return;
+    campaign_result_written = 1;
+    campaign_progress.route[campaign_progress.count++] = campaign_map;
+    campaign_progress.next = next;
+    campaign_write_progress();
+}
+
+static int campaign_first_row(void)
+{
+    return campaign_progress.next < 0 ? 1 : 0;
+}
+
+static void campaign_draw_hub(SDL_Renderer *r)
+{
+    char line[80];
+    ui_backdrop(r, 0, 0, LOGICAL_W, LOGICAL_H);
+    ui_panel(r, 12, 9, LOGICAL_W - 24, LOGICAL_H - 18);
+    ui_text_bold(r, 23, 19, 1, UI_WHITE, "CAMPAIGN PROGRESS");
+    ui_text(r, 23, 31, 1, UI_GREY, maps[campaign_progress.first].name);
+    int top = campaign_row >= 9 ? campaign_row - 8 : 0;
+    for (int row = top; row < campaign_progress.count + 2 && row < top + 9; row++) {
+        int y = 47 + (row - top) * 15;
+        if (row == campaign_row) ui_fill(r, 22, y - 2, LOGICAL_W - 44, 13, (Rgb){56, 73, 52});
+        if (!row) {
+            if (campaign_progress.next < 0) snprintf(line, sizeof line, "CAMPAIGN COMPLETE");
+            else snprintf(line, sizeof line, "CONTINUE - %.34s", maps[campaign_progress.next].name);
+        } else if (row == 1) snprintf(line, sizeof line, "%s",
+                    campaign_restart ? "PRESS ENTER / A AGAIN TO RESTART" : "RESTART CAMPAIGN");
+        else snprintf(line, sizeof line, "%d. REPLAY %.36s", row - 1, maps[campaign_progress.route[row - 2]].name);
+        ui_text(r, 27, y, 1, !row && campaign_progress.next < 0 ? UI_GREY : UI_WHITE, line);
+    }
+    ui_text(r, 23, 190, 1, UI_GREY, campaign_save_failed == 2 ? "SAVED PROGRESS COULD NOT BE READ" :
+            campaign_save_failed ? "COULD NOT WRITE CAMPAIGN SAVE" : "ENTER / A: SELECT    ESC / B: BACK");
 }
 
 static void start_game(uint32_t seed, const int cls[4], int mode, int biome)
@@ -3182,7 +3247,8 @@ int main(int argc, char **argv)
         if (daily && screen != SCREEN_PLAY) daily = 0;
         if (operation.phase && screen != SCREEN_PLAY) operation.phase = OP_INACTIVE;
         if (screen != SCREEN_BRIEFING && screen != SCREEN_PLAY) campaign_map = -1;
-        if (smoke_campaign && screen == SCREEN_BRIEFING) test_key(SDLK_RETURN, NULL);
+        if (smoke_campaign && (screen == SCREEN_BRIEFING || screen == SCREEN_CAMPAIGN))
+            test_key(SDLK_RETURN, NULL);
         if (smoke_campaign && screen == SCREEN_PLAY && campaign_map >= 0) {
             game.winner = TEAM_PLAYER;
             over_frames = REPORT_DELAY + 1;
@@ -3831,13 +3897,66 @@ int main(int argc, char **argv)
                 if (r != MENU_NOTHING) menu_r = r;             /* dealt with below, once a frame */
                 continue;
             }
+            if (screen == SCREEN_CAMPAIGN) {
+                SDL_Keycode key = ev.type == SDL_KEYDOWN && !ev.key.repeat ? ev.key.keysym.sym : 0;
+                int first_row = campaign_first_row(), last_row = campaign_progress.count + 1;
+                if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT &&
+                    ev.button.x >= 22 && ev.button.x < LOGICAL_W - 22 &&
+                    ev.button.y >= 45 && ev.button.y < 180) {
+                    int top = campaign_row >= 9 ? campaign_row - 8 : 0;
+                    int hit = top + (ev.button.y - 45) / 15;
+                    if (hit >= first_row && hit <= last_row) {
+                        if (hit != campaign_row) campaign_restart = 0;
+                        campaign_row = hit;
+                        key = SDLK_RETURN;
+                    }
+                }
+                if (key == SDLK_ESCAPE || pad == PAD_B || pad == PAD_BACK) {
+                    if (campaign_restart) campaign_restart = 0;
+                    else { screen = SCREEN_MENU; menu_reset(&menu); }
+                } else if (key == SDLK_UP || key == SDLK_DOWN || pad == PAD_UP || pad == PAD_DOWN) {
+                    int delta = key == SDLK_UP || pad == PAD_UP ? -1 : 1;
+                    int rows = last_row - first_row + 1;
+                    campaign_row = first_row + (campaign_row - first_row + delta + rows) % rows;
+                    campaign_restart = 0;
+                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || pad == PAD_A) {
+                    if (campaign_row == 1 && !campaign_restart) campaign_restart = 1;
+                    else {
+                        int row = campaign_row;
+                        int index = !row ? campaign_progress.next : row == 1 ? campaign_progress.first :
+                                                                             campaign_progress.route[row - 2];
+                        memset(campaign_visited, 0, sizeof campaign_visited);
+                        if (row != 1)
+                            for (int completed = 0; completed < campaign_progress.count; completed++)
+                                campaign_visited[campaign_progress.route[completed]] = 1;
+                        if (!campaign_open(index)) {
+                            if (row == 1) {
+                                campaign_reset_progress(index);
+                                campaign_visited[index] = 1;
+                                campaign_write_progress();
+                            }
+                            campaign_practice = row >= 2;
+                            screen = SCREEN_BRIEFING;
+                            paused = pmenu = training = daily = replay_view = 0;
+                            over_frames = 0;
+                            acc = 0.0;
+                        } else {
+                            menu_reset(&menu);
+                            menu_notice(&menu, "SAVED MISSION COULD NOT BE OPENED");
+                            screen = SCREEN_MENU;
+                        }
+                    }
+                }
+                continue;
+            }
             if (screen == SCREEN_BRIEFING ||
                 (screen == SCREEN_PLAY && campaign_map >= 0 && over_frames > REPORT_DELAY)) {
                 SDL_Keycode key = ev.type == SDL_KEYDOWN && !ev.key.repeat ? ev.key.keysym.sym : 0;
                 if (key == SDLK_ESCAPE || pad == PAD_B || pad == PAD_BACK) {
                     end_recording();
                     campaign_map = -1;
-                    screen = SCREEN_MENU;
+                    screen = smoke_campaign ? SCREEN_MENU : SCREEN_CAMPAIGN;
+                    campaign_row = campaign_first_row();
                     menu_reset(&menu);
                 } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || pad == PAD_A) {
                     if (screen == SCREEN_BRIEFING) {
@@ -3846,12 +3965,30 @@ int main(int argc, char **argv)
                         snprintf(rec.names[0], sizeof rec.names[0], "%.15s", cfg.player_name);
                         recording = 1;
                         screen = SCREEN_PLAY;
+                    } else if (campaign_practice) {
+                        end_recording();
+                        campaign_map = -1;
+                        screen = SCREEN_CAMPAIGN;
                     } else {
                         int won = game.winner == TEAM_PLAYER;
-                        const char *link = maps_campaign_branch(&game.map, game.trig_count, won);
-                        int retry = !won && !link[0];
-                        int next = retry ? campaign_map : campaign_find(link, campaign_map);
-                        if (next >= 0 && (retry || !campaign_visited[next]) && !campaign_open(next))
+                        int next = campaign_result_written ? campaign_progress.next : campaign_followup();
+                        campaign_save_result(next);
+                        if (smoke_campaign && getenv("OFP_TEST_PREF_PATH") && !campaign_resume_probe && next >= 0) {
+                            CampaignProgress saved;
+                            if (maps_campaign_load(maps, num_maps, campaign_progress.first, &saved) ||
+                                saved.next != next || saved.count != 1 || saved.route[0] != campaign_map) {
+                                puts("campaign FAILED: resume checkpoint");
+                                running = 0;
+                                exit_status = 1;
+                            } else {
+                                campaign_progress = saved;
+                                campaign_resume_probe = 1;
+                                campaign_row = 0;
+                                end_recording();
+                                campaign_map = -1;
+                                screen = SCREEN_CAMPAIGN;
+                            }
+                        } else if (next >= 0 && !campaign_open(next))
                             screen = SCREEN_BRIEFING;
                         else {
                             if (smoke_campaign) {
@@ -3859,15 +3996,22 @@ int main(int argc, char **argv)
                                 int finale = campaign_find("green-hell.ofpmap", campaign_map);
                                 exit_status = !won || first < 0 || finale < 0 || !campaign_visited[first] ||
                                     campaign_map != finale || game.map.details.next_map[0] || !game.map.details.description[0];
+                                if (getenv("OFP_TEST_PREF_PATH")) {
+                                    CampaignProgress saved;
+                                    exit_status |= !campaign_resume_probe ||
+                                        maps_campaign_load(maps, num_maps, campaign_progress.first, &saved) ||
+                                        saved.next != -1 || saved.count != 2 || saved.route[1] != finale;
+                                }
                                 puts(exit_status ? "campaign FAILED" : "campaign ok");
                                 running = 0;
                             }
                             menu_reset(&menu);
-                            menu_notice(&menu, won && !link[0] ?
+                            menu_notice(&menu, next == -1 ?
                                 "CAMPAIGN COMPLETE" : "NEXT MISSION IS MISSING, INVALID OR REPEATED");
                             end_recording();
                             campaign_map = -1;
-                            screen = SCREEN_MENU;
+                            screen = next == -1 && !smoke_campaign ? SCREEN_CAMPAIGN : SCREEN_MENU;
+                            campaign_row = campaign_first_row();
                         }
                     }
                     over_frames = 0;
@@ -4706,6 +4850,7 @@ int main(int argc, char **argv)
             alpha = (int)(acc / tick_s * 256.0);
             if (alpha > 256) alpha = 256;
             if (game_finished() && over_frames <= REPORT_DELAY) {
+                if (over_frames == 0 && campaign_map >= 0) campaign_save_result(campaign_followup());
                 if (over_frames == 0 && !smoke && !editor_test_active && !operation.phase) {
                     int mine[4] = { 0, 1, 2, 3 };
                     ach_match_over(0, humans > 1 ? 1 : -1);   /* (the players here) */
@@ -5020,14 +5165,24 @@ int main(int argc, char **argv)
                     first = maps_find(maps, num_maps, path);
                     if (first < 0) first = campaign_find("desert-night.ofpmap", -1);
                 }
-                memset(campaign_visited, 0, sizeof campaign_visited);
                 char error[96];
-                if (maps_campaign_validate(maps, num_maps, first, &campaign_empty_briefings, error) ||
-                    campaign_open(first)) {
-                    menu_notice(&menu, error[0] ? error : "CAMPAIGN MAP COULD NOT BE OPENED");
+                CampaignProgress saved;
+                int loaded = smoke_campaign ? 1 : maps_campaign_load(maps, num_maps, first, &saved);
+                campaign_reset_progress(first);
+                if (maps_campaign_validate(maps, num_maps, first, &campaign_empty_briefings, error)) {
+                    menu_notice(&menu, error);
+                    if (smoke_campaign) { puts("campaign FAILED"); running = 0; exit_status = 1; }
+                } else if (loaded <= 0) {
+                    if (!loaded) campaign_progress = saved;
+                    else campaign_save_failed = 2;
+                    campaign_row = campaign_first_row();
+                    screen = SCREEN_CAMPAIGN;
+                } else if (campaign_open(first)) {
+                    menu_notice(&menu, "CAMPAIGN MAP COULD NOT BE OPENED");
                     if (smoke_campaign) { puts("campaign FAILED"); running = 0; exit_status = 1; }
                 }
                 else {
+                    campaign_write_progress();
                     screen = SCREEN_BRIEFING;
                     paused = pmenu = training = daily = replay_view = 0;
                     over_frames = 0;
@@ -5317,6 +5472,8 @@ int main(int argc, char **argv)
             select_draw(ren, &theme, styles, &sel, LOGICAL_W * (big_screen ? 2 : 1), LOGICAL_H * (big_screen ? 2 : 1));
         else if (screen == SCREEN_REPLAYS)
             draw_replays(ren);
+        else if (screen == SCREEN_CAMPAIGN)
+            campaign_draw_hub(ren);
         else if (screen == SCREEN_BRIEFING) {
             tactical_brief_draw(ren, &campaign_brief, game.map.details.description, LOGICAL_W, LOGICAL_H);
             if (campaign_empty_briefings) {
@@ -5335,8 +5492,11 @@ int main(int argc, char **argv)
             if (campaign_map >= 0 && over_frames > REPORT_DELAY) {
                 int won = game.winner == TEAM_PLAYER;
                 const char *link = maps_campaign_branch(&game.map, game.trig_count, won);
-                const char *action = link[0] ? "NEXT MISSION" : won ? "FINISH CAMPAIGN" : "RETRY MISSION";
+                const char *action = campaign_practice ? "CAMPAIGN PROGRESS" :
+                                     link[0] ? "NEXT MISSION" : won ? "FINISH CAMPAIGN" : "RETRY MISSION";
                 char label[80];
+                if (campaign_save_failed)
+                    ui_text(ren, 14, LOGICAL_H - 28, 1, UI_WHITE, "CAMPAIGN PROGRESS COULD NOT BE SAVED");
                 snprintf(label, sizeof label, "ENTER / A: %s    ESC / B: LEAVE", action);
                 ui_box(ren, 8, LOGICAL_H - 19, LOGICAL_W - 16, 16);
                 ui_text(ren, 14, LOGICAL_H - 14, 1, UI_WHITE, label);

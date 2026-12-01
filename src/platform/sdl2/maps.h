@@ -35,4 +35,12 @@ int maps_campaign_next(const MapEntry *maps, int n, int current, const char *nam
 const char *maps_campaign_branch(const Map *map, const uint8_t fired[MAP_TRIGGERS], int won);
 int maps_campaign_validate(const MapEntry *maps, int n, int first, int *empty, char error[96]);
 
+typedef struct {
+    int first, next, count;       /* next == -1 when completed */
+    int route[MAPS_MAX];
+} CampaignProgress;
+/* 0 loaded, 1 absent, -1 invalid. Indexes are re-resolved by path at load. */
+int maps_campaign_load(const MapEntry *maps, int n, int first, CampaignProgress *out);
+int maps_campaign_save(const MapEntry *maps, int n, const CampaignProgress *progress);
+
 #endif

@@ -341,3 +341,86 @@ int maps_campaign_validate(const MapEntry *maps, int n, int first, int *empty, c
     free(check.game);
     return result;
 }
+
+
+static void campaign_save_path(char path[1200], const char *root)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (const unsigned char *p = (const unsigned char *)root; *p; p++)
+        hash = (hash ^ *p) * UINT64_C(1099511628211);
+    snprintf(path, 1200, "%.1100scampaign-%016llx.progress", maps_editor_dir(), (unsigned long long)hash);
+}
+
+static int campaign_progress_valid(const MapEntry *maps, int n, const CampaignProgress *p)
+{
+    uint8_t seen[MAPS_MAX] = {0};
+    if (n > MAPS_MAX || p->first < 0 || p->first >= n || p->next < -1 || p->next >= n ||
+        p->count < 0 || p->count > n || (p->count ? p->route[0] != p->first : p->next != p->first))
+        return 0;
+    for (int i = 0; i < p->count; i++) {
+        int at = p->route[i];
+        if (at < 0 || at >= n || seen[at] || strpbrk(maps[at].path, "\r\n")) return 0;
+        seen[at] = 1;
+    }
+    return p->next < 0 || (!seen[p->next] && !strpbrk(maps[p->next].path, "\r\n"));
+}
+
+int maps_campaign_save(const MapEntry *maps, int n, const CampaignProgress *p)
+{
+    if (!campaign_progress_valid(maps, n, p)) return -1;
+    size_t cap = (size_t)(p->count + 2) * (sizeof maps[0].path + 1) + 32;
+    char *text = malloc(cap);
+    if (!text) return -1;
+    size_t used = (size_t)snprintf(text, cap, "OFPCAMPAIGN 1\n%s\n%s\n",
+                                   maps[p->first].path, p->next < 0 ? "-" : maps[p->next].path);
+    for (int i = 0; i < p->count; i++)
+        used += (size_t)snprintf(text + used, cap - used, "%s\n", maps[p->route[i]].path);
+    char path[1200];
+    campaign_save_path(path, maps[p->first].path);
+    int result = maps_write(path, text);
+    free(text);
+    return result;
+}
+
+static char *campaign_read_line(char **next)
+{
+    if (!*next || !**next) return NULL;
+    char *line = *next, *end = strchr(line, '\n');
+    if (!end) { *next = NULL; return line; }
+    *end = 0;
+    *next = end + 1;
+    return line;
+}
+
+int maps_campaign_load(const MapEntry *maps, int n, int first, CampaignProgress *out)
+{
+    if (first < 0 || first >= n || n > MAPS_MAX) return -1;
+    char path[1200];
+    campaign_save_path(path, maps[first].path);
+    char *text = maps_read(path);
+    if (!text) {
+        FILE *f = fopen(path, "rb");
+        if (!f) return 1;
+        fclose(f);
+        return -1;
+    }
+    int result = -1;
+    CampaignProgress p = {0};
+    char *rest = text, *header = campaign_read_line(&rest), *root = campaign_read_line(&rest);
+    char *next = campaign_read_line(&rest);
+    if (!header || strcmp(header, "OFPCAMPAIGN 1") || !root || strcmp(root, maps[first].path) || !next) goto done;
+    p.first = first;
+    p.next = !strcmp(next, "-") ? -1 : maps_find(maps, n, next);
+    if (p.next < 0 && strcmp(next, "-")) goto done;
+    char *line;
+    while ((line = campaign_read_line(&rest))) {
+        if (p.count >= MAPS_MAX || (p.route[p.count] = maps_find(maps, n, line)) < 0) goto done;
+        p.count++;
+    }
+    if (!campaign_progress_valid(maps, n, &p)) goto done;
+    *out = p;
+    result = 0;
+done:
+    free(text);
+    return result;
+}

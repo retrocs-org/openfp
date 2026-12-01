@@ -1787,10 +1787,10 @@ int map_waypoint_mask(const Map *m, const MapWaypoint *points, int count,
 }
 
 static int crossing_kind(const MapRiverCrossing *choices, int count, int x, int y,
-                         const MapRiverCrossings *out)
+                         const MapRiverCrossings *out, int preset)
 {
     if (!out->available) return RIVER_GAP;
-    int overlap = RIVER_BRIDGE;
+    int overlap = preset;
     for (int i = 0; i < count; i++) {
         const MapRiverCrossing *choice = &choices[i];
         if (choice->kind > RIVER_GAP) continue;
@@ -1803,7 +1803,7 @@ static int crossing_kind(const MapRiverCrossing *choices, int count, int x, int 
 }
 
 static int river_crossings(const Map *m, const MapShapeMask *deep, const MapRiverCrossing *choices,
-                          int count, MapRiverCrossings *out, char error[64])
+                          int count, MapRiverCrossings *out, int preset, char error[64])
 {
     static const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
     uint16_t *queue = NULL;
@@ -1830,14 +1830,14 @@ static int river_crossings(const Map *m, const MapShapeMask *deep, const MapRive
                     queue[tail++] = (uint16_t)(yy * MAP_W + xx);
                 }
             }
-            out->sites[index] = (MapRiverCrossing){{x, y}, (uint8_t)crossing_kind(choices, count, x, y, out)};
+            out->sites[index] = (MapRiverCrossing){{x, y}, (uint8_t)crossing_kind(choices, count, x, y, out, preset)};
         }
     free(queue);
     return 0;
 }
 
 int map_river_plan(const Map *m, const Base bases[2], const MapWaypoint *points, int count,
-                   int width, int banks, int symmetry, int biome, const MapRiverCrossing *choices,
+                   int width, int banks, int symmetry, int biome, int preset, const MapRiverCrossing *choices,
                    int choices_count, MapRiverCrossings *crossings, MapTerrainPlan *plan, char error[64])
 {
     MapShapeMask deep;
@@ -1849,7 +1849,8 @@ int map_river_plan(const Map *m, const Base bases[2], const MapWaypoint *points,
     if (!map_surface_allowed((Biome)biome, classic, TILE_WATER))
         return fail(error, "RIVERS ARE UNAVAILABLE IN THIS WORLD");
     crossings->available = map_surface_allowed((Biome)biome, classic, TILE_BRIDGE);
-    if (river_crossings(m, &deep, choices, choices_count, crossings, error)) return -1;
+    if (river_crossings(m, &deep, choices, choices_count, crossings,
+                        preset >= RIVER_BRIDGE && preset <= RIVER_GAP ? preset : RIVER_BRIDGE, error)) return -1;
     banks = banks && map_surface_allowed((Biome)biome, classic, TILE_SHALLOW);
     for (int y = 1; y < m->h - 1; y++)
         for (int x = 1; x < m->w - 1; x++) {

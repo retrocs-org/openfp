@@ -94,6 +94,9 @@ static MapPlaytest *bot_test, *bot_baseline;
 static int bot_saved_snapshot;
 static MapShapeMask shape_mask;
 static MapRiverCrossings river_crossings;
+static MapCrossingJob *river_check_job;
+static MapCrossingWarning river_warning;
+enum { RIVER_CHECK_IDLE, RIVER_CHECK_QUEUED, RIVER_CHECK_RUNNING, RIVER_CHECK_DONE };
 static const char *const river_crossing_names[] = {"BRIDGE", "FORD", "GAP"};
 static MapTerrainPlan terrain_plan;
 static const TileType scatter_tiles[] = {TILE_TREE, TILE_ROCK, TILE_RUBBLE};
@@ -402,6 +405,8 @@ static void editor_open_impl(Editor *e, Game *g, const char *text, const char *p
     map_reach_cancel(reach_job);
     reach_job = NULL;
     e->layer_locks = MAP_LAYER_ZONES;
+    map_crossing_check_cancel(river_check_job);
+    river_check_job = NULL;
     e->g = g;
     e->seed = seed;
     e->brush = 1;
@@ -716,7 +721,7 @@ static int terrain_preview(Editor *e, char error[64])
         points[n++] = cursor;
     if (kind == K_RIVER) {
         int result = map_river_plan(&e->g->map, e->g->bases, points, n, e->brush, e->river_banks,
-                                    e->symmetry, e->g->biome, e->river_choices, e->river_choice_count,
+                                    e->symmetry, e->g->biome, e->river_preset, e->river_choices, e->river_choice_count,
                                     &river_crossings, &terrain_plan, error);
         if (e->river_crossing >= river_crossings.count) e->river_crossing = 0;
         return result;
@@ -728,12 +733,67 @@ static int terrain_preview(Editor *e, char error[64])
     return map_path_plan(&e->g->map, e->g->bases, &shape_mask, e->g->biome, &terrain_plan);
 }
 
+static uint64_t river_gaps(void)
+{
+    uint64_t gaps = 0;
+    for (int i = 0; i < river_crossings.count; i++)
+        if (river_crossings.sites[i].kind == RIVER_GAP) gaps |= UINT64_C(1) << i;
+    return gaps;
+}
+
+static void river_check_reset(Editor *e, int queued)
+{
+    map_crossing_check_cancel(river_check_job);
+    river_check_job = NULL;
+    memset(&river_warning, 0, sizeof river_warning);
+    e->river_check_state = queued ? RIVER_CHECK_QUEUED : RIVER_CHECK_IDLE;
+    e->river_warn_confirm = 0;
+    e->river_check_due = e->frame + 8;
+}
+
+static void river_check_update(Editor *e, int active)
+{
+    if (!active) {
+        if (e->river_check_state != RIVER_CHECK_IDLE) river_check_reset(e, 0);
+        return;
+    }
+    if (e->river_check_state == RIVER_CHECK_QUEUED && (int32_t)(e->frame - e->river_check_due) >= 0) {
+        river_check_job = map_crossing_check_begin(e->g, e->g->map.num_points ? MAP_MODE_CONQUEST : MAP_MODE_CLASSIC,
+                                     terrain_plan.tiles, river_crossings.group, river_gaps(),
+                                     river_crossings.available ? TILE_SHALLOW : TILE_ROAD, &river_warning);
+        if (!river_check_job) {
+            river_warning.unavailable = 1;
+            e->river_check_state = RIVER_CHECK_DONE;
+        } else e->river_check_state = RIVER_CHECK_RUNNING;
+    }
+    if (river_check_job && map_crossing_check_step(river_check_job, 8192)) {
+        map_crossing_check_cancel(river_check_job);
+        river_check_job = NULL;
+        e->river_check_state = RIVER_CHECK_DONE;
+    }
+}
+
 static void terrain_confirm(Editor *e)
 {
     char error[64];
     int kind = tools[e->tool].kind;
+    int outdated = e->preview_x != e->cx || e->preview_y != e->cy ||
+                   e->preview_width != e->brush || e->shape_valid < 0;
     int changes = terrain_preview(e, error);
     if (changes <= 0) { say(e, changes < 0 ? error : "NO TERRAIN TO CHANGE"); return; }
+    if (kind == K_RIVER && river_gaps()) {
+        if (outdated) river_check_reset(e, 1);
+        if (e->river_check_state != RIVER_CHECK_DONE) {
+            say(e, "WAIT FOR THE CROSSING ROUTE CHECK");
+            return;
+        }
+        if (!e->river_warn_confirm && (river_warning.lost || river_warning.unavailable)) {
+            e->river_warn_confirm = 1;
+            say(e, river_warning.lost ? "ROUTES LOST - ENTER / START AGAIN TO APPLY" :
+                                        "ROUTES UNVERIFIED - ENTER / START AGAIN TO APPLY");
+            return;
+        }
+    }
     undo_push(e);
     map_terrain_apply(&e->g->map, &terrain_plan);
     e->shape_stage = 0;
@@ -2258,6 +2318,11 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
             } else say(e, "PLACE THE CURSOR ON A WAYPOINT");
             return ED_NOTHING;
         }
+        if (tools[e->tool].kind == K_RIVER && key == SDLK_p) {
+            e->river_preset = (e->river_preset + 1) % (RIVER_GAP + 1);
+            e->shape_valid = -1;
+            return ED_NOTHING;
+        }
         if (tools[e->tool].kind == K_RIVER && (key == SDLK_c || key == SDLK_t)) {
             if (!river_crossings.count) say(e, "NO ROAD CROSSINGS IN THIS PREVIEW");
             else if (key == SDLK_c) e->river_crossing = (e->river_crossing + 1) % river_crossings.count;
@@ -3393,12 +3458,25 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
                     int valid = scatter || e->shape_valid;
                     SDL_SetRenderDrawColor(r, valid ? 90 : 255, valid ? 230 : 70, 100, 100);
                     SDL_RenderFillRect(r, &tile);
-                    if (e->shape_stage == ED_TERRAIN_DRAFT && k == K_RIVER &&
-                        river_crossings.group[yy][xx] == e->river_crossing + 1) {
-                        SDL_SetRenderDrawColor(r, 255, 215, 70, 255);
+                    int group = river_crossings.group[yy][xx];
+                    int blocked = group && (river_warning.responsible_gaps & (UINT64_C(1) << (group - 1)));
+                    if (e->shape_stage == ED_TERRAIN_DRAFT && k == K_RIVER && group &&
+                        (blocked || group == e->river_crossing + 1)) {
+                        SDL_SetRenderDrawColor(r, 255, blocked ? 70 : 215, 70, 255);
                         SDL_RenderDrawRect(r, &tile);
                     }
                 }
+            if (e->shape_stage == ED_TERRAIN_DRAFT && k == K_RIVER && e->river_check_state != RIVER_CHECK_IDLE) {
+                char warning[96];
+                if (e->river_check_state != RIVER_CHECK_DONE) snprintf(warning, sizeof warning, "CHECKING CROSSING ROUTES...");
+                else if (river_warning.unavailable) snprintf(warning, sizeof warning, "ROUTE CHECK UNAVAILABLE");
+                else if (river_warning.lost)
+                    snprintf(warning, sizeof warning, "LOST %d ROUTES - T%d START %d TO %s", river_warning.lost,
+                             river_warning.first_team + 1, river_warning.first_lost.source, river_warning.first_lost.kind);
+                else snprintf(warning, sizeof warning, "NO ROUTES LOST");
+                ui_box(r, VIEW.x + 3, VIEW.y + VIEW.h - 18, VIEW.w - 6, 14);
+                ui_text(r, VIEW.x + 7, VIEW.y + VIEW.h - 14, 1, UI_WHITE, warning);
+            }
             SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
             if (e->shape_stage == ED_TERRAIN_DRAFT)
                 for (int point = 0; point < e->waypoint_count; point++) {
@@ -3525,11 +3603,16 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
                            (e->river_banks ? "ENTER/START: LAY   M: MOVE   B/X: BANKS ON" :
                                              "ENTER/START: LAY   M: MOVE   B/X: BANKS OFF");
         ui_box(r, 8, BAR_Y, 369, 14);
-        if (k == K_RIVER && river_crossings.count) {
-            snprintf(buf, sizeof buf, "C: %d/%d %s   %sENTER/START: APPLY",
-                     e->river_crossing + 1, river_crossings.count,
-                     river_crossing_names[river_crossings.sites[e->river_crossing].kind],
-                     river_crossings.available ? "T: CHANGE   " : "");
+        if (k == K_RIVER) {
+            if (river_crossings.count)
+                snprintf(buf, sizeof buf, "C: %d/%d %s  %sP: DEFAULT %s  ENTER: APPLY",
+                         e->river_crossing + 1, river_crossings.count,
+                         river_crossing_names[river_crossings.sites[e->river_crossing].kind],
+                         river_crossings.available ? "T: CHANGE  " : "",
+                         river_crossing_names[river_crossings.available ? e->river_preset : RIVER_GAP]);
+            else
+                snprintf(buf, sizeof buf, "P: DEFAULT %s  B: BANKS %s  ENTER: APPLY",
+                         river_crossing_names[e->river_preset], e->river_banks ? "ON" : "OFF");
             help = buf;
         }
         ui_text(r, 13, BAR_Y + 4, 1, UI_WHITE, help);
@@ -3648,8 +3731,11 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
         e->preview_y = e->cy;
         e->preview_width = e->brush;
         e->shape_valid = terrain_preview(e, error) > 0;
+        if (tools[e->tool].kind == K_RIVER)
+            river_check_reset(e, e->shape_valid && river_gaps());
         if (!e->shape_valid && tools[e->tool].kind == K_BRIDGE_TEMPLATE && error[0]) say(e, error);
     }
+    river_check_update(e, e->shape_stage == ED_TERRAIN_DRAFT && tools[e->tool].kind == K_RIVER);
     if (editor_scatter_selected(e)) scatter_preview(e);
     if (e->shape_stage == 3 &&
         (e->shape.x1 != e->cx || e->shape.y1 != e->cy || e->shape_valid < 0 || history.current != before)) {
