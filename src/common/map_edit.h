@@ -120,14 +120,19 @@ enum { MAP_WAYPOINTS = 32 };
 typedef struct { int x, y; } MapWaypoint;
 int map_waypoint_mask(const Map *map, const MapWaypoint *points, int count,
                       int width, int symmetry, MapShapeMask *mask, char error[64]);
-/* Preview and paint masks for a four-connected river. Returns changed tiles or -1. */
-int map_river_plan(const Map *map, const Base bases[2], const MapWaypoint *points, int count,
-                   int width, int banks, int symmetry, int biome, MapShapeMask *deep,
-                   MapShapeMask *shallow, char error[64]);
-void map_river_apply(Map *map, const MapShapeMask *deep, const MapShapeMask *shallow);
-
 /* A preview stores the exact changed tiles. Zero means unchanged, otherwise tile type + 1. */
 typedef struct { uint8_t tiles[MAP_H][MAP_W]; } MapTerrainPlan;
+enum { RIVER_BRIDGE, RIVER_FORD, RIVER_GAP, RIVER_CROSSING_LIMIT = 64 };
+typedef struct { MapWaypoint at; uint8_t kind; } MapRiverCrossing;
+typedef struct {
+    int count, available;
+    MapRiverCrossing sites[RIVER_CROSSING_LIMIT];
+    uint8_t group[MAP_H][MAP_W];    /* crossing index + 1 */
+} MapRiverCrossings;
+int map_river_plan(const Map *map, const Base bases[2], const MapWaypoint *points, int count,
+                   int width, int banks, int symmetry, int biome, const MapRiverCrossing *choices,
+                   int choices_count, MapRiverCrossings *crossings, MapTerrainPlan *plan, char error[64]);
+
 int map_path_plan(const Map *map, const Base bases[2], const MapShapeMask *mask, int biome,
                   MapTerrainPlan *plan);
 int map_bridge_plan(const Map *map, const Base bases[2], MapWaypoint start, MapWaypoint end,

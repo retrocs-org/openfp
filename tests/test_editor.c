@@ -1196,11 +1196,11 @@ static int check_river(void)
     key(SDLK_r);
     ok &= g.map.type[63][65] == TILE_WATER;
     key(SDLK_u);
-    map_set(&g.map, 61, 54, TILE_ROAD);
+    map_set(&g.map, 61, 54, TILE_WALL);
     key(SDLK_SLASH); editor_text(&e, "river"); key(SDLK_RETURN);
     at(52, 54, SDLK_1); press(IN_FIRE);
     at(65, 54, 0); key(SDLK_RETURN);
-    ok &= e.shape_stage && !e.shape_valid && g.map.type[54][61] == TILE_ROAD &&
+    ok &= e.shape_stage && !e.shape_valid && g.map.type[54][61] == TILE_WALL &&
           g.map.type[54][52] == TILE_SAND;
     at(52, 62, 0); press(IN_FIRE);
     key(SDLK_BACKSPACE);
@@ -1215,8 +1215,37 @@ static int check_river(void)
     editor_update(&e, IN_MINE, 0, -1, -1, 0, 0);
     editor_update(&e, IN_MINE, 0, -1, -1, 0, 0);
     key(0);
-    ok &= !e.shape_stage && g.map.type[54][61] == TILE_ROAD;
+    ok &= !e.shape_stage && g.map.type[54][61] == TILE_WALL;
     printf("editor river preview, protection, width, banks and history: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+static int check_river_crossings(void)
+{
+    int ok = 1;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    for (int y = 55; y <= 65; y++)
+        for (int x = 50; x <= 70; x++)
+            map_set(&g.map, x, y, x == 55 || x == 60 || x == 65 ? TILE_ROAD : TILE_SAND);
+    key(SDLK_SLASH); editor_text(&e, "river"); key(SDLK_RETURN);
+    at(52, 60, SDLK_2); press(IN_FIRE);
+    at(68, 60, 0);
+    ok &= e.shape_valid && editor_river_crossings(&e);
+    key(SDLK_c); key(SDLK_t);                 /* second crossing: ford */
+    key(SDLK_c); key(SDLK_t); key(SDLK_t);    /* third crossing: gap */
+    ok &= e.river_choice_count == 2 && g.map.type[60][60] == TILE_ROAD;
+    key(SDLK_RETURN);
+    ok &= g.map.type[60][55] == TILE_BRIDGE && g.map.type[59][55] == TILE_BRIDGE &&
+          g.map.type[60][60] == TILE_SHALLOW && g.map.type[59][60] == TILE_SHALLOW &&
+          g.map.type[60][65] == TILE_WATER && g.map.type[59][65] == TILE_WATER &&
+          g.map.type[58][65] == TILE_ROAD && g.map.type[61][55] == TILE_ROAD;
+    key(SDLK_u);
+    ok &= g.map.type[60][55] == TILE_ROAD && g.map.type[60][60] == TILE_ROAD &&
+          g.map.type[60][65] == TILE_ROAD;
+    key(SDLK_r);
+    ok &= g.map.type[60][55] == TILE_BRIDGE && g.map.type[60][60] == TILE_SHALLOW;
+    printf("river crossing choices, preview, and atomic undo: %s\n", ok ? "ok" : "FAILED");
     return ok;
 }
 
@@ -1375,11 +1404,73 @@ static int check_campaign_links(void)
     return ok;
 }
 
+static int check_campaign_branches(void)
+{
+    static MapEntry maps[4];
+    static char base[MAPFILE_MAX], text[MAPFILE_MAX];
+    const char *names[] = {"branch-start.ofpmap", "branch-win.ofpmap", "branch-loss.ofpmap", "branch-end.ofpmap"};
+    char error[96];
+    int ok = 1, empty;
+    game_init(&g, 300, BIOME_DESERT);
+    if (!mapfile_save(&g.map, g.bases, BIOME_DESERT, "Mission", base, sizeof base)) return 0;
+    const char *body = strchr(base, '\n') + 1;
+    for (int i = 0; i < 4; i++) {
+        snprintf(maps[i].path, sizeof maps[i].path, "%.960s%s", maps_user_dir(), names[i]);
+        snprintf(maps[i].name, sizeof maps[i].name, "Mission %d", i + 1);
+    }
+    snprintf(text, sizeof text, "OFPMAP 1\ndescription=Branching\nnext_map=%s\nnext_loss=%s\n"
+             "next_objective=1 %s\ntrigger=time 10 -> message any Objective met\n%s",
+             names[1], names[2], names[3], body);
+    ok &= !maps_write(maps[0].path, text);
+    ok &= !mapfile_load(&g.map, g.bases, NULL, NULL, 0, text, 300);
+    uint8_t fired[MAP_TRIGGERS] = {0};
+    ok &= !strcmp(maps_campaign_branch(&g.map, fired, 1), names[1]);
+    ok &= !strcmp(maps_campaign_branch(&g.map, fired, 0), names[2]);
+    fired[0] = 1;
+    ok &= !strcmp(maps_campaign_branch(&g.map, fired, 0), names[3]) &&
+          !strcmp(maps_campaign_branch(&g.map, fired, 1), names[3]);
+    snprintf(text, sizeof text, "OFPMAP 1\nnext_map=%s\n%s", names[3], body);
+    ok &= !maps_write(maps[1].path, text) && !maps_write(maps[2].path, text) &&
+          !maps_write(maps[3].path, base);
+    ok &= !maps_campaign_validate(maps, 4, 0, &empty, error) && empty == 3;
+    snprintf(text, sizeof text, "OFPMAP 1\nnext_loss=%s\n%s", names[0], body);
+    ok &= !maps_write(maps[2].path, text);
+    ok &= maps_campaign_validate(maps, 4, 0, &empty, error) < 0 && strstr(error, "LOOP");
+    ok &= maps_campaign_validate(maps, 2, 0, &empty, error) < 0 && strstr(error, "MISSING");
+    snprintf(text, sizeof text, "OFPMAP 1\nnext_objective=2 %s\n%s", names[3], body);
+    ok &= !maps_write(maps[0].path, text);
+    ok &= maps_campaign_validate(maps, 4, 0, &empty, error) < 0 && strstr(error, "INVALID OBJECTIVE");
+    snprintf(text, sizeof text, "OFPMAP 1\nnext_objective=1 %s\n"
+             "trigger=enter 1 any -> message any Objective met\n%s", names[3], body);
+    ok &= !maps_write(maps[0].path, text);
+    ok &= maps_campaign_validate(maps, 4, 0, &empty, error) < 0 && strstr(error, "CANNOT BE REACHED");
+    for (int i = 0; i < 4; i++) remove(maps[i].path);
+
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    editor_command("campaign branches");
+    ok &= e.details == 2;
+    detail(84, names[2]);
+    detail(122, "12 branch-end.ofpmap");
+    key(SDLK_ESCAPE);
+    ok &= !strcmp(g.map.details.next_loss, names[2]);
+    map_campaign_trigger_removed(&g.map.details, 2);
+    ok &= !strcmp(g.map.details.next_objective, "11 branch-end.ofpmap");
+    if (mapfile_save_draft(&g.map, g.bases, BIOME_JUNGLE, "Branches", text, sizeof text)) {
+        ok &= strstr(text, "next_loss=branch-loss.ofpmap") && strstr(text, "next_objective=11 branch-end.ofpmap");
+    } else ok = 0;
+    map_campaign_trigger_removed(&g.map.details, 11);
+    ok &= !g.map.details.next_objective[0];
+    printf("campaign outcome branches, convergent links, validation and map fields: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 int main(void) {
     int surfaces_ok=check_surfaces();
     surfaces_ok &= check_campaign_links();
+    surfaces_ok &= check_campaign_branches();
     surfaces_ok &= check_path_smooth();
     surfaces_ok &= check_river();
+    surfaces_ok &= check_river_crossings();
     surfaces_ok &= check_bridge_template();
     surfaces_ok &= check_scatter();
     surfaces_ok &= check_area_tools();

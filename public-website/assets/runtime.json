@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "core_id": "74ff5ca6585b7d33667bbbaa8b092f1fd561d6f3f028a330757d5a30678116d6",
+  "core_id": "17c8851e3cc3f6eac02d3484f540912d508ac85e520066cd59826a77b114c671",
   "worlds": [
     "classic",
     "desert",
@@ -39,18 +39,18 @@
     "src/core/game.c": "263bacfcefc37c3fa20bb85ed64896956291891bf9bd4af0dc018f0b68bab6f2",
     "src/core/game.h": "34c97bd70408283f175027fe23f8b999faea85b0d8142e384f77d7261cfe42bb",
     "src/core/game_internal.h": "86ba2e1fe6977f91c656bf947021c395d99ada35f33633250c577e2a8a62e306",
-    "src/core/mapfile.c": "48578a50f64d4a91a827c1032e3f78c9f6e6543803117f6f8ae7558a34b26a77",
+    "src/core/mapfile.c": "2b6f249404d7d8b687eb534ff14c90c6141702f4a3eb71e7714e01691e73e878",
     "src/core/match.c": "28ca41b6ff73e01f7967f367349fb188176731c305cf1ada8e950319c78a2372",
     "src/core/match.h": "2cac15bd0fa74fdeb6fe426d3a492aec44141a5313908705ffba375897096707",
     "src/core/world.c": "14b6d513e4ca7aff0706eeed6f6e19b722d495aa7d9c3e68b9519adec5d8adbf",
-    "src/core/world.h": "c4e48f6605cf0bd6c69e35f2f478e8108936a0ada9c4a0c0ea24e6214aae6760",
+    "src/core/world.h": "20c685155ead79157437499ba3f0be9c8c9712fefb31954f46f880edb532c896",
     "src/core/worldgen.c": "5eb9465d91df459a9d5357eaf070477b45f2326695c468c98da1cf3d6f57d953",
     "src/web/ofp_web.c": "d193590d341afb1747832ba2ef1cbce14615b62d8c0c2096ba9d57b50d40c2d3",
     "tools/build_web.sh": "463793a7b350190166a23cc01d1073f5fd211c17e1ae7980de461c2e8cceb3a5",
     "tools/web_release.py": "52c942833d858cdfd9abcf55a5ae12e22a65476cb1fd10af497cdffad7bcc458"
   },
   "artifacts": {
-    "public-website/assets/ofp.wasm": "f430a6cfa58c77e56170cbac49135713e82a5ca4d96c56e7680c74ebc2f50152",
+    "public-website/assets/ofp.wasm": "6b330bb7705e7e89d5cf5d0f9278d1c52ff584a87fcada4f374323d694ab94e3",
     "public-website/assets/replay.js": "ca1523473985e44ac86fb859f507d6317b880e1339c17858a67c137d2903ba7c",
     "public-website/assets/viewer.js": "f78224be6b674b4c507a55fc79df7cc0bea14ff032deeb4d98e8254a677409e9",
     "public-website/assets/sprites/tanks-classic.png": "9295c63ecff3c684a8df972cfb58fee68ce6f34eb81426f412e5b1713341d5ab",

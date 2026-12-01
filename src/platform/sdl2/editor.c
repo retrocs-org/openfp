@@ -92,7 +92,9 @@ static void canvas_camera(const Editor *e, int *x, int *y) {
 static void undo_push(Editor *e);
 static MapPlaytest *bot_test, *bot_baseline;
 static int bot_saved_snapshot;
-static MapShapeMask shape_mask, river_banks_mask;
+static MapShapeMask shape_mask;
+static MapRiverCrossings river_crossings;
+static const char *const river_crossing_names[] = {"BRIDGE", "FORD", "GAP"};
 static MapTerrainPlan terrain_plan;
 static const TileType scatter_tiles[] = {TILE_TREE, TILE_ROCK, TILE_RUBBLE};
 static const char *const scatter_names[] = {"TREES", "ROCKS", "RUBBLE"};
@@ -676,6 +678,29 @@ static void paste_confirm(Editor *e) {
     }
 }
 
+int editor_river_crossings(const Editor *e)
+{
+    return !e->menu && e->shape_stage == ED_TERRAIN_DRAFT &&
+           tools[e->tool].kind == K_RIVER && river_crossings.count;
+}
+
+static void river_crossing_cycle(Editor *e)
+{
+    if (!river_crossings.count || !river_crossings.available) return;
+    MapRiverCrossing choice = river_crossings.sites[e->river_crossing];
+    choice.kind = (uint8_t)((choice.kind + 1) % (RIVER_GAP + 1));
+    int i = 0;
+    for (; i < e->river_choice_count; i++)
+        if (e->river_choices[i].at.x == choice.at.x && e->river_choices[i].at.y == choice.at.y) break;
+    if (i == RIVER_CROSSING_LIMIT) {
+        say(e, "CROSSING CHOICE LIMIT REACHED; START A NEW RIVER");
+        return;
+    }
+    if (i == e->river_choice_count) e->river_choice_count++;
+    e->river_choices[i] = choice;
+    e->shape_valid = -1;
+}
+
 static int terrain_preview(Editor *e, char error[64])
 {
     int kind = tools[e->tool].kind;
@@ -689,9 +714,13 @@ static int terrain_preview(Editor *e, char error[64])
     if (e->waypoint_move >= 0) points[e->waypoint_move] = cursor;
     else if (n < MAP_WAYPOINTS && (points[n - 1].x != cursor.x || points[n - 1].y != cursor.y))
         points[n++] = cursor;
-    if (kind == K_RIVER)
-        return map_river_plan(&e->g->map, e->g->bases, points, n, e->brush, e->river_banks,
-                              e->symmetry, e->g->biome, &shape_mask, &river_banks_mask, error);
+    if (kind == K_RIVER) {
+        int result = map_river_plan(&e->g->map, e->g->bases, points, n, e->brush, e->river_banks,
+                                    e->symmetry, e->g->biome, e->river_choices, e->river_choice_count,
+                                    &river_crossings, &terrain_plan, error);
+        if (e->river_crossing >= river_crossings.count) e->river_crossing = 0;
+        return result;
+    }
     if (map_waypoint_mask(&e->g->map, points, n, e->brush, e->symmetry, &shape_mask, error)) {
         memset(&terrain_plan, 0, sizeof terrain_plan);
         return -1;
@@ -706,8 +735,7 @@ static void terrain_confirm(Editor *e)
     int changes = terrain_preview(e, error);
     if (changes <= 0) { say(e, changes < 0 ? error : "NO TERRAIN TO CHANGE"); return; }
     undo_push(e);
-    if (kind == K_RIVER) map_river_apply(&e->g->map, &shape_mask, &river_banks_mask);
-    else map_terrain_apply(&e->g->map, &terrain_plan);
+    map_terrain_apply(&e->g->map, &terrain_plan);
     e->shape_stage = 0;
     e->terrain_drag = 0;
     e->dirty = 1;
@@ -729,6 +757,8 @@ static void terrain_point(Editor *e)
     int kind = tools[e->tool].kind;
     if (e->shape_stage != ED_TERRAIN_DRAFT) {
         e->shape_stage = ED_TERRAIN_DRAFT;
+        e->river_choice_count = e->river_crossing = 0;
+        river_crossings.count = 0;
         e->waypoint_count = 0;
         e->waypoint_move = -1;
         e->terrain_drag = 0;
@@ -980,7 +1010,7 @@ enum {
     E_PREFABS,
     E_RECENT,
     E_VERSIONS,
-    E_SAVE_AS,
+    E_SAVE_AS, E_CAMPAIGN_BRANCHES,
     E_INSPECT,
     E_DIFF, E_TERRAIN_ONLY, E_RESTORE_AREA, E_BRIDGE_OUT, E_REACH,
     E_LOCK_GROUND, E_LOCK_BUILDINGS, E_LOCK_ZONES
@@ -1007,6 +1037,7 @@ static const struct {
                 {"PREFAB LIBRARY", E_PREFABS},
                 {"RANDOM MAP  >", E_RANDOM_SHOW},
                 {"ERASE MAP", SDLK_c},
+                {"CAMPAIGN BRANCHES", E_CAMPAIGN_BRANCHES},
                 {"BACK", E_BACK}},
     [E_OPTIONS] = {{"SET WORLD", E_WORLD},
                    {"SET WEATHER", E_WEATHER},
@@ -1468,6 +1499,12 @@ static int editor_menu_input(Editor *e, InputBits pressed, int key, int mx, int 
     case E_RECENT:
         library_open(e, 3);
         return 0;
+    case E_CAMPAIGN_BRANCHES:
+        editor_page(e, E_CLOSED);
+        e->details = 2;
+        e->detail_row = 0;
+        e->detail_edit = -1;
+        return 0;
     case E_SAVE_AS:
         name_begin(e, 3);
         return 0;
@@ -1699,10 +1736,20 @@ static void overview_move(Editor *e, int dx, int dy)
 enum { DETAIL_DONE = 5, DETAIL_ROWS };
 static const char *const detail_labels[DETAIL_DONE] = { "NAME", "DESCRIPTION", "AUTHOR", "CONTACT", "NEXT MISSION FILE" };
 static const int detail_y[DETAIL_ROWS] = { 39, 62, 118, 141, 164, 187 };
+static const int branch_y[] = {39, 77, 115, 187};
+static const char *const branch_labels[] = {"WIN / NEXT MISSION FILE", "LOSS OR DRAW MISSION FILE",
+                                            "OBJECTIVE TRIGGER NUMBER AND MISSION FILE"};
+
 
 static char *detail_field(Editor *e, int row, size_t *cap)
 {
     MapDetails *d = &e->g->map.details;
+    if (e->details == 2) {
+        if (row == 0) { *cap = sizeof d->next_map; return d->next_map; }
+        if (row == 1) { *cap = sizeof d->next_loss; return d->next_loss; }
+        *cap = sizeof d->next_objective;
+        return d->next_objective;
+    }
     switch (row) {
     case 0: *cap = 41; return e->name;
     case 1: *cap = sizeof d->description; return d->description;
@@ -1757,10 +1804,12 @@ void editor_text(Editor *e, const char *text)
 
 static void details_input(Editor *e, int key, InputBits pressed, int click, int x, int y)
 {
+    int done = e->details == 2 ? 3 : DETAIL_DONE;
+    const int *rows = e->details == 2 ? branch_y : detail_y;
     if (e->detail_edit >= 0) {
         size_t len = strlen(e->detail_draft);
         if (key == SDLK_BACKSPACE && len) e->detail_draft[len - 1] = 0;
-        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || (click && x >= 32 && x < 352 && y >= detail_y[DETAIL_DONE] && y < 202)) {
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || (click && x >= 32 && x < 352 && y >= rows[done] && y < 202)) {
             size_t cap;
             char *dst = detail_field(e, e->detail_edit, &cap);
             if (strcmp(dst, e->detail_draft)) {
@@ -1774,15 +1823,15 @@ static void details_input(Editor *e, int key, InputBits pressed, int click, int 
         return;
     }
     if (key == SDLK_ESCAPE || key == ED_KEY_MENU || (pressed & IN_MINE)) { e->details = 0; return; }
-    if (pressed & IN_UP) e->detail_row = (e->detail_row + DETAIL_DONE) % DETAIL_ROWS;
-    if (pressed & IN_DOWN) e->detail_row = (e->detail_row + 1) % DETAIL_ROWS;
+    if (pressed & IN_UP) e->detail_row = (e->detail_row + done) % (done + 1);
+    if (pressed & IN_DOWN) e->detail_row = (e->detail_row + 1) % (done + 1);
     if (click) {
-        if (x < 32 || x >= 352 || y < detail_y[0] || y >= 202) return;
-        for (e->detail_row = DETAIL_DONE; y < detail_y[e->detail_row]; e->detail_row--) {}
+        if (x < 32 || x >= 352 || y < rows[0] || y >= 202) return;
+        for (e->detail_row = done; y < rows[e->detail_row]; e->detail_row--) {}
     }
     if (click || (pressed & IN_FIRE) || key == SDLK_RETURN || key == SDLK_KP_ENTER) {
         size_t cap;
-        if (e->detail_row == DETAIL_DONE) { e->details = 0; return; }
+        if (e->detail_row == done) { e->details = 0; return; }
         e->detail_edit = e->detail_row;
         snprintf(e->detail_draft, sizeof e->detail_draft, "%s", detail_field(e, e->detail_row, &cap));
         SDL_StartTextInput();
@@ -2207,6 +2256,13 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
                 e->shape_valid = -1;
                 say(e, "MOVE THE POINT, THEN CLICK OR FIRE");
             } else say(e, "PLACE THE CURSOR ON A WAYPOINT");
+            return ED_NOTHING;
+        }
+        if (tools[e->tool].kind == K_RIVER && (key == SDLK_c || key == SDLK_t)) {
+            if (!river_crossings.count) say(e, "NO ROAD CROSSINGS IN THIS PREVIEW");
+            else if (key == SDLK_c) e->river_crossing = (e->river_crossing + 1) % river_crossings.count;
+            else if (river_crossings.available) river_crossing_cycle(e);
+            else say(e, "THIS WORLD SUPPORTS GAPS ONLY");
             return ED_NOTHING;
         }
         if (key == SDLK_t && tools[e->tool].kind == K_BRIDGE_TEMPLATE) {
@@ -2799,31 +2855,33 @@ static void editor_menu_draw(SDL_Renderer *r, const HudColors *c, const Editor *
 
 static void details_draw(SDL_Renderer *r, const HudColors *c, Editor *e)
 {
-    int i;
+    int branches = e->details == 2, done = branches ? 3 : DETAIL_DONE;
+    const int *rows = branches ? branch_y : detail_y;
+    const char *const *labels = branches ? branch_labels : detail_labels;
     ui_backdrop(r, 0, 0, 384, 216);
     ui_panel(r, 22, 8, 340, 200);
-    ui_text_bold(r, 35, 20, 1, c->value, "MAP DETAILS");
-    for (i = 0; i < DETAIL_DONE; i++) {
+    ui_text_bold(r, 35, 20, 1, c->value, branches ? "CAMPAIGN BRANCHES" : "MAP DETAILS");
+    for (int i = 0; i < done; i++) {
         size_t cap, len;
         const char *value = i == e->detail_edit ? e->detail_draft : detail_field(e, i, &cap);
-        int line, lines = i == 1 ? 5 : 1;
+        int line, lines = !branches && i == 1 ? 5 : 1;
         len = strlen(value);
         if (lines == 1 && len > 38) value += len - 38;
-        ui_box(r, 32, detail_y[i], 320, detail_y[i + 1] - detail_y[i] - 3);
-        ui_text(r, 38, detail_y[i] + 3, 1, i == e->detail_row ? c->value : UI_GREY, detail_labels[i]);
+        ui_box(r, 32, rows[i], 320, rows[i + 1] - rows[i] - 3);
+        ui_text(r, 38, rows[i] + 3, 1, i == e->detail_row ? c->value : UI_GREY, labels[i]);
         for (line = 0; line < lines && *value; line++) {
             char chunk[39];
             size_t n = strlen(value);
             if (n > sizeof chunk - 1) n = sizeof chunk - 1;
             memcpy(chunk, value, n); chunk[n] = 0;
-            ui_text(r, 38, detail_y[i] + 12 + 8 * line, 1, UI_WHITE, chunk);
+            ui_text(r, 38, rows[i] + 12 + 8 * line, 1, UI_WHITE, chunk);
             value += n;
         }
     }
-    ui_box(r, 32, detail_y[DETAIL_DONE], 320, 16);
-    ui_text(r, 38, detail_y[DETAIL_DONE] + 4, 1, e->detail_row == DETAIL_DONE ? c->value : UI_WHITE,
+    ui_box(r, 32, rows[done], 320, 16);
+    ui_text(r, 38, rows[done] + 4, 1, e->detail_row == done ? c->value : UI_WHITE,
             e->detail_edit >= 0 ? "APPLY FIELD" : "DONE");
-    const char *hint = e->detail_row == 4 ? "USE THE NEXT MAP FILE NAME, OR LEAVE EMPTY" :
+    const char *hint = branches ? "OBJECTIVE EXAMPLE: 3 RESCUE.OFPMAP" : e->detail_row == 4 ? "USE THE NEXT MAP FILE NAME, OR LEAVE EMPTY" :
                                            "CONTACT IS PUBLIC WHEN UPLOADED";
     ui_text(r, 34, 204, 1, UI_GREY, e->detail_edit >= 0 ? "ENTER APPLY   ESC CANCEL" : hint);
 }
@@ -3321,23 +3379,25 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
             SDL_RenderDrawRect(r, &sel);
         }
         int scatter = editor_scatter_selected(e);
-        int planned = scatter || (e->shape_stage == ED_TERRAIN_DRAFT && k != K_RIVER);
+        int planned = scatter || e->shape_stage == ED_TERRAIN_DRAFT;
         if (e->shape_stage >= 2 || scatter) {
             SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
             for (int yy = cam_y / ts; yy < e->g->map.h && yy * ts < cam_y + VIEW.h; yy++)
                 for (int xx = cam_x / ts; xx < e->g->map.w && xx * ts < cam_x + VIEW.w; xx++) {
                     int preview = -1;
                     if (planned) preview = terrain_plan.tiles[yy][xx] - 1;
-                    else if (map_shape_has(&shape_mask, xx, yy))
-                        preview = e->shape_stage == ED_TERRAIN_DRAFT ? TILE_WATER : e->shape_tile;
-                    else if (e->shape_stage == ED_TERRAIN_DRAFT && map_shape_has(&river_banks_mask, xx, yy))
-                        preview = TILE_SHALLOW;
+                    else if (map_shape_has(&shape_mask, xx, yy)) preview = e->shape_tile;
                     if (preview < 0) continue;
                     SDL_Rect tile = {VIEW.x + xx * ts - cam_x, VIEW.y + yy * ts - cam_y, ts, ts};
                     render_editor_art(r, st, preview, 0, &tile, 170);
                     int valid = scatter || e->shape_valid;
                     SDL_SetRenderDrawColor(r, valid ? 90 : 255, valid ? 230 : 70, 100, 100);
                     SDL_RenderFillRect(r, &tile);
+                    if (e->shape_stage == ED_TERRAIN_DRAFT && k == K_RIVER &&
+                        river_crossings.group[yy][xx] == e->river_crossing + 1) {
+                        SDL_SetRenderDrawColor(r, 255, 215, 70, 255);
+                        SDL_RenderDrawRect(r, &tile);
+                    }
                 }
             SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
             if (e->shape_stage == ED_TERRAIN_DRAFT)
@@ -3465,6 +3525,13 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
                            (e->river_banks ? "ENTER/START: LAY   M: MOVE   B/X: BANKS ON" :
                                              "ENTER/START: LAY   M: MOVE   B/X: BANKS OFF");
         ui_box(r, 8, BAR_Y, 369, 14);
+        if (k == K_RIVER && river_crossings.count) {
+            snprintf(buf, sizeof buf, "C: %d/%d %s   %sENTER/START: APPLY",
+                     e->river_crossing + 1, river_crossings.count,
+                     river_crossing_names[river_crossings.sites[e->river_crossing].kind],
+                     river_crossings.available ? "T: CHANGE   " : "");
+            help = buf;
+        }
         ui_text(r, 13, BAR_Y + 4, 1, UI_WHITE, help);
     } else {
         {
@@ -4624,6 +4691,7 @@ static void trig_delete(Editor *e, int index)
     undo_push(e);
     memmove(&m->triggers[index], &m->triggers[index + 1], (size_t)(m->num_triggers - index - 1) * sizeof m->triggers[0]);
     m->num_triggers--;
+    map_campaign_trigger_removed(&m->details, index + 1);
     memset(&m->triggers[m->num_triggers], 0, sizeof m->triggers[0]);
     for (i = 0; i < m->num_triggers; i++)                /* "after": the numbers after it move up one */
         if (m->triggers[i].cond == TRIG_AFTER) {

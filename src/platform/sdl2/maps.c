@@ -233,48 +233,111 @@ int maps_campaign_next(const MapEntry *maps, int n, int current, const char *nam
     return matches > 1 ? CAMPAIGN_AMBIGUOUS : found;
 }
 
+const char *maps_campaign_branch(const Map *map, const uint8_t fired[MAP_TRIGGERS], int won)
+{
+    int trigger;
+    const MapDetails *details = &map->details;
+    const char *objective = map_campaign_objective(details, &trigger);
+    if (objective && trigger <= map->num_triggers && fired[trigger - 1]) return objective;
+    return won ? details->next_map : details->next_loss;
+}
+
+typedef struct {
+    const MapEntry *maps;
+    int n, empty;
+    Game *game;
+    uint8_t seen[MAPS_MAX];    /* 1: on the current DFS path, 2: already checked */
+    char *error;
+} CampaignCheck;
+
+/* Reject dependency cycles and conditions whose referenced objects cannot exist. */
+static int campaign_objective_reachable(const Map *m, int trigger)
+{
+    uint32_t seen = 0;
+    while (trigger >= 1 && trigger <= m->num_triggers) {
+        uint32_t bit = UINT32_C(1) << (trigger - 1);
+        if (seen & bit) return 0;
+        seen |= bit;
+        const MapTrigger *t = &m->triggers[trigger - 1];
+        if (t->cond == TRIG_AFTER) { trigger = t->cval; continue; }
+        if (t->cond == TRIG_ENTER)
+            return t->cval >= 1 && t->cval <= MAP_ZONES && m->zones[t->cval - 1].used;
+        if (t->cond == TRIG_DESTROYED) {
+            int id = t->cx < m->w && t->cy < m->h ? m->sid[t->cy][t->cx] : 0;
+            return id && !(struct_info[m->st[id - 1].type].flags & SF_INDESTRUCTIBLE);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int campaign_check_mission(CampaignCheck *check, int index)
+{
+    const MapEntry *maps = check->maps;
+    if (check->seen[index] == 2) return 0;
+    if (check->seen[index] == 1) {
+        snprintf(check->error, 96, "CAMPAIGN LOOP AT %.55s", maps[index].name);
+        return -1;
+    }
+    check->seen[index] = 1;
+    char *text = maps_read(maps[index].path);
+    MatchSetup setup = {0};
+    setup.seed = (uint32_t)(31001 + index);
+    setup.biome = text ? (uint8_t)mapfile_biome(text) : BIOME_CLASSIC;
+    setup.camp_garages = 4;
+    setup.players = 1;
+    setup.cls[0] = TANK_MEDIUM;
+    int valid = text && !match_start(check->game, &setup, text);
+    free(text);
+    if (!valid) {
+        snprintf(check->error, 96, "CANNOT LOAD MISSION %.60s", maps[index].name);
+        return -1;
+    }
+    MapDetails details = check->game->map.details;
+    if (!details.description[strspn(details.description, " \t")]) check->empty++;
+    int trigger;
+    const char *objective = map_campaign_objective(&details, &trigger);
+    if (details.next_objective[0] && (!objective || trigger > check->game->map.num_triggers)) {
+        snprintf(check->error, 96, "%.48s: INVALID OBJECTIVE TRIGGER", maps[index].name);
+        return -1;
+    }
+    if (objective && !campaign_objective_reachable(&check->game->map, trigger)) {
+        snprintf(check->error, 96, "%.48s: OBJECTIVE BRANCH CANNOT BE REACHED", maps[index].name);
+        return -1;
+    }
+    const char *links[] = {details.next_map, details.next_loss, objective};
+    const char *labels[] = {"WIN", "LOSS", "OBJECTIVE"};
+    for (int i = 0; i < 3; i++) {
+        if (!links[i] || !links[i][0]) continue;
+        int next = maps_campaign_next(maps, check->n, index, links[i]);
+        if (next < 0) {
+            const char *reason = next == CAMPAIGN_AMBIGUOUS ? "AMBIGUOUS" :
+                                 next == CAMPAIGN_BAD_LINK ? "INVALID" : "MISSING";
+            snprintf(check->error, 96, "%.28s: %s %s LINK %.32s", maps[index].name, reason, labels[i], links[i]);
+            return -1;
+        }
+        if (campaign_check_mission(check, next)) return -1;
+    }
+    check->seen[index] = 2;
+    return 0;
+}
+
 int maps_campaign_validate(const MapEntry *maps, int n, int first, int *empty, char error[96])
 {
-    uint8_t seen[MAPS_MAX] = {0};
     *empty = 0;
+    error[0] = 0;
     if (first < 0 || first >= n || n > MAPS_MAX) {
         snprintf(error, 96, "FIRST CAMPAIGN MAP IS MISSING");
         return -1;
     }
-    Game *game = malloc(sizeof *game);
-    if (!game) { snprintf(error, 96, "NOT ENOUGH MEMORY TO CHECK CAMPAIGN"); return -1; }
-    int result = -1;
-    for (int i = first;;) {
-        if (seen[i]) {
-            snprintf(error, 96, "CAMPAIGN LOOP AT %.55s", maps[i].name);
-            break;
-        }
-        seen[i] = 1;
-        char *text = maps_read(maps[i].path);
-        MatchSetup setup = {0};
-        setup.seed = (uint32_t)(31001 + i);
-        setup.biome = text ? (uint8_t)mapfile_biome(text) : BIOME_CLASSIC;
-        setup.camp_garages = 4;
-        setup.players = 1;
-        setup.cls[0] = TANK_MEDIUM;
-        int valid = text && !match_start(game, &setup, text);
-        free(text);
-        if (!valid) {
-            snprintf(error, 96, "CANNOT LOAD MISSION %.60s", maps[i].name);
-            break;
-        }
-        const MapDetails *details = &game->map.details;
-        if (!details->description[strspn(details->description, " \t")]) (*empty)++;
-        if (!details->next_map[0]) { result = 0; error[0] = 0; break; }
-        int next = maps_campaign_next(maps, n, i, details->next_map);
-        if (next < 0) {
-            const char *reason = next == CAMPAIGN_AMBIGUOUS ? "AMBIGUOUS" :
-                                 next == CAMPAIGN_BAD_LINK ? "INVALID" : "MISSING";
-            snprintf(error, 96, "%.38s: %s LINK %.32s", maps[i].name, reason, details->next_map);
-            break;
-        }
-        i = next;
-    }
-    free(game);
+    CampaignCheck check = {0};
+    check.maps = maps;
+    check.n = n;
+    check.error = error;
+    check.game = malloc(sizeof *check.game);
+    if (!check.game) { snprintf(error, 96, "NOT ENOUGH MEMORY TO CHECK CAMPAIGN"); return -1; }
+    int result = campaign_check_mission(&check, first);
+    *empty = check.empty;
+    free(check.game);
     return result;
 }

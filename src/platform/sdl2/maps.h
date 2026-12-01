@@ -5,6 +5,8 @@
 #ifndef OFP_SDL2_MAPS_H
 #define OFP_SDL2_MAPS_H
 
+#include "core/world.h"
+
 #define MAPS_MAX 128   /* bundled maps plus room for player maps */
 
 typedef struct {
@@ -30,6 +32,7 @@ const char *maps_user_dir(void);                       /* ends in a separator; c
 
 enum { CAMPAIGN_MISSING = -1, CAMPAIGN_AMBIGUOUS = -2, CAMPAIGN_BAD_LINK = -3 };
 int maps_campaign_next(const MapEntry *maps, int n, int current, const char *name);
+const char *maps_campaign_branch(const Map *map, const uint8_t fired[MAP_TRIGGERS], int won);
 int maps_campaign_validate(const MapEntry *maps, int n, int first, int *empty, char error[96]);
 
 #endif

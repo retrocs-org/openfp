@@ -34,6 +34,8 @@ typedef struct {
     MapWaypoint waypoints[MAP_WAYPOINTS];
     int waypoint_count, waypoint_move, preview_x, preview_y, preview_width;
     int river_banks, bridge_wreck, bridge_approaches, terrain_drag;
+    MapRiverCrossing river_choices[RIVER_CROSSING_LIMIT];
+    int river_choice_count, river_crossing;
     int scatter_tile, scatter_density, scatter_spacing;
     int selected, shape_stage, shape_valid, shape_tile, heat_refresh, paste_move, bot_page, heatmap,
         heat_baseline, heat_stale;
@@ -79,6 +81,7 @@ void editor_scroll(Editor *e, int dx, int dy);   /* the right stick: the cursor 
 /* text: an .ofpmap to edit, or NULL for an empty Large map */
 void editor_open(Editor *e, Game *g, const char *text, const char *path, int user, uint32_t seed, int biome);
 int editor_scatter_selected(const Editor *e);
+int editor_river_crossings(const Editor *e);
 int editor_playtest_step(Editor *e, unsigned ticks);
 /* nav: arrows / pad; key: SDL keycode pressed this frame (0 = none);
  * mouse in logical screen coordinates, buttons as SDL_BUTTON masks, wheel steps */

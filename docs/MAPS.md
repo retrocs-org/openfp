@@ -368,8 +368,12 @@ toggle shallow banks in worlds that support them. Press **M** over a waypoint
 to move it, then click or press Fire to place it again. Backspace removes the
 last point. Enter or Start commits the preview in one undo step. Escape or
 the controller's back button cancels it. The brush respects symmetry and
-rejects routes through roads, bridges, walls, buildings, protected camp
-ground or spawns.
+rejects routes through bridges, walls, buildings, protected camp ground or
+spawns. It detects connected stretches of road within the stream as separate
+crossings. Press **C** (right-stick click) to select a crossing and **T**
+(controller **Y**) to switch it between bridge, ford, and gap. Bridges are
+the default where supported. Classic rules use gaps. The preview shows the
+crossing tiles before you apply the whole river.
 
 ## Terrain-only selections and area restore
 
@@ -452,6 +456,18 @@ panel. In a map file, add `next_map=second.ofpmap` before the tile section.
 Put both files in the same folder so the client can resolve the filename.
 Use `description=` for the briefing text and leave `next_map` out of the
 last map.
+
+**File → Campaign Branches** lets you set destinations for wins, losses or
+draws, and completed objectives. An objective branch uses a one-based trigger
+number and a map filename, for example `3 rescue.ofpmap`. After a mission ends,
+its objective branch takes priority if that trigger fired. Otherwise the win
+or loss branch applies. Leaving the win destination blank ends the campaign
+on a win. Leaving the loss destination blank retries the mission.
+
+The equivalent map fields are `next_map=`, `next_loss=`, and
+`next_objective=3 rescue.ofpmap`. Validation follows every configured branch,
+allows different branches to rejoin, and flags loops, missing or ambiguous
+map links, and objective branches with missing or circular trigger dependencies.
 
 ## Scripted events (triggers)
 

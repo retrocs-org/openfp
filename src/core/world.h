@@ -119,6 +119,7 @@ typedef struct {
 
 typedef struct {
     char description[161], author[41], contact[81], next_map[81];
+    char next_loss[81], next_objective[96];
 } MapDetails;
 
 /* Scripted events (zone= and trigger= lines): when a condition comes true, an action happens. All
@@ -139,6 +140,9 @@ enum { TRIG_TIME, TRIG_ENTER, TRIG_DESTROYED, TRIG_RESCUED, TRIG_KILLS, TRIG_AFT
 enum { TRIGA_MESSAGE, TRIGA_DESTROY, TRIGA_DESTROY_ZONE, TRIGA_BUILD, TRIGA_WEATHER, TRIGA_WIN, TRIGA_DRAW,
        TRIGA_ATTACK, TRIGA_DEFEND, TRIGA_PATROL,
        TRIG_ACTIONS };
+/* next_objective uses a one-based trigger number followed by a map filename. */
+const char *map_campaign_objective(const MapDetails *details, int *trigger);
+void map_campaign_trigger_removed(MapDetails *details, int trigger);
 enum { TRIG_SIDE_CAMP, TRIG_SIDE_FORTRESS, TRIG_SIDE_ANY, TRIG_SIDES };   /* (camp = TEAM_PLAYER, fortress = TEAM_ENEMY) */
 typedef struct { uint8_t used, x, y, w, h; } MapZone;                     /* (zones[id - 1]) */
 typedef struct {

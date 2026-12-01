@@ -1786,49 +1786,91 @@ int map_waypoint_mask(const Map *m, const MapWaypoint *points, int count,
     return 0;
 }
 
-int map_river_plan(const Map *m, const Base bases[2], const MapWaypoint *points, int count,
-                   int width, int banks, int symmetry, int biome, MapShapeMask *deep,
-                   MapShapeMask *shallow, char error[64])
+static int crossing_kind(const MapRiverCrossing *choices, int count, int x, int y,
+                         const MapRiverCrossings *out)
 {
+    if (!out->available) return RIVER_GAP;
+    int overlap = RIVER_BRIDGE;
+    for (int i = 0; i < count; i++) {
+        const MapRiverCrossing *choice = &choices[i];
+        if (choice->kind > RIVER_GAP) continue;
+        if (choice->at.x == x && choice->at.y == y) return choice->kind;
+        int cx = choice->at.x, cy = choice->at.y;
+        if (cx >= 0 && cy >= 0 && cx < MAP_W && cy < MAP_H && out->group[cy][cx] == out->count)
+            overlap = choice->kind;
+    }
+    return overlap;
+}
+
+static int river_crossings(const Map *m, const MapShapeMask *deep, const MapRiverCrossing *choices,
+                          int count, MapRiverCrossings *out, char error[64])
+{
+    static const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
+    uint16_t *queue = NULL;
+    for (int y = 1; y < m->h - 1; y++)
+        for (int x = 1; x < m->w - 1; x++) {
+            if (out->group[y][x] || m->type[y][x] != TILE_ROAD || !map_shape_has(deep, x, y)) continue;
+            if (out->count >= RIVER_CROSSING_LIMIT) {
+                free(queue);
+                return fail(error, "TOO MANY CROSSINGS FOR ONE RIVER");
+            }
+            if (!queue) queue = malloc((size_t)MAP_W * MAP_H * sizeof *queue);
+            if (!queue) return fail(error, "NOT ENOUGH MEMORY FOR CROSSINGS");
+            int index = out->count++;
+            int head = 0, tail = 0;
+            queue[tail++] = (uint16_t)(y * MAP_W + x);
+            out->group[y][x] = (uint8_t)out->count;
+            while (head < tail) {
+                int cell = queue[head++];
+                for (int d = 0; d < 4; d++) {
+                    int xx = cell % MAP_W + dx[d], yy = cell / MAP_W + dy[d];
+                    if (!map_shape_has(deep, xx, yy) || m->type[yy][xx] != TILE_ROAD || out->group[yy][xx])
+                        continue;
+                    out->group[yy][xx] = (uint8_t)out->count;
+                    queue[tail++] = (uint16_t)(yy * MAP_W + xx);
+                }
+            }
+            out->sites[index] = (MapRiverCrossing){{x, y}, (uint8_t)crossing_kind(choices, count, x, y, out)};
+        }
+    free(queue);
+    return 0;
+}
+
+int map_river_plan(const Map *m, const Base bases[2], const MapWaypoint *points, int count,
+                   int width, int banks, int symmetry, int biome, const MapRiverCrossing *choices,
+                   int choices_count, MapRiverCrossings *crossings, MapTerrainPlan *plan, char error[64])
+{
+    MapShapeMask deep;
     int changes = 0;
     int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
-    memset(shallow, 0, sizeof *shallow);
-    if (map_waypoint_mask(m, points, count, width, symmetry, deep, error)) return -1;
+    memset(crossings, 0, sizeof *crossings);
+    memset(plan, 0, sizeof *plan);
+    if (map_waypoint_mask(m, points, count, width, symmetry, &deep, error)) return -1;
     if (!map_surface_allowed((Biome)biome, classic, TILE_WATER))
         return fail(error, "RIVERS ARE UNAVAILABLE IN THIS WORLD");
+    crossings->available = map_surface_allowed((Biome)biome, classic, TILE_BRIDGE);
+    if (river_crossings(m, &deep, choices, choices_count, crossings, error)) return -1;
     banks = banks && map_surface_allowed((Biome)biome, classic, TILE_SHALLOW);
     for (int y = 1; y < m->h - 1; y++)
         for (int x = 1; x < m->w - 1; x++) {
-            int tile = m->type[y][x];
-            if (m->sid[y][x] || protected_tile(m, bases, x, y) || spawn_tile(m, x, y) ||
-                tile == TILE_ROAD || tile == TILE_BRIDGE || tile == TILE_WRECK || tile == TILE_WALL) {
-                if (map_shape_has(deep, x, y))
-                    return fail(error, "RIVER TOUCHES PROTECTED TERRAIN");
+            int tile = m->type[y][x], wet = map_shape_has(&deep, x, y);
+            if (!terrain_editable(m, bases, x, y) || tile == TILE_BRIDGE || tile == TILE_WRECK || tile == TILE_WALL) {
+                if (wet) return fail(error, "RIVER TOUCHES PROTECTED TERRAIN");
                 continue;
             }
-            if (map_shape_has(deep, x, y)) {
-                changes += tile != TILE_WATER;
-                continue;
-            }
-            if (!banks || !shore_ground(tile)) continue;
-            if (map_shape_has(deep, x - 1, y) || map_shape_has(deep, x + 1, y) ||
-                map_shape_has(deep, x, y - 1) || map_shape_has(deep, x, y + 1)) {
-                shape_mark(shallow, x, y);
-                changes++;
+            if (wet) {
+                static const TileType crossing_tiles[] = {TILE_BRIDGE, TILE_SHALLOW, TILE_WATER};
+                int group = crossings->group[y][x];
+                TileType ground = group ? crossing_tiles[crossings->sites[group - 1].kind] : TILE_WATER;
+                changes += terrain_mark(m, plan, x, y, ground);
+            } else if (banks && tile != TILE_ROAD && shore_ground(tile) &&
+                       (map_shape_has(&deep, x - 1, y) || map_shape_has(&deep, x + 1, y) ||
+                        map_shape_has(&deep, x, y - 1) || map_shape_has(&deep, x, y + 1))) {
+                changes += terrain_mark(m, plan, x, y, TILE_SHALLOW);
             }
         }
     error[0] = 0;
     return changes;
-}
-
-void map_river_apply(Map *m, const MapShapeMask *deep, const MapShapeMask *shallow)
-{
-    for (int y = 1; y < m->h - 1; y++)
-        for (int x = 1; x < m->w - 1; x++)
-            if (map_shape_has(deep, x, y))
-                map_set(m, x, y, TILE_WATER);
-            else if (map_shape_has(shallow, x, y))
-                map_set(m, x, y, TILE_SHALLOW);
 }
 
 int map_shore_paint(Map *m, const Base bases[2], int x0, int y0, int x1, int y1, int width, int symmetry) {

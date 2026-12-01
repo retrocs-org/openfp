@@ -1689,6 +1689,7 @@ static void ed_trig_delete(void)
         ed_hbegin();
         for (i = index; i + 1 < game.map.num_triggers; i++) game.map.triggers[i] = game.map.triggers[i + 1];
         game.map.num_triggers--;
+        map_campaign_trigger_removed(&game.map.details, index + 1);
         for (i = 0; i < game.map.num_triggers; i++)   /* ("after" numbers: those past it move down one) */
             if (game.map.triggers[i].cond == TRIG_AFTER && game.map.triggers[i].cval > index + 1) game.map.triggers[i].cval--;
     } else return;

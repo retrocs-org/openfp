@@ -3796,7 +3796,7 @@ int main(int argc, char **argv)
                 if (ed.shape_stage == ED_TERRAIN_DRAFT || editor_scatter_selected(&ed)) {
                     if (pad == PAD_X) ed_key = SDLK_b;
                     if (pad == PAD_ZOOM) ed_key = SDLK_t;
-                    if (pad == PAD_UPDATE) ed_key = SDLK_m;
+                    if (pad == PAD_UPDATE) ed_key = editor_river_crossings(&ed) ? SDLK_c : SDLK_m;
                     if (pad == PAD_LB && ed.brush > 1) ed_key = SDLK_0 + ed.brush - 1;
                     if (pad == PAD_RB) {
                         if (ed.brush < 5) ed_key = SDLK_0 + ed.brush + 1;
@@ -3848,8 +3848,10 @@ int main(int argc, char **argv)
                         screen = SCREEN_PLAY;
                     } else {
                         int won = game.winner == TEAM_PLAYER;
-                        int next = won ? campaign_find(game.map.details.next_map, campaign_map) : campaign_map;
-                        if (next >= 0 && (!won || !campaign_visited[next]) && !campaign_open(next))
+                        const char *link = maps_campaign_branch(&game.map, game.trig_count, won);
+                        int retry = !won && !link[0];
+                        int next = retry ? campaign_map : campaign_find(link, campaign_map);
+                        if (next >= 0 && (retry || !campaign_visited[next]) && !campaign_open(next))
                             screen = SCREEN_BRIEFING;
                         else {
                             if (smoke_campaign) {
@@ -3861,7 +3863,7 @@ int main(int argc, char **argv)
                                 running = 0;
                             }
                             menu_reset(&menu);
-                            menu_notice(&menu, won && !game.map.details.next_map[0] ?
+                            menu_notice(&menu, won && !link[0] ?
                                 "CAMPAIGN COMPLETE" : "NEXT MISSION IS MISSING, INVALID OR REPEATED");
                             end_recording();
                             campaign_map = -1;
@@ -5331,8 +5333,9 @@ int main(int argc, char **argv)
             draw_play(ren, &theme, &styles[replay_view ? rv_style : net_on || editor_test_active || operation.phase || campaign_map >= 0 ? cur_style : sel.style],
                       alpha, frame, over_frames > REPORT_DELAY && !editor_test_active);
             if (campaign_map >= 0 && over_frames > REPORT_DELAY) {
-                const char *action = game.winner != TEAM_PLAYER ? "RETRY MISSION" :
-                    game.map.details.next_map[0] ? "NEXT MISSION" : "FINISH CAMPAIGN";
+                int won = game.winner == TEAM_PLAYER;
+                const char *link = maps_campaign_branch(&game.map, game.trig_count, won);
+                const char *action = link[0] ? "NEXT MISSION" : won ? "FINISH CAMPAIGN" : "RETRY MISSION";
                 char label[80];
                 snprintf(label, sizeof label, "ENTER / A: %s    ESC / B: LEAVE", action);
                 ui_box(ren, 8, LOGICAL_H - 19, LOGICAL_W - 16, 16);

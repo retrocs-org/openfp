@@ -54,6 +54,40 @@ static void read_detail(char *out, unsigned cap, const char *value)
     out[n] = 0;
 }
 
+const char *map_campaign_objective(const MapDetails *details, int *trigger)
+{
+    const char *p = details->next_objective;
+    int n = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p < '0' || *p > '9') return NULL;
+    while (*p >= '0' && *p <= '9') {
+        n = n * 10 + *p++ - '0';
+        if (n > MAP_TRIGGERS) return NULL;
+    }
+    if (!n || (*p != ' ' && *p != '\t')) return NULL;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) return NULL;
+    *trigger = n;
+    return p;
+}
+
+void map_campaign_trigger_removed(MapDetails *details, int trigger)
+{
+    int linked;
+    const char *name = map_campaign_objective(details, &linked);
+    if (!name || linked < trigger) return;
+    if (linked == trigger) {
+        details->next_objective[0] = 0;
+        return;
+    }
+    linked--;
+    int digits = linked >= 10 ? 2 : 1;
+    memmove(details->next_objective + digits + 1, name, strlen(name) + 1);
+    if (digits == 2) details->next_objective[0] = (char)('0' + linked / 10);
+    details->next_objective[digits - 1] = (char)('0' + linked % 10);
+    details->next_objective[digits] = ' ';
+}
+
 static int starts(const char *p, const char *word) { return !strncmp(p, word, strlen(word)); }
 
 /* ---- zone= and trigger= (scripted events; read by hand, no stdio: the web's core too) ---- */
@@ -535,6 +569,10 @@ static int mapfile_load_impl(Map *m, Base bases[2], Biome *biome, char *name, in
             read_detail(m->details.description, sizeof m->details.description, p + 12);
         } else if (!tiles && starts(p, "next_map=")) {
             read_detail(m->details.next_map, sizeof m->details.next_map, p + 9);
+        } else if (!tiles && starts(p, "next_loss=")) {
+            read_detail(m->details.next_loss, sizeof m->details.next_loss, p + 10);
+        } else if (!tiles && starts(p, "next_objective=")) {
+            read_detail(m->details.next_objective, sizeof m->details.next_objective, p + 15);
         } else if (!tiles && starts(p, "author=")) {
             read_detail(m->details.author, sizeof m->details.author, p + 7);
         } else if (!tiles && starts(p, "contact=")) {
@@ -786,6 +824,8 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
     PUT_FIELD("\nname=", name && name[0] ? name : "Untitled");
     if (m->details.description[0]) PUT_FIELD("\ndescription=", m->details.description);
     if (m->details.next_map[0]) PUT_FIELD("\nnext_map=", m->details.next_map);
+    if (m->details.next_loss[0]) PUT_FIELD("\nnext_loss=", m->details.next_loss);
+    if (m->details.next_objective[0]) PUT_FIELD("\nnext_objective=", m->details.next_objective);
     if (m->details.author[0]) PUT_FIELD("\nauthor=", m->details.author);
     if (m->details.contact[0]) PUT_FIELD("\ncontact=", m->details.contact);
     PUTS("\nbiome=");
