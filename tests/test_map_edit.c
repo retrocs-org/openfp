@@ -552,7 +552,87 @@ static void diff_test(void) {              /* the changes between two versions o
     map_diff(&after, &before, mask, &info);              /* (the other way: removed) */
     assert(info.removed == 1 && mask[70][70] == MAP_DIFF_REMOVED);
 }
+static void terrain_selection_and_restore(void)
+{
+    char error[64];
+    MapSelection r = {50, 50, 51, 51};
+    static Map version;
+    static MapClip clip;
+    assert(!map_edit_template(&g, MAP_MODE_FLAG, 2, SIZE_LARGE, error));
+    g.biome = BIOME_JUNGLE;
+    map_set(&g.map, 50, 50, TILE_ROAD);
+    map_set(&g.map, 50, 51, TILE_TREE);
+    int bunker = map_place_structure(&g.map, ST_BUNKER, 51, 50, TEAM_ENEMY);
+    assert(bunker >= 0);
+    g.map.zones[0] = (MapZone){1, 50, 50, 2, 2};
+    assert(!map_clip_copy_terrain(&clip, &g.map, g.bases, r, error));
+    assert(clip.terrain_only && !clip.n && clip.tiles[0][1] == TILE_COUNT);
+    assert(!map_clip_paste(&g.map, g.bases, &clip, 60, 60, 1, g.biome, error));
+    assert(g.map.type[60][60] == TILE_ROAD && g.map.type[60][61] == TILE_SAND);
+    int destination = map_place_structure(&g.map, ST_TOWER, 62, 62, TEAM_PLAYER);
+    assert(destination >= 0);
+    old = g.map;
+    assert(map_terrain_selection_edit(&g.map, g.bases, r, MAP_SELECTION_MOVE, 62, 62, 0, 0, g.biome, 1, error));
+    assert(!memcmp(&g.map, &old, sizeof old));
+    assert(!map_terrain_selection_edit(&g.map, g.bases, r, MAP_SELECTION_MOVE, 50, 51, 0, 0, g.biome, 1, error));
+    assert(g.map.type[50][50] == TILE_SAND && g.map.type[51][50] == TILE_ROAD && g.map.type[52][50] == TILE_TREE);
+    assert(g.map.sid[50][51] == bunker + 1 && g.map.zones[0].used);
+    assert(!map_terrain_selection_edit(&g.map, g.bases, r, MAP_SELECTION_REPLACE, 0, 0, TILE_ROAD, TILE_RUBBLE, g.biome, 1, error));
+    assert(g.map.type[51][50] == TILE_RUBBLE && g.map.sid[50][51] == bunker + 1);
+    version = g.map;
+    map_set(&g.map, 50, 50, TILE_WATER);
+    g.map.st[bunker].team = TEAM_PLAYER;
+    map_set(&g.map, 48, 48, TILE_ROCK);
+    old = g.map;
+    assert(map_restore_area(&g.map, g.bases, &version, r, g.biome, 1, error) < 0);
+    assert(!memcmp(&old, &g.map, sizeof old));
+    r.x1 = 53; r.y1 = 53;
+    assert(map_restore_area(&g.map, g.bases, &version, r, g.biome, 0, error) > 0);
+    assert(!memcmp(&old, &g.map, sizeof old));
+    assert(map_restore_area(&g.map, g.bases, &version, r, g.biome, 1, error) > 0);
+    assert(g.map.type[50][50] == TILE_SAND && g.map.type[48][48] == TILE_ROCK && g.map.zones[0].used);
+    int sid = g.map.sid[50][51];
+    assert(sid && g.map.st[sid - 1].type == ST_BUNKER && g.map.st[sid - 1].team == TEAM_ENEMY);
+}
+
+static void bridge_out(void)
+{
+    static MapBridgeReport report;
+    memset(&g, 0, sizeof g);
+    map_fill(&g.map, TILE_SAND);
+    map_no_camps(g.bases);
+    g.biome = BIOME_JUNGLE;
+    g.map.arena = 1;
+    g.map.num_spawns = 2;
+    g.map.spawn_tx[0] = 30; g.map.spawn_ty[0] = 40;
+    g.map.spawn_tx[1] = 90; g.map.spawn_ty[1] = 90;
+    for (int y = 1; y < g.map.h - 1; y++)
+        for (int x = 63; x <= 64; x++)
+            map_set(&g.map, x, y, y == 60 ? TILE_BRIDGE : TILE_WATER);
+    for (int fixed = 0; fixed < 2; fixed++) {
+        g.map.bridges_fixed = (uint8_t)fixed;
+        old = g.map;
+        MapBridgeJob *job = map_bridge_check_begin(&g, 63, 60, MAP_MODE_CLASSIC, &report);
+        assert(job && report.tiles == 2 && report.repairable == !fixed);
+        while (!map_bridge_check_step(job, 1024)) {}
+        map_bridge_check_cancel(job);
+        assert(!memcmp(&old, &g.map, sizeof old));
+        assert(report.count == 2 && report.losses[0].route.source == 1 && report.losses[1].route.source == 2);
+        assert(!report.losses[0].breach_only && !report.losses[1].breach_only);
+        assert(report.repair_reached[0] == !fixed && report.repair_reached[1] == !fixed);
+    }
+    map_set(&g.map, 63, 30, TILE_ROAD);
+    map_set(&g.map, 64, 30, TILE_ROAD);
+    MapBridgeJob *job = map_bridge_check_begin(&g, 64, 60, MAP_MODE_CLASSIC, &report);
+    assert(job);
+    while (!map_bridge_check_step(job, 1024)) {}
+    map_bridge_check_cancel(job);
+    assert(!report.count);
+}
+
 int main(void) {
+    terrain_selection_and_restore();
+    bridge_out();
     diff_test();
     exposure_test();
     fill_test();

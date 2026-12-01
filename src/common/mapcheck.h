@@ -40,4 +40,22 @@ int map_trigger_problem(const Map *map, int biome, int index, char text[40], int
  * they can't be rebuilt. Up to max. */
 int map_water_problems(const Map *map, int biome, MapIssue *issues, int max);
 
+typedef struct {
+    MapRouteMetric route;
+    uint8_t team, breach_only;
+} BridgeRouteLoss;
+
+typedef struct {
+    uint8_t deck[MAP_H][MAP_W];
+    int tiles, count, repairable;
+    uint8_t repair_reached[2];
+    BridgeRouteLoss losses[2 * MAP_ROUTE_METRICS];
+} MapBridgeReport;
+
+typedef struct MapBridgeJob MapBridgeJob;
+/* Checks both route networks incrementally. The source battlefield is only read. */
+MapBridgeJob *map_bridge_check_begin(const Game *g, int x, int y, int legacy_mode, MapBridgeReport *report);
+int map_bridge_check_step(MapBridgeJob *job, unsigned budget);
+void map_bridge_check_cancel(MapBridgeJob *job);
+
 #endif

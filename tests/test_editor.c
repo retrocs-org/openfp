@@ -659,6 +659,16 @@ static int library_and_navigation_test(void) {
     EDITOR_CHECK(e.library_count == 1);
     editor_shot("named-versions");
     key(SDLK_ESCAPE);
+    map_set(&g.map, 80, 80, TILE_WATER);
+    map_set(&g.map, 81, 80, TILE_RUBBLE);
+    file_choice(4);
+    key(SDLK_d);
+    EDITOR_CHECK(e.diff && !e.library);
+    at(80, 80, SDLK_m); at(80, 80, SDLK_m);
+    key(SDLK_SLASH); editor_text(&e, "restore version area"); key(SDLK_RETURN);
+    EDITOR_CHECK(g.map.type[80][80] == TILE_ROAD && g.map.type[80][81] == TILE_RUBBLE);
+    key(SDLK_u);
+    EDITOR_CHECK(g.map.type[80][80] == TILE_WATER && g.map.type[80][81] == TILE_RUBBLE);
     at(80, 80, SDLK_DELETE);
     file_choice(4);
     press(IN_FIRE);
@@ -1285,12 +1295,56 @@ static int check_scatter(void)
     return ok;
 }
 
+static void editor_command(const char *query)
+{
+    key(SDLK_SLASH);
+    editor_text(&e, query);
+    key(SDLK_RETURN);
+}
+
+static int check_area_tools(void)
+{
+    int ok = 1;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    int tower = map_place_structure(&g.map, ST_TOWER, 51, 50, TEAM_ENEMY);
+    map_set(&g.map, 50, 50, TILE_ROAD);
+    editor_command("terrain only");
+    ok &= e.terrain_only;
+    at(50, 50, SDLK_m); at(51, 50, SDLK_m);
+    key(SDLK_v);
+    at(60, 60, 0); press(IN_FIRE);
+    ok &= g.map.type[60][60] == TILE_ROAD && !g.map.sid[60][61] && g.map.sid[50][51] == tower + 1;
+    key(SDLK_u);
+    ok &= g.map.type[60][60] == TILE_SAND;
+    at(51, 50, SDLK_m); at(50, 50, SDLK_m);
+    editor_command("tool shallow");
+    editor_command("replace terrain with tool");
+    ok &= g.map.type[50][50] == TILE_SHALLOW && g.map.sid[50][51] == tower + 1;
+    key(SDLK_u);
+    ok &= g.map.type[50][50] == TILE_ROAD;
+    g.map.arena = 1;
+    g.map.num_spawns = 2;
+    g.map.spawn_tx[0] = 30; g.map.spawn_ty[0] = 40;
+    g.map.spawn_tx[1] = 90; g.map.spawn_ty[1] = 90;
+    for (int y = 1; y < g.map.h - 1; y++) map_set(&g.map, 63, y, y == 60 ? TILE_BRIDGE : TILE_WATER);
+    at(63, 60, 0);
+    editor_command("bridge out at cursor");
+    for (int i = 0; i < 1000 && e.bridge_pending; i++) key(0);
+    ok &= e.bridge_report && !e.bridge_pending && g.map.type[60][63] == TILE_BRIDGE;
+    key(SDLK_RETURN);
+    ok &= !e.bridge_report && e.cx == 30 && e.cy == 40;
+    printf("editor terrain selection and bridge-out report: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 int main(void) {
     int surfaces_ok=check_surfaces();
     surfaces_ok &= check_path_smooth();
     surfaces_ok &= check_river();
     surfaces_ok &= check_bridge_template();
     surfaces_ok &= check_scatter();
+    surfaces_ok &= check_area_tools();
     surfaces_ok &= check_palette();
     surfaces_ok &= check_water();
     int ok = 1, k; FILE *f; size_t n;

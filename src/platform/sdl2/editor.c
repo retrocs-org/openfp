@@ -60,6 +60,8 @@ static const SDL_Rect bar[BAR_COUNT] = {
 static MapHistory history;
 static unsigned history_generation;
 static MapCheckJob *check_job;
+static MapBridgeJob *bridge_job;
+static MapBridgeReport bridge_report;
 static MapClip clip;
 static EditorLibraryEntry library_entries[EDITOR_LIBRARY_MAX];
 static char recent_paths[EDITOR_RECENT_MAX][1024];
@@ -388,8 +390,11 @@ static void editor_open_impl(Editor *e, Game *g, const char *text, const char *p
     map_history_init(&history, 16 * 1024 * 1024);
     if (draft)
         history.saved = ~0u; /* A recovered draft has no saved state to undo back to. */
+    map_bridge_check_cancel(bridge_job);
+    bridge_job = NULL;
     map_check_cancel(check_job);
     check_job = NULL;
+    diff_name[0] = 0;
     e->g = g;
     e->seed = seed;
     e->brush = 1;
@@ -595,16 +600,23 @@ static void fill(Editor *e, TileType t)
     say(e, done);
 }
 
+static int copy_selection(Editor *e, MapSelection r, char error[64])
+{
+    if (e->terrain_only) return map_clip_copy_terrain(&clip, &e->g->map, e->g->bases, r, error);
+    return map_clip_copy(&clip, &e->g->map, r.x0, r.y0, r.x1, r.y1, error);
+}
+
 static void copy_rect(Editor *e, int x0, int y0, int x1, int y1) {
     char error[64];
-    if (map_clip_copy(&clip, &e->g->map, x0, y0, x1, y1, error))
+    if (copy_selection(e, (MapSelection){x0, y0, x1, y1}, error))
         say(e, error);
     else {
         e->selection =
             (MapSelection){x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1, x0 > x1 ? x0 : x1, y0 > y1 ? y0 : y1};
         e->selected = 1;
         char text[64];
-        snprintf(text, sizeof text, "COPIED %d X %d; V PREVIEWS PASTE", clip.w, clip.h);
+        snprintf(text, sizeof text, "%s %d X %d; V PREVIEWS PASTE",
+                 clip.terrain_only ? "COPIED GROUND" : "COPIED", clip.w, clip.h);
         say(e, text);
     }
     e->paste_x = -10000;
@@ -962,7 +974,7 @@ enum {
     E_VERSIONS,
     E_SAVE_AS,
     E_INSPECT,
-    E_DIFF
+    E_DIFF, E_TERRAIN_ONLY, E_RESTORE_AREA, E_BRIDGE_OUT
 };
 enum { MENU_X = 42, MENU_Y = 25, MENU_W = 300, MENU_TOP = 52, MENU_ROW = 15, OPEN_VISIBLE = 8, MENU_VISIBLE = 9, MENU_ROWS_MAX = 14 };
 static const struct {
@@ -1027,6 +1039,8 @@ static const struct {
                      {"REPLACE TERRAIN WITH TOOL", E_REPLACE_SELECTION},
                      {"DRAW SHAPES  >", E_SHAPES_SHOW},
                      {"OBJECT INSPECTOR", E_INSPECT},
+                     {"TERRAIN ONLY", E_TERRAIN_ONLY},
+                     {"RESTORE VERSION AREA", E_RESTORE_AREA},
                      {"BACK", E_BACK}},
     [E_SHAPES] = {{"LINE", E_SHAPE_LINE},
                   {"RECTANGLE", E_SHAPE_RECT},
@@ -1050,6 +1064,7 @@ static const struct {
                 {"BOTS AGAINST YOU", E_TEST_FOES},
                 {"BOT LEVEL", E_TEST_LEVEL},
                 {"VALIDATE MAP", SDLK_F7},
+                {"BRIDGE OUT AT CURSOR", E_BRIDGE_OUT},
                 {"BACK", E_BACK}},
     [E_RANDOM] = {{"GENERATE NEW MAP", SDLK_g},
                   {"SEED (FIRE: BUILD IT)", E_GEN_SEED},
@@ -1138,6 +1153,66 @@ static void check_input(Editor *e, InputBits pressed, int key, int click, int mx
         say(e, issue->text);
     }
     e->wait_fire = 1;
+}
+
+static void bridge_begin(Editor *e)
+{
+    if (map_get(&e->g->map, e->cx, e->cy) != TILE_BRIDGE) {
+        say(e, "PLACE THE CURSOR ON AN INTACT BRIDGE");
+        return;
+    }
+    bridge_job = map_bridge_check_begin(e->g, e->cx, e->cy,
+                    e->g->map.num_points ? MAP_MODE_CONQUEST : MAP_MODE_CLASSIC, &bridge_report);
+    if (!bridge_job) {
+        say(e, "THIS BRIDGE COULD NOT BE ANALYZED");
+        return;
+    }
+    e->bridge_report = e->bridge_pending = 1;
+    e->bridge_row = 0;
+    e->wait_fire = 1;
+}
+
+static void bridge_input(Editor *e, InputBits pressed, int key, int wheel)
+{
+    if (key == SDLK_ESCAPE || key == ED_KEY_MENU || (pressed & IN_MINE)) {
+        map_bridge_check_cancel(bridge_job);
+        bridge_job = NULL;
+        e->bridge_report = e->bridge_pending = 0;
+        return;
+    }
+    if (e->bridge_pending || !bridge_report.count) return;
+    int row = e->bridge_row + !!((pressed & IN_DOWN) || key == SDLK_DOWN) -
+              !!((pressed & IN_UP) || key == SDLK_UP) - wheel;
+    e->bridge_row = row < 0 ? 0 : row >= bridge_report.count ? bridge_report.count - 1 : row;
+    if (key == SDLK_RETURN || key == SDLK_KP_ENTER || (pressed & IN_FIRE)) {
+        const MapRouteMetric *metric = &bridge_report.losses[e->bridge_row].route;
+        e->cx = metric->from_x;
+        e->cy = metric->from_y;
+        place_camera(e);
+        e->bridge_report = 0;
+        say(e, "START OF THE SELECTED ROUTE");
+    }
+}
+
+static void restore_selected_area(Editor *e)
+{
+    if (!e->diff || !diff_name[0] || !e->selected) {
+        say(e, "COMPARE A NAMED VERSION AND SELECT AN AREA");
+        return;
+    }
+    char error[64];
+    int changes = map_restore_area(&e->g->map, e->g->bases, &diff_base, e->selection, e->g->biome, 0, error);
+    if (changes <= 0) {
+        say(e, changes < 0 ? error : "NO GROUND OR BUILDING CHANGES TO RESTORE");
+        return;
+    }
+    undo_push(e);
+    if (map_restore_area(&e->g->map, e->g->bases, &diff_base, e->selection, e->g->biome, 1, error) < 0)
+        say(e, error);
+    else {
+        e->dirty = e->diff = 1;
+        say(e, "AREA RESTORED - ONE UNDO STEP");
+    }
 }
 
 static int editor_weather_allowed(const Editor *e)
@@ -1407,6 +1482,19 @@ static int editor_menu_input(Editor *e, InputBits pressed, int key, int mx, int 
     case E_PICK:
         eyedropper(e);
         editor_page(e, E_CLOSED);
+        return 0;
+    case E_TERRAIN_ONLY:
+        e->terrain_only ^= 1;
+        editor_page(e, E_CLOSED);
+        say(e, e->terrain_only ? "SELECTIONS EDIT TERRAIN ONLY" : "SELECTIONS INCLUDE BUILDINGS");
+        return 0;
+    case E_RESTORE_AREA:
+        editor_page(e, E_CLOSED);
+        restore_selected_area(e);
+        return 0;
+    case E_BRIDGE_OUT:
+        editor_page(e, E_CLOSED);
+        bridge_begin(e);
         return 0;
     case E_SELECTION_SHOW:
         editor_page(e, E_SELECTION);
@@ -1911,6 +1999,13 @@ static int editor_update_impl(Editor *e, InputBits nav, int key, int mx, int my,
         e->autosave_at = SDL_GetTicks();
         if (e->dirty && map_text(e, text_buf, sizeof text_buf) && recovery_write(draft_prefix(), text_buf))
             say(e, "DRAFT COULD NOT BE SAVED");
+    }
+    if (e->bridge_report) {
+        bridge_input(e, pressed, key, wheel);
+        e->last_buttons = buttons;
+        e->blocked_nav |= nav;
+        e->blocked_buttons |= buttons;
+        return ED_NOTHING;
     }
     if (e->checking) {
         check_input(e, pressed, key, click, mx, my, wheel);
@@ -2442,6 +2537,9 @@ after_menu:
 }
 
 static int paste_transaction(Editor *e, int commit, char error[64]) {
+    if (e->paste_move && clip.terrain_only)
+        return map_terrain_selection_edit(&e->g->map, e->g->bases, e->selection, MAP_SELECTION_MOVE,
+                                          e->cx, e->cy, 0, 0, e->g->biome, commit, error);
     if (e->paste_move)
         return map_selection_edit(&e->g->map, e->g->bases, e->selection, MAP_SELECTION_MOVE, e->cx, e->cy, 0,
                                   0, e->g->biome, commit, error);
@@ -2454,14 +2552,16 @@ static void selection_action(Editor *e, int action) {
         return;
     }
     MapSelection r = e->selection;
+    int (*edit)(Map *, const Base *, MapSelection, int, int, int, int, int, int, int, char *) =
+        e->terrain_only ? map_terrain_selection_edit : map_selection_edit;
     if (action == E_MOVE || action == E_DUPLICATE || action == E_CUT) {
-        if (map_clip_copy(&clip, &e->g->map, r.x0, r.y0, r.x1, r.y1, error)) {
+        if (copy_selection(e, r, error)) {
             say(e, error);
             return;
         }
         if (action == E_CUT) {
             undo_push(e);
-            if (map_selection_edit(&e->g->map, e->g->bases, r, MAP_SELECTION_DELETE, 0, 0, 0, 0, e->g->biome,
+            if (edit(&e->g->map, e->g->bases, r, MAP_SELECTION_DELETE, 0, 0, 0, 0, e->g->biome,
                                    1, error)) {
                 say(e, error);
                 return;
@@ -2478,7 +2578,7 @@ static void selection_action(Editor *e, int action) {
         return;
     }
     undo_push(e);
-    if (map_selection_edit(&e->g->map, e->g->bases, r, op, 0, 0, e->g->map.type[r.y0][r.x0], tools[e->tool].v,
+    if (edit(&e->g->map, e->g->bases, r, op, 0, 0, e->terrain_only ? -1 : e->g->map.type[r.y0][r.x0], tools[e->tool].v,
                            e->g->biome, 1, error))
         say(e, error);
     else {
@@ -2600,6 +2700,8 @@ static void editor_menu_draw(SDL_Renderer *r, const HudColors *c, const Editor *
             static const char *whose[] = {"OFF", "CAMP TANKS", "FORTRESS TANKS"};
             value = whose[e->coverage % 3];
         }
+        if (e->menu == E_SELECTION && menu_rows[E_SELECTION][i].action == E_TERRAIN_ONLY)
+            value = e->terrain_only ? "ON" : "OFF";
         if (e->menu == E_EDIT && menu_rows[E_EDIT][i].action == E_SYMMETRY) {
             static const char *modes[] = {"OFF", "LEFT/RIGHT", "TOP/BOTTOM", "180"};
             value = modes[e->symmetry];
@@ -2773,6 +2875,46 @@ static void editor_check_draw(SDL_Renderer *r, const HudColors *c, const Editor 
             e->check_overlay ? "< ROUTES ON >" : "< ROUTES OFF >");
 }
 
+static void bridge_draw(SDL_Renderer *r, const HudColors *c, const Editor *e)
+{
+    const SDL_Rect preview = {19, 34, 96, 96};
+    const Map *m = &e->g->map;
+    Rgb orange = {255, 155, 75};
+    char line[64];
+    ui_backdrop(r, 0, 0, 384, 216);
+    ui_panel(r, 8, 7, 368, 203);
+    ui_text_bold(r, 16, 15, 1, c->value, "BRIDGE-OUT ROUTE PREVIEW");
+    render_map_preview(r, e->g, &preview, 0);
+    for (int y = 0; y < m->h; y++)
+        for (int x = 0; x < m->w; x++)
+            if (bridge_report.deck[y][x])
+                ui_fill(r, preview.x + x * preview.w / m->w, preview.y + y * preview.h / m->h, 2, 2, orange);
+    snprintf(line, sizeof line, "%d DECK TILES REMOVED", bridge_report.tiles);
+    ui_text(r, 129, 35, 1, orange, line);
+    if (e->bridge_pending) ui_text(r, 129, 55, 1, UI_WHITE, "COMPARING ROUTES...");
+    else {
+        for (int team = 0; team < 2; team++) {
+            snprintf(line, sizeof line, "TEAM %d REPAIR %s", team + 1,
+                     !bridge_report.repairable ? "DISABLED" :
+                         bridge_report.repair_reached[team] ? "REACHABLE" : "UNREACHABLE");
+            ui_text(r, 129, 54 + team * 12, 1, render_side_rgb(team), line);
+        }
+        snprintf(line, sizeof line, "%d ROUTES LOST OR NOW NEED A BREACH", bridge_report.count);
+        ui_text(r, 123, 86, 1, UI_WHITE, line);
+        int start = e->bridge_row >= 7 ? e->bridge_row - 6 : 0;
+        for (int i = start; i < bridge_report.count && i < start + 7; i++) {
+            const BridgeRouteLoss *loss = &bridge_report.losses[i];
+            int y = 104 + (i - start) * 11;
+            if (i == e->bridge_row) ui_fill(r, 123, y - 2, 241, 11, c->frame_dark);
+            snprintf(line, sizeof line, "T%d START %d %s %d,%d %s", loss->team + 1,
+                     loss->route.source, loss->route.kind, loss->route.x, loss->route.y,
+                     loss->breach_only ? "BREACH" : "LOST");
+            ui_text(r, 126, y, 1, render_side_rgb(loss->team), line);
+        }
+    }
+    ui_text(r, 17, 194, 1, UI_GREY, "ESC/B: BACK   ENTER/FIRE: JUMP TO ROUTE START");
+}
+
 /* Draw only visible route tiles. Validation is invalidated by any undoable map edit. */
 /* Changes since a named version: amber ground, green buildings added, red removed, blue changed side or kind */
 static void diff_draw(SDL_Renderer *r, const Editor *e, int cam_x, int cam_y)
@@ -2925,6 +3067,7 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
         bot_draw(r, e);
         return;
     }
+    if (e->bridge_report) { bridge_draw(r, c, e); return; }
     if (e->checking) { editor_check_draw(r, c, e); return; }
     if (e->details) { details_draw(r, c, e); return; }
     if (e->trig_open) { trig_draw(r, c, e); return; }
@@ -3032,8 +3175,11 @@ static void editor_draw_impl(SDL_Renderer *r, const Theme *t, const Style *st, E
             for (int yy = 0; yy < clip.h; yy++)
                 for (int xx = 0; xx < clip.w; xx++) {
                     SDL_Rect tile = {area.x + xx * ts, area.y + yy * ts, ts, ts};
-                    if (SDL_HasIntersection(&tile, &VIEW))
-                        render_editor_art(r, st, clip.tiles[yy][xx], 0, &tile, 170);
+                    int type = clip.terrain_only ?
+                        map_clip_terrain_tile(&e->g->map, e->g->bases, &clip, xx, yy, e->cx + xx, e->cy + yy) :
+                        clip.tiles[yy][xx];
+                    if (type >= 0 && type < TILE_COUNT && SDL_HasIntersection(&tile, &VIEW))
+                        render_editor_art(r, st, type, 0, &tile, 170);
                 }
             for (int st_index = 0; st_index < clip.n; st_index++) {
                 const MapClipStructure *b = &clip.st[st_index];
@@ -3288,6 +3434,11 @@ int editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons
             map_check_begin(e->g, &e->check, e->g->map.num_points ? MAP_MODE_CONQUEST : MAP_MODE_CLASSIC);
         e->validation_pending = check_job != NULL;
         e->check_overlay = 0;
+    }
+    if (bridge_job && map_bridge_check_step(bridge_job, 4096)) {
+        map_bridge_check_cancel(bridge_job);
+        bridge_job = NULL;
+        e->bridge_pending = 0;
     }
     if (check_job && map_check_step(check_job, 1024)) {
         map_check_cancel(check_job);
@@ -3750,6 +3901,10 @@ static void library_open(Editor *e, int kind) {
 }
 static void name_begin(Editor *e, int action) {
     if (action == 1) {
+        if (e->terrain_only) {
+            say(e, "TURN OFF TERRAIN ONLY TO SAVE A PREFAB");
+            return;
+        }
         if (e->selected) {
             char error[64];
             MapSelection a = e->selection;
@@ -3758,8 +3913,8 @@ static void name_begin(Editor *e, int action) {
                 return;
             }
         }
-        if (!clip.w) {
-            say(e, "SELECT AND COPY A PREFAB FIRST");
+        if (!clip.w || clip.terrain_only) {
+            say(e, "SELECT AND COPY A FULL PREFAB FIRST");
             return;
         }
     }

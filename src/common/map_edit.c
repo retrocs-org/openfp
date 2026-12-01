@@ -443,9 +443,13 @@ static int spawn_tile(const Map *m, int x, int y) {
             return 1;
     return 0;
 }
-static int put_structure(Map *m, const Base bases[2], int type, int x, int y, char error[64]) {
+static int terrain_editable(const Map *m, const Base bases[2], int x, int y)
+{
+    return !m->sid[y][x] && !protected_tile(m, bases, x, y) && !spawn_tile(m, x, y);
+}
+
+static int put_structure_owned(Map *m, const Base bases[2], int type, int x, int y, int owner, char error[64]) {
     const StructInfo *f = &struct_info[type];
-    int owner = map_editor_owner(m, bases, type, x, y);
     if (owner < 0)
         return fail(error, "GARAGE OR FLAG NEEDS A TEAM AREA");
     if (m->custom_bases &&
@@ -470,6 +474,48 @@ static int put_structure(Map *m, const Base bases[2], int type, int x, int y, ch
         return fail(error, "THE MAP HAS NO BUILDING SLOTS LEFT");
     return 0;
 }
+static int put_structure(Map *m, const Base bases[2], int type, int x, int y, char error[64])
+{
+    return put_structure_owned(m, bases, type, x, y, map_editor_owner(m, bases, type, x, y), error);
+}
+
+int map_clip_terrain_tile(const Map *m, const Base bases[2], const MapClip *clip,
+                          int dx, int dy, int x, int y)
+{
+    if (dx < 0 || dy < 0 || dx >= clip->w || dy >= clip->h ||
+        clip->tiles[dy][dx] == TILE_COUNT || x <= 0 || y <= 0 || x >= m->w - 1 || y >= m->h - 1 ||
+        !terrain_editable(m, bases, x, y)) return -1;
+    return clip->tiles[dy][dx];
+}
+
+static int terrain_clip_paste(Map *m, const Base bases[2], const MapClip *clip, int x, int y,
+                              int biome, int moving, int commit, char error[64])
+{
+    if (clip->w < 1 || clip->h < 1 || clip->w > MAP_CLIP_MAX || clip->h > MAP_CLIP_MAX ||
+        x < 1 || y < 1 || x + clip->w >= m->w || y + clip->h >= m->h)
+        return fail(error, "SELECTION EXTENDS OUTSIDE THE MAP");
+    int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
+    for (int dy = 0; dy < clip->h; dy++)
+        for (int dx = 0; dx < clip->w; dx++) {
+            int tile = clip->tiles[dy][dx];
+            if (tile == TILE_COUNT) continue;
+            if (map_clip_terrain_tile(m, bases, clip, dx, dy, x + dx, y + dy) < 0) {
+                if (moving) return fail(error, "MOVE TOUCHES A BUILDING, CAMP OR SPAWN");
+                continue;
+            }
+            if (tile >= TILE_COUNT || !map_surface_allowed((Biome)biome, classic, (TileType)tile))
+                return fail(error, "CLIPBOARD TERRAIN IS NOT AVAILABLE IN THIS WORLD");
+        }
+    if (commit)
+        for (int dy = 0; dy < clip->h; dy++)
+            for (int dx = 0; dx < clip->w; dx++) {
+                int tile = map_clip_terrain_tile(m, bases, clip, dx, dy, x + dx, y + dy);
+                if (tile >= 0) map_set(m, x + dx, y + dy, (TileType)tile);
+            }
+    error[0] = 0;
+    return 0;
+}
+
 static int paste_into(Map *m, const Base bases[2], const MapClip *clip, int x, int y, char error[64]) {
     if (!clip->w || clip->w > 64 || !clip->h || clip->h > 64 || clip->n > MAP_CLIP_STRUCTS)
         return fail(error, "COPY A SELECTION FIRST");
@@ -513,6 +559,7 @@ int map_clip_paste(Map *m, const Base bases[2], const MapClip *clip, int x, int 
                    char error[64]) {
     if (biome < 0 || biome >= BIOME_COUNT)
         return fail(error, "INVALID DESTINATION WORLD");
+    if (clip->terrain_only) return terrain_clip_paste(m, bases, clip, x, y, biome, 0, commit, error);
     for (int cy = 0; cy < clip->h && cy < MAP_CLIP_MAX; cy++)
         for (int cx = 0; cx < clip->w && cx < MAP_CLIP_MAX; cx++)
             if (!map_surface_allowed(
@@ -661,6 +708,140 @@ static MapSelection ordered(MapSelection r) {
     }
     return r;
 }
+static int selection_inside(const Map *m, MapSelection r)
+{
+    return r.x0 > 0 && r.y0 > 0 && r.x1 < m->w - 1 && r.y1 < m->h - 1;
+}
+
+int map_clip_copy_terrain(MapClip *clip, const Map *m, const Base bases[2], MapSelection r, char error[64])
+{
+    r = ordered(r);
+    if (!selection_inside(m, r) || r.x1 - r.x0 >= MAP_CLIP_MAX || r.y1 - r.y0 >= MAP_CLIP_MAX)
+        return fail(error, "SELECT UP TO 64 X 64 INTERIOR TILES");
+    memset(clip, 0, sizeof *clip);
+    clip->w = r.x1 - r.x0 + 1;
+    clip->h = r.y1 - r.y0 + 1;
+    clip->terrain_only = 1;
+    for (int y = r.y0; y <= r.y1; y++)
+        for (int x = r.x0; x <= r.x1; x++)
+            clip->tiles[y - r.y0][x - r.x0] = terrain_editable(m, bases, x, y) ? m->type[y][x] : TILE_COUNT;
+    error[0] = 0;
+    return 0;
+}
+
+int map_terrain_selection_edit(Map *m, const Base bases[2], MapSelection r, int action,
+                               int x, int y, int from, int to, int biome, int commit, char error[64])
+{
+    if (biome < 0 || biome >= BIOME_COUNT) return fail(error, "INVALID DESTINATION WORLD");
+    r = ordered(r);
+    if (!selection_inside(m, r)) return fail(error, "SELECT AN INTERIOR AREA");
+    if (action == MAP_SELECTION_MOVE || action == MAP_SELECTION_DUPLICATE) {
+        MapClip *source = malloc(sizeof *source);
+        if (!source) return fail(error, "NOT ENOUGH MEMORY FOR SELECTION");
+        int moving = action == MAP_SELECTION_MOVE;
+        int result = map_clip_copy_terrain(source, m, bases, r, error);
+        if (!result) result = terrain_clip_paste(m, bases, source, x, y, biome, moving, 0, error);
+        if (!result && commit) {
+            if (moving)
+                for (int sy = r.y0; sy <= r.y1; sy++)
+                    for (int sx = r.x0; sx <= r.x1; sx++)
+                        if (source->tiles[sy - r.y0][sx - r.x0] != TILE_COUNT)
+                            map_set(m, sx, sy, TILE_SAND);
+            terrain_clip_paste(m, bases, source, x, y, biome, moving, 1, error);
+        }
+        free(source);
+        return result;
+    }
+    int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
+    if (action == MAP_SELECTION_DELETE) to = TILE_SAND;
+    else if (action != MAP_SELECTION_REPLACE || to < 0 || to >= TILE_COUNT ||
+             !map_surface_allowed((Biome)biome, classic, (TileType)to))
+        return fail(error, "CHOOSE AVAILABLE TERRAIN FIRST");
+    if (commit)
+        for (int sy = r.y0; sy <= r.y1; sy++)
+            for (int sx = r.x0; sx <= r.x1; sx++)
+                if (terrain_editable(m, bases, sx, sy) &&
+                    (action == MAP_SELECTION_DELETE || from < 0 || m->type[sy][sx] == from))
+                    map_set(m, sx, sy, (TileType)to);
+    error[0] = 0;
+    return 0;
+}
+
+static int structure_overlaps(const Structure *s, MapSelection r)
+{
+    const StructInfo *f = &struct_info[s->type];
+    return s->x <= r.x1 && s->y <= r.y1 && s->x + f->w > r.x0 && s->y + f->h > r.y0;
+}
+
+static int structure_unchanged(const Map *other, const Structure *s)
+{
+    int sid = other->sid[s->y][s->x];
+    if (!sid || sid > other->num_st) return 0;
+    const Structure *t = &other->st[sid - 1];
+    return s->x == t->x && s->y == t->y && s->type == t->type && s->team == t->team;
+}
+
+int map_restore_area(Map *m, const Base bases[2], const Map *version, MapSelection r,
+                     int biome, int commit, char error[64])
+{
+    if (biome < 0 || biome >= BIOME_COUNT) return fail(error, "INVALID DESTINATION WORLD");
+    r = ordered(r);
+    if (!selection_inside(m, r) || !selection_inside(version, r))
+        return fail(error, "SELECT INTERIOR TILES PRESENT IN BOTH MAPS");
+    Map *next = malloc(sizeof *next);
+    if (!next) return fail(error, "NOT ENOUGH MEMORY TO RESTORE AREA");
+    *next = *m;
+    int changes = 0, result = -1;
+    for (int saved = 0; saved < 2; saved++) {
+        const Map *source = saved ? version : m, *other = saved ? m : version;
+        for (int i = 0; i < source->num_st; i++) {
+            const Structure *s = &source->st[i];
+            if (!live(source, i) || !structure_overlaps(s, r) || structure_unchanged(other, s)) continue;
+            const StructInfo *f = &struct_info[s->type];
+            if (s->x < r.x0 || s->y < r.y0 || s->x + f->w - 1 > r.x1 || s->y + f->h - 1 > r.y1) {
+                fail(error, "EXPAND THE SELECTION TO INCLUDE WHOLE BUILDINGS");
+                goto done;
+            }
+            if (s->type == ST_GARAGE || s->type == ST_FLAGHOUSE) {
+                fail(error, "AREA RESTORE CANNOT CHANGE GARAGES OR FLAGS");
+                goto done;
+            }
+            for (int sy = s->y; sy < s->y + f->h; sy++)
+                for (int sx = s->x; sx < s->x + f->w; sx++)
+                    if (protected_tile(m, bases, sx, sy) || spawn_tile(m, sx, sy)) {
+                        fail(error, "AREA RESTORE TOUCHES A CAMP OR SPAWN");
+                        goto done;
+                    }
+            if (!saved) remove_st(next, i);
+            else {
+                for (int sy = s->y; sy < s->y + f->h; sy++)
+                    for (int sx = s->x; sx < s->x + f->w; sx++)
+                        map_set(next, sx, sy, TILE_SAND);
+                if (put_structure_owned(next, bases, s->type, s->x, s->y, s->team, error)) goto done;
+            }
+            changes++;
+        }
+    }
+    int classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
+    for (int y = r.y0; y <= r.y1; y++)
+        for (int x = r.x0; x <= r.x1; x++) {
+            TileType tile = map_get(version, x, y);
+            if (version->sid[y][x] || !terrain_editable(next, bases, x, y) || next->type[y][x] == tile) continue;
+            if (!map_surface_allowed((Biome)biome, classic, tile)) {
+                fail(error, "VERSION TERRAIN IS NOT AVAILABLE IN THIS WORLD");
+                goto done;
+            }
+            map_set(next, x, y, tile);
+            changes++;
+        }
+    if (commit && changes) *m = *next;
+    error[0] = 0;
+    result = changes;
+done:
+    free(next);
+    return result;
+}
+
 int map_selection_edit(Map *m, const Base bases[2], MapSelection r, int action, int x, int y, int from,
                        int to, int biome, int commit, char error[64]) {
     r = ordered(r);

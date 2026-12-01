@@ -371,6 +371,31 @@ the controller's back button cancels it. The brush respects symmetry and
 rejects routes through roads, bridges, walls, buildings, protected camp
 ground or spawns.
 
+## Terrain-only selections and area restore
+
+In the SDL editor, choose **Terrain Only** in Selection Tools or search for it
+with `/`. Select an area as usual, then copy, move, or replace its terrain.
+Building footprints, generated camps, and arena spawns are protected. A paste
+skips protected destination tiles. A move that would cover one is refused
+before any terrain changes. Replace fills the editable ground with the
+selected terrain tool. Trigger zones stay in place.
+
+To restore part of a named version, open **Named Versions**, highlight the
+version and press **D** to compare it. Select the rectangle on the canvas
+and choose **Restore Version Area**. The command restores terrain and changed
+whole buildings in that rectangle in one undo step. Expand the rectangle if
+it cuts through a changed building. Starts, garages, flags, scripts, zones,
+and map-wide settings stay with the current draft.
+
+## Bridge-out route preview
+
+Place the cursor on an intact deck and run **Bridge Out at Cursor** from
+Test & Validate or the command palette. The report compares routes before
+and after removing the connected deck. It lists the affected start and
+objective, distinguishes lost routes from routes that now require a breach,
+and shows whether each side can reach a repair position. Enter or Fire jumps
+to the selected route’s start. The simulation runs on a copy of the map.
+
 ## Path, Bridge Template and Scatter
 
 - **Path** in Roads places editable waypoints. Click or press Fire to add a

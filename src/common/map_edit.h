@@ -32,7 +32,7 @@ typedef struct {
     uint8_t type, x, y;
 } MapClipStructure;
 typedef struct {
-    int w, h, n;
+    int w, h, n, terrain_only;
     uint8_t tiles[MAP_CLIP_MAX][MAP_CLIP_MAX];
     MapClipStructure st[MAP_CLIP_STRUCTS];
     /* Scripted events inside the copy: the zones wholly in it and the triggers that only act on places
@@ -68,6 +68,17 @@ enum { MAP_SELECTION_DELETE, MAP_SELECTION_REPLACE, MAP_SELECTION_MOVE, MAP_SELE
 /* Movement deletes the source and pastes the destination in the same transaction. */
 int map_selection_edit(Map *map, const Base bases[2], MapSelection rect, int action, int x, int y, int from,
                        int to, int biome, int commit, char error[64]);
+/* Terrain-only clips leave holes for buildings, starts and generated camps. */
+int map_clip_copy_terrain(MapClip *clip, const Map *map, const Base bases[2], MapSelection rect,
+                          char error[64]);
+/* -1 when the source has a hole or the destination must stay as it is. */
+int map_clip_terrain_tile(const Map *map, const Base bases[2], const MapClip *clip,
+                          int dx, int dy, int x, int y);
+int map_terrain_selection_edit(Map *map, const Base bases[2], MapSelection rect, int action,
+                               int x, int y, int from, int to, int biome, int commit, char error[64]);
+/* Restores only ground and whole non-base structures. Positive on changes, -1 if unsafe. */
+int map_restore_area(Map *map, const Base bases[2], const Map *version, MapSelection rect,
+                     int biome, int commit, char error[64]);
 enum {
     MAP_SHAPE_LINE,
     MAP_SHAPE_RECTANGLE,

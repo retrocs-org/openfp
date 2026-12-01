@@ -29,6 +29,7 @@ typedef struct {
     int       dirty, wait_fire;
     int paste, paste_valid, paste_x, paste_y, symmetry, validation_pending, bot_open, bot_row;
     MapSelection selection;
+    int terrain_only, bridge_report, bridge_pending, bridge_row;
     MapShape shape;
     MapWaypoint waypoints[MAP_WAYPOINTS];
     int waypoint_count, waypoint_move, preview_x, preview_y, preview_width;

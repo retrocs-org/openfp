@@ -22,6 +22,7 @@ struct MapCheckJob {
     Map map;
     Base bases[2];
     MapCheck *out;
+    MapBridgeReport *bridge;
     Home home[8];
     Tile flag[2];
     int bunker[2], count[2];
@@ -225,7 +226,7 @@ int map_water_problems(const Map *m, int biome, MapIssue *issues, int max) {
 #undef WATER_ISSUE
     return n;
 }
-MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode) {
+static MapCheckJob *check_begin(const Game *g, MapCheck *out, int legacy_mode, MapBridgeReport *bridge) {
     memset(out, 0, sizeof *out);
     MapCheckJob *j = calloc(1, sizeof *j);
     if (!j) {
@@ -233,6 +234,12 @@ MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode) {
         return NULL;
     }
     j->map = g->map;
+    j->bridge = bridge;
+    if (bridge)
+        for (int y = 1; y < j->map.h - 1; y++)
+            for (int x = 1; x < j->map.w - 1; x++)
+                if (bridge->deck[y][x])
+                    map_set(&j->map, x, y, bridge->repairable ? TILE_WRECK : TILE_WATER);
     memcpy(j->bases, g->bases, sizeof j->bases);
     j->out = out;
     j->mode = j->map.custom_bases ? j->map.mode : legacy_mode;
@@ -307,6 +314,11 @@ MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode) {
         start_home(j);
     return j;
 }
+MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode)
+{
+    return check_begin(g, out, legacy_mode, NULL);
+}
+
 static int seen(MapCheckJob *j, Tile t) { return inside(&j->map, t) && j->from[t.y][t.x]; }
 static void check_exits(MapCheckJob *j) {
     Home *h = &j->home[j->current];
@@ -373,6 +385,11 @@ int map_check_step(MapCheckJob *j, unsigned budget) {
                 unsigned cell = j->queue[j->head++];
                 Tile p = {(int)(cell % MAP_W), (int)(cell / MAP_W)};
                 j->visited++;
+                if (j->bridge && j->bridge->repairable && !j->breach &&
+                    !j->bridge->repair_reached[h->team] && map_water_depth(map_get(&j->map, p.x, p.y)) != 2)
+                    for (int d = 0; d < 4; d++)
+                        if (j->bridge->deck[p.y + dy[d]][p.x + dx[d]])
+                            j->bridge->repair_reached[h->team] = 1;
                 for (int d = 0; d < 4; d++) {
                     Tile t = {p.x + dx[d], p.y + dy[d]};
                     if (!passable(&j->map, t, h->team, j->breach) || j->from[t.y][t.x])
@@ -455,4 +472,76 @@ void map_check_playability(const Game *g, MapCheck *out, int legacy_mode) {
         }
         map_check_cancel(j);
     }
+}
+
+
+struct MapBridgeJob {
+    MapCheckJob *intact, *removed;
+    MapCheck before, after;
+    MapBridgeReport *report;
+};
+
+MapBridgeJob *map_bridge_check_begin(const Game *g, int x, int y, int legacy_mode, MapBridgeReport *report)
+{
+    const Map *m = &g->map;
+    memset(report, 0, sizeof *report);
+    if (!inside(m, (Tile){x, y}) || m->type[y][x] != TILE_BRIDGE || m->sid[y][x]) return NULL;
+    int mode = m->custom_bases ? m->mode : legacy_mode;
+    if (!map_surface_allowed((Biome)g->biome, g->biome == BIOME_CLASSIC ||
+                             (m->custom_bases && mode == MAP_MODE_CLASSIC), TILE_BRIDGE))
+        return NULL;
+    uint16_t *queue = malloc((size_t)MAP_W * MAP_H * sizeof *queue);
+    MapBridgeJob *job = calloc(1, sizeof *job);
+    if (!queue || !job) { free(queue); free(job); return NULL; }
+    int head = 0, tail = 0;
+    queue[tail++] = (uint16_t)(y * MAP_W + x);
+    report->deck[y][x] = 1;
+    while (head < tail) {
+        int cell = queue[head++];
+        for (int d = 0; d < 4; d++) {
+            Tile t = {cell % MAP_W + dx[d], cell / MAP_W + dy[d]};
+            if (!inside(m, t) || report->deck[t.y][t.x] || m->type[t.y][t.x] != TILE_BRIDGE ||
+                m->sid[t.y][t.x]) continue;
+            report->deck[t.y][t.x] = 1;
+            queue[tail++] = (uint16_t)(t.y * MAP_W + t.x);
+        }
+    }
+    free(queue);
+    report->tiles = tail;
+    report->repairable = !m->bridges_fixed;
+    job->report = report;
+    job->intact = map_check_begin(g, &job->before, legacy_mode);
+    job->removed = check_begin(g, &job->after, legacy_mode, report);
+    if (!job->intact || !job->removed) { map_bridge_check_cancel(job); return NULL; }
+    return job;
+}
+
+int map_bridge_check_step(MapBridgeJob *job, unsigned budget)
+{
+    if (!job || !job->removed) return 1;
+    if (job->intact) {
+        if (!map_check_step(job->intact, budget)) return 0;
+        map_check_cancel(job->intact);
+        job->intact = NULL;
+        return 0;
+    }
+    if (!map_check_step(job->removed, budget)) return 0;
+    for (int side = 0; side < 2; side++)
+        for (int i = 0; i < job->before.metric_count[side] && i < job->after.metric_count[side]; i++) {
+            const MapRouteMetric *old = &job->before.metrics[side][i], *new_route = &job->after.metrics[side][i];
+            if (old->distance < 0 || (new_route->distance >= 0 && (old->breach || !new_route->breach))) continue;
+            BridgeRouteLoss *loss = &job->report->losses[job->report->count++];
+            *loss = (BridgeRouteLoss){*old, (uint8_t)side, (uint8_t)(new_route->distance >= 0)};
+        }
+    map_check_cancel(job->removed);
+    job->removed = NULL;
+    return 1;
+}
+
+void map_bridge_check_cancel(MapBridgeJob *job)
+{
+    if (!job) return;
+    map_check_cancel(job->intact);
+    map_check_cancel(job->removed);
+    free(job);
 }
