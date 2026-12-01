@@ -10,7 +10,7 @@
 
 enum { NC_CONNECTING, NC_LOBBY, NC_LOADING, NC_RUNNING, NC_ENDED, NC_FAILED };
 
-typedef struct { int id, ready, cls, playing, side, rtt, portrait, admin; char name[NET_NAME]; } LobbyPlayer;   /* portrait: 0 unknown, 1..NET_AVATARS */
+typedef struct { int id, ready, cls, playing, side, rtt, portrait, admin, afk; char name[NET_NAME]; } LobbyPlayer;   /* portrait: 0 unknown, 1..NET_AVATARS */
 typedef struct { uint32_t seq; int from; char name[NET_NAME], text[NET_CHAT]; } ClientChat;
 enum { LOBBY_ROWS = 4 };
 typedef struct {
@@ -25,6 +25,8 @@ typedef struct {
     uint8_t    key[32];              /* this player's own secret key (settings.ini keeps it) */
     uint64_t   cookie;               /* the server's proof-of-address token */
     uint8_t    server_id[16];
+    uint8_t    session[8];           /* from the server's WELCOME (protocol 41 on): sent at the end of every packet */
+    uint8_t    session_on;
     char       cloud_server[33], cloud_ticket[65];
     int        send_verifier;        /* the server asked us to register our key */
     uint32_t   live_first;           /* the oldest tick in the latest live TICKS */
@@ -77,6 +79,9 @@ typedef struct {
     LeaderEntry leaders[NET_LEADERS];
     int        nleaders, got_leaders;
     int        ready;
+    MatchBriefing briefing;
+    uint32_t brief_seq, brief_sent;
+    int brief_open, brief_ready;
     /* the match */
     MatchSetup ms;
     uint32_t   assignment, left_assignment;
@@ -86,6 +91,8 @@ typedef struct {
     uint8_t    ticks[256][MAX_TANKS];
     uint32_t   tick_id[256];
     int        tanks, winner;
+    int end_pending;
+    uint32_t end_tick;
     uint8_t    mine[256];
     uint32_t   mine_hi, have, used;
     uint32_t   desync_tick;          /* the last RESYNC's tick (0: not said) */
@@ -98,6 +105,7 @@ typedef struct {
 int  netc_open(NetClient *c, const char *host, uint16_t port, const char *name, const char *password,
                const uint8_t key[32], int cls, int steer);   /* 0 = trying */
 int  netc_take_restart(NetClient *c);
+void netc_briefing(NetClient *c, int open);
 void netc_watch(NetClient *c, int on);                   /* watch the match that's on (a spectator) */
 void netc_join(NetClient *c, int on);                    /* join the match that's on, in a free place */
 void netc_side(NetClient *c, int side);                  /* SIDE_*: which side I'd like in versus */
@@ -131,6 +139,7 @@ void netc_rematch(NetClient *c, int yes);                 /* after a match: a re
 int  netc_tick(NetClient *c, uint32_t t, InputBits out[MAX_TANKS]);   /* 1 = tick t is official (and played) */
 void netc_input(NetClient *c, uint32_t t, InputBits b);
 void netc_check(NetClient *c, uint32_t t, uint32_t sum);
+int netc_retry(NetClient *c); /* retry a transient failure, same identity/password/resolved endpoint */
 void netc_close(NetClient *c);
 /* Troubleshooting output excludes passwords, player keys, cookies and chat. */
 void netc_diagnostics(const NetClient *c, char *out, size_t cap);

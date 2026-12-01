@@ -2,9 +2,12 @@
  * src/platform/amiga/local/menus.c: the online client's menus: profiles and signing in, options, local and network game, teams, the server lists, the lobby.
  * A part of the Amiga client, its own translation unit: what the parts share is in internal.h. */
 #include "platform/amiga/local/internal.h"
+#include "common/match_report.h"
 #include "common/credits.h"
 #include "common/cloud.h"
+#include "common/admin_panel.h"
 static uint32_t credits_start;
+static int report_combat;
 
 const char *const world_names[] = { "CLASSIC", "DESERT", "JUNGLE", "WINTER", "SCI-FI", "VOLCANO", "WASTELAND", "MOON BASE", "SWAMP" };
 
@@ -13,6 +16,11 @@ AmigaPublicList public_list;
 int public_tab = 1, public_checked, public_failed;
 static SavedServer browser[AMIGA_SERVERS];
 char online_status[96], edit_text[256];
+static int menu_input_kind; /* keyboard, joystick, CD32 */
+const char *menu_back_prompt(void) { return menu_input_kind == 2 ? "PLAY: CANCEL" : "ESC: CANCEL"; }
+static const char *menu_input_prompt(void) {
+    return menu_input_kind == 2 ? "D-PAD  RED SELECT  PLAY BACK" : menu_input_kind == 1 ? "STICK  FIRE SELECT  ESC BACK" : "ARROWS  ENTER SELECT  ESC BACK";
+}
 static char connected_address[AMIGA_ADDRESS], last_direct[AMIGA_ADDRESS];
 static int order_seat;
 int orders_available(void) {
@@ -31,10 +39,28 @@ void orders_accept(void) {
 int pause_row;                        /* ESC in a match: RESUME, QUIT MATCH (local: it waits; online: on) */
 int chat_edit;
 static int lobby_page, lobby_action, lobby_keyboard, lobby_key;
+static AdminPanel admin_panel;
+static SocialPanel social_panel;
+static AmigaSocialJob social_job;
+static int social_slot=-1,invitation_watch;
+static SocialInbox social_inbox;
+static uint8_t social_context[32],social_request_key[32];
+static unsigned social_generation,social_request_generation;
+static uint32_t social_next_poll;
+static int social_context_valid,social_refresh_queued;
+static char invitation_password[64];
+static CloudInvite invitation;
+static void social_nav(int nav);
+static void social_open(void);
+static void social_frame(void);
+static void draw_social(void);
+static void connect_server_password(const char *address,const char *password);
+
+static uint32_t lobby_stats_until;
 static char lobby_name[NET_TEAM_NAME];
 static const char lobby_letters[] = "ABCDEFGHIJKLM" "NOPQRSTUVWXYZ" "0123456789 -." "@/:?!,'()+_#&";
-enum { LA_NONE, LA_CAMP, LA_FORTRESS, LA_READY, LA_WATCH, LA_PAGE, LA_STATUS, LA_LEAVE, LA_CHAT, LA_KEYBOARD, LA_COUNT };
-enum { LK_CHAT = SIDE_FORTRESS + 1 };
+enum { LA_NONE, LA_CAMP, LA_FORTRESS, LA_READY, LA_WATCH, LA_PAGE, LA_BRIEF, LA_STATUS, LA_ADMIN, LA_LEAVE, LA_CHAT, LA_KEYBOARD, LA_COUNT };
+enum { LK_CHAT = SIDE_FORTRESS + 1, LK_ADMIN, LK_SOCIAL, LK_INVITE_PASSWORD };
 enum { LK_COLS = 13, LK_ROWS = 4, LK_SAVE = LK_COLS * LK_ROWS, LK_DELETE, LK_CANCEL };
 enum { LK_X = 30, LK_Y = 102, LK_W = 20, LK_H = 17, LK_FOOT = 174, LK_BUTTON = 87 };
 enum { LOBBY_CHAT_X = 10, LOBBY_CHAT_Y = 237, LOBBY_KEYS_X = 234, LOBBY_CHAT_END = 309 };
@@ -55,7 +81,9 @@ static int remap_capture, remap_player;
 static uint8_t remap_keys[6];
 static int profile_action, profile_slot;
 static AmigaProfile profile_draft;
-static int cloud_form, cloud_create;
+static int cloud_form, cloud_create, cloud_conflict, account_action, account_slot;
+static AmigaAccountJob account_job;
+static AmigaProfile account_snapshot;
 static char cloud_user[16], cloud_email[255], cloud_password[73];
 static char *cloud_text_field(void) {return menu_row==1?cloud_user:menu_row==2?cloud_email:cloud_password;}
 static size_t cloud_text_cap(void) {return menu_row==1?sizeof cloud_user:menu_row==2?sizeof cloud_email:sizeof cloud_password;}
@@ -108,6 +136,92 @@ static void separate_saved_keymaps(void)
             candidate++;
         } while (keymap_action(first, code) || memchr(controls->keys, code, sizeof controls->keys));
         controls->keys[action] = code;
+    }
+}
+
+static AmigaCloudJob profile_job;
+static AmigaProfile profile_sending;
+static int profile_sending_slot = -1;
+static uint32_t profile_retry;
+static void account_login_done(const CloudAccount *account)
+{
+    int i;
+    if(account->has_friends){profile_draft.nfriends=account->nfriends;memcpy(profile_draft.friends,account->friends,sizeof profile_draft.friends);}
+    profile_draft.cloud_dirty=0;profile_draft.cloud_blocked=0;
+    strcpy(profile_draft.cloud_revision,account->revision);
+    memcpy(profile_draft.key,account->key,32);profile_draft.has_key=1;
+    strcpy(profile_draft.session,account->session);strcpy(profile_draft.name,account->name);
+    for(i=0;i<AMIGA_PROFILES;i++)if(settings.profile[i].session[0]&&!memcmp(settings.profile[i].key,account->key,32)){
+        profile_draft.steer=settings.profile[i].steer;break;
+    }
+    if(account->has_preferences){
+        profile_draft.face=account->preferences.avatar;profile_draft.tank=account->preferences.tank;
+        if(account->has_steering)profile_draft.steer=account->preferences.steer;
+    }
+    if(!account->has_steering)profile_draft.cloud_dirty=1;
+    cloud_form=0;menu_row=EDIT_FACE;strcpy(online_status,"CLOUD ACCOUNT CONNECTED");
+}
+static void account_request_frame(void)
+{
+    CloudAccount account;char error[96];int result;
+    if(!amiga_account_poll(&account_job,&result,&account,error))return;
+    if(account_job.cancelled){memset(&account,0,sizeof account);return;}
+    if(account_slot!=profile_slot||menu_page!=MENU_PROFILE_EDIT){memset(&account,0,sizeof account);return;}
+    if(result){snprintf(online_status,sizeof online_status,"%s",error);online_dirty=1;memset(&account,0,sizeof account);return;}
+    if(account_action==1&&cloud_form)account_login_done(&account);
+    else if(account_action>=2&&!memcmp(profile_draft.key,account_snapshot.key,32)&&!strcmp(profile_draft.session,account_snapshot.session)){
+        CloudPreferences preferences={profile_draft.tank<0?TANK_MEDIUM:profile_draft.tank,profile_draft.face,profile_draft.steer};
+        result=cloud_resolve_preferences(profile_draft.key,&account,account_action==3,&preferences,profile_draft.cloud_revision,error);
+        if(!result){
+            profile_draft.tank=preferences.tank;profile_draft.face=preferences.avatar;profile_draft.steer=preferences.steer;
+            profile_draft.cloud_blocked=0;profile_draft.cloud_dirty=account_action==3||!account.has_steering;
+            settings.profile[profile_slot]=profile_draft;save_menu_settings();profile_retry=0;cloud_conflict=0;menu_row=EDIT_SAVE;
+            strcpy(online_status,account_action==3?"LOCAL SETTINGS QUEUED FOR CLOUD":"CLOUD SETTINGS LOADED");
+        }else snprintf(online_status,sizeof online_status,"%s",error);
+    }
+    memset(&account,0,sizeof account);online_dirty=1;
+}
+void profile_network_shutdown(void)
+{
+    amiga_account_cancel(&account_job);
+    amiga_account_cancel(&social_job);
+    if(social_job.job.pending)amiga_job_cleanup(&social_job.job);
+    /* Leave the cancellation marker until the helper has suppressed any late result. */
+    if(account_job.job.pending)amiga_job_cleanup(&account_job.job);
+}
+static const char *profile_sync_status(const AmigaProfile *p)
+{
+    if (!p->session[0]) return "LOCAL PROFILE";
+    if (p->cloud_blocked == CLOUD_CONFLICT) return "CLOUD CHANGED - RESOLVE IN PROFILE";
+    if (p->cloud_blocked) return "SIGN-IN REQUIRED";
+    if (profile_sending_slot >= 0 && !memcmp(p->key, profile_sending.key, 32) && !strcmp(p->session, profile_sending.session)) return "SAVING TO CLOUD...";
+    if (p->cloud_dirty) return "SAVED LOCALLY - CLOUD PENDING";
+    return "SAVED IN CLOUD";
+}
+void profile_sync_frame(void)
+{
+    int result, i; char revision[65]; uint32_t now = net_ms();
+    account_request_frame();social_frame();
+    if (amiga_cloud_poll(&profile_job, &result, revision)) {
+        AmigaProfile *p = &settings.profile[profile_sending_slot];
+        if (!memcmp(p->key, profile_sending.key, 32) && !strcmp(p->session, profile_sending.session)) {
+            p->cloud_blocked = result == CLOUD_CONFLICT || result == CLOUD_SIGNIN_REQUIRED ? result : 0;
+            if (!result) {
+                snprintf(p->cloud_revision, sizeof p->cloud_revision, "%s", revision);
+                if (p->face == profile_sending.face && p->tank == profile_sending.tank && p->steer == profile_sending.steer) p->cloud_dirty = 0;
+            }
+            save_menu_settings(); online_dirty = 1;
+        }
+        memset(&profile_sending, 0, sizeof profile_sending); profile_sending_slot = -1;
+        profile_retry = now + (result ? 60000 : 500);
+    }
+    if (profile_job.job.pending || local_playing || online_playing || replay_on || editor_on || cloud_form ||
+        (int32_t)(now - profile_retry) < 0) return;
+    for (i = 0; i < AMIGA_PROFILES; i++) {
+        AmigaProfile *p = &settings.profile[i];
+        if (!p->session[0] || !p->cloud_dirty || p->cloud_blocked) continue;
+        if (amiga_cloud_start(&profile_job, p)) { profile_retry = now + 60000; return; }
+        profile_sending = *p; profile_sending_slot = i; online_dirty = 1; break;
     }
 }
 
@@ -319,6 +433,8 @@ int profile_menu_active(void)
 
 void profile_back(void)
 {
+    if(account_job.job.pending){amiga_account_cancel(&account_job);strcpy(online_status,"ACCOUNT REQUEST CANCELLED");}
+    if(cloud_conflict){cloud_conflict=0;menu_row=EDIT_ACCOUNT;online_dirty=1;return;}
     if (cloud_form) {
         menu_edit=cloud_form=0;menu_row=EDIT_ACCOUNT;memset(cloud_password,0,sizeof cloud_password);memset(edit_text,0,sizeof edit_text);
         ModifyIDCMP(window, RAW_EVENTS);online_dirty=1;return;
@@ -402,8 +518,9 @@ int menu_rows(void)
     case MENU_CHALLENGES: return 4;
     case MENU_TOOLS: return sizeof tool_items / sizeof tool_items[0];
     case MENU_SETTINGS: return sizeof setting_items / sizeof setting_items[0];
-    case MENU_PROFILE_EDIT: return cloud_form ? 6 : EDIT_ROWS;
+    case MENU_PROFILE_EDIT: return cloud_conflict ? 3 : cloud_form ? 6 : EDIT_ROWS;
     case MENU_PROFILE_DELETE: return 2;
+    case MENU_RESULTS: return 3;
     case MENU_DIAGNOSTICS: return 2;
     case MENU_CONTROLS: return CONTROL_ROWS;
     case MENU_KEYMAP: return KEYS_ROWS;
@@ -412,8 +529,8 @@ int menu_rows(void)
     case MENU_AUDIO: return 3;
     case MENU_LOCAL: return LG_ROWS;
     case MENU_TEAMS: return TM_ROWS;
-    case MENU_NETWORK: return public_tab ? public_list.count + 1 : private_server_count() + 3;
-    case MENU_REPLAYS: return nreplays + 1;
+    case MENU_NETWORK: return public_tab ? public_list.count + 2 : private_server_count() + 4;
+    case MENU_REPLAYS: return replay_filters?7:nreplays+4;
     case MENU_ABOUT: return 1;
     default: return 0;
     }
@@ -423,7 +540,7 @@ static void menu_move(int delta)
 {
     int lobby = online.socket_open && !profile_menu_active();
     int before = menu_row;
-    int rows = lobby ? (online.state == NC_ENDED ? 2 : 1) : menu_rows();
+    int rows = lobby ? (online.state == NC_ENDED ? 3 : 1) : menu_rows();
     if (menu_page == MENU_NETWORK && server_form == SERVER_FORM_DELETE) {
         server_confirm ^= 1;
         sound_play(SND_HIT, 9);
@@ -452,7 +569,8 @@ void menu_side_step(int dir)
 {
     if (online.socket_open && !profile_menu_active()) {   /* lobby and rematch controls */
         if (online.state == NC_LOBBY) netc_lobby_team_step(&online, dir);
-        else if (online.state == NC_ENDED) menu_row = !menu_row;
+        else if (online.state == NC_ENDED) menu_row = (menu_row + (dir < 0 ? 2 : 1)) % 3;
+    } else if(menu_page==MENU_REPLAYS&&replay_filters){replay_filter_step(dir);
     } else if (menu_page == MENU_MAIN && menu_row >= MAIN_P1) {
         menu_row = menu_row == MAIN_P1 ? MAIN_P2 : MAIN_P1;
     } else if (menu_page == MENU_LOCAL) {
@@ -508,6 +626,7 @@ void menu_side_step(int dir)
             online_status[0] = 0;
         }
     } else if (menu_page == MENU_PROFILE_EDIT) {
+        if(cloud_conflict||account_job.job.pending){online_dirty=1;return;}
         if (cloud_form) {if(menu_row==0) cloud_create=!cloud_create;online_dirty=1;return;}
         if (menu_row == EDIT_ACCOUNT) { profile_accept(); return; }
         if (menu_row == EDIT_FACE) profile_draft.face = (profile_draft.face + FACES + dir) % FACES;
@@ -548,6 +667,8 @@ void menu_side_step(int dir)
         } else if (menu_page == MENU_GRAPHICS) {
             switch (menu_row) {
             case GRAPH_MARKS: settings.marks ^= 1; break;
+            case GRAPH_CONTRAST: settings.high_contrast ^= 1; break;
+            case GRAPH_FLASHES: settings.reduced_flashes ^= 1; break;
             case GRAPH_AUTO: settings.auto_effects ^= 1; break;
             case GRAPH_WEATHER: settings.weather_off ^= 1; break;
             case GRAPH_EXPLOSIONS:
@@ -686,6 +807,12 @@ static int commit_profile(const AmigaProfile *next, int current)
     AmigaProfile previous = settings.profile[profile_slot];
     int previous_current = settings.current;
     settings.profile[profile_slot] = *next;
+    if (next->session[0] && !memcmp(previous.key, next->key, 32) && !strcmp(previous.session, next->session)) {
+        /* A helper may have completed while the editor held its draft. */
+        snprintf(settings.profile[profile_slot].cloud_revision, sizeof previous.cloud_revision, "%s", previous.cloud_revision);
+        settings.profile[profile_slot].cloud_dirty = previous.cloud_dirty;
+        settings.profile[profile_slot].cloud_blocked = previous.cloud_blocked;
+    }
     if(next->session[0] && (memcmp(previous.key,next->key,32) || previous.face!=next->face || previous.tank!=next->tank || previous.steer!=next->steer))
         settings.profile[profile_slot].cloud_dirty=1;
     settings.current = current;
@@ -702,34 +829,26 @@ static int commit_profile(const AmigaProfile *next, int current)
 
 void profile_accept(void)
 {
+    if(account_job.job.pending){if((cloud_form&&menu_row==5)||cloud_conflict)profile_back();return;}
+    if(cloud_conflict){
+        if(menu_row==2){profile_back();return;}
+        account_action=menu_row==0?2:3;account_slot=profile_slot;account_snapshot=profile_draft;
+        if(amiga_account_start(&account_job,NULL,NULL,NULL,0,profile_draft.session))strcpy(online_status,"CANNOT START CLOUD REQUEST");
+        else strcpy(online_status,"LOADING CURRENT CLOUD SETTINGS...");
+        online_dirty=1;return;
+    }
+    if(menu_page==MENU_PROFILE_EDIT&&!cloud_form&&!menu_edit&&menu_row==EDIT_ACCOUNT&&profile_draft.cloud_blocked==CLOUD_CONFLICT){
+        cloud_conflict=1;menu_row=0;online_dirty=1;return;
+    }
     if (cloud_form) {
         if(menu_edit) {snprintf(cloud_text_field(),cloud_text_cap(),"%.*s",(int)cloud_text_cap()-1,edit_text);memset(edit_text,0,sizeof edit_text);menu_edit=0;ModifyIDCMP(window,RAW_EVENTS);}
         else if(menu_row==0) cloud_create=!cloud_create;
         else if(menu_row==5) {profile_back();return;}
         else if(menu_row==4) {
-            CloudAccount account;char error[96];
             strcpy(online_status,"CONNECTING TO CLOUD ACCOUNT...");online_dirty=1;
-            if(!cloud_login(&account,cloud_user,cloud_email,cloud_password,cloud_create,error)) {
-                profile_draft.cloud_dirty=0;
-                memcpy(profile_draft.key,account.key,32);profile_draft.has_key=1;
-                strcpy(profile_draft.session,account.session);strcpy(profile_draft.name,account.name);
-                {
-                    int i; for(i=0;i<AMIGA_PROFILES;i++) if(settings.profile[i].session[0]&&!memcmp(settings.profile[i].key,account.key,32)) {
-                        profile_draft.steer=settings.profile[i].steer;
-                        if(settings.profile[i].cloud_dirty) {
-                            profile_draft.face=settings.profile[i].face;profile_draft.tank=settings.profile[i].tank;
-                            profile_draft.cloud_dirty=1;
-                        }
-                        break;
-                    }
-                    if(!profile_draft.cloud_dirty && account.has_preferences) {
-                        profile_draft.face=account.preferences.avatar;profile_draft.tank=account.preferences.tank;
-                        if(account.has_steering) profile_draft.steer=account.preferences.steer;
-                    }
-                }
-                if(!account.has_steering) profile_draft.cloud_dirty=1;
-                cloud_form=0;menu_row=EDIT_FACE;strcpy(online_status,"CLOUD ACCOUNT CONNECTED");
-            } else snprintf(online_status,sizeof online_status,"%s",error);
+            account_action=1;account_slot=profile_slot;
+            if(amiga_account_start(&account_job,cloud_user,cloud_email,cloud_password,cloud_create,NULL))
+                strcpy(online_status,"PREVIOUS REQUEST ENDING - RETRY");
             memset(cloud_password,0,sizeof cloud_password);
         } else if(menu_row!=2||cloud_create) {
             snprintf(edit_text,sizeof edit_text,"%s",cloud_text_field());menu_edit=1;
@@ -794,16 +913,12 @@ void profile_accept(void)
         ModifyIDCMP(window, RAW_EVENTS | IDCMP_VANILLAKEY);
     } else if (menu_row == EDIT_SAVE) {
         int creating = !settings.profile[profile_slot].name[0];
+        profile_retry = 0;
         int current = creating && join_player == 0 ? profile_slot : settings.current;
         if (!valid_profile_name(profile_draft.name, profile_slot)) return;
         if(profile_draft.session[0] && !settings.profile[profile_slot].session[0]) profile_draft.cloud_dirty=1;
         if (!commit_profile(&profile_draft, current)) return;
-        if(settings.profile[profile_slot].session[0] && settings.profile[profile_slot].cloud_dirty) {
-            CloudPreferences p;char error[96];AmigaProfile *pr=&settings.profile[profile_slot];
-            p.tank=pr->tank<0?TANK_MEDIUM:pr->tank;p.avatar=pr->face;p.steer=pr->steer;
-            if(!cloud_profile_save(pr->session,&p,error)) {pr->cloud_dirty=0;amiga_settings_save(&settings);}
-            else strcpy(online_status,"SAVED LOCALLY; CLOUD SYNC PENDING");
-        }
+
         if (creating) finish_signin(profile_slot);
         else {
             apply_menu_settings();
@@ -840,7 +955,7 @@ static void remap_key(UWORD code)
 static void menu_text_key(UWORD code)
 {
     size_t n = strlen(edit_text);
-    size_t limit = cloud_form ? cloud_text_cap() : editing_team >= 0 ? sizeof team_names[0] : menu_page == MENU_PROFILE_EDIT ? NET_NAME : AMIGA_ADDRESS;
+    size_t limit = (replay_naming||replay_searching) ? 49 : cloud_form ? cloud_text_cap() : editing_team >= 0 ? sizeof team_names[0] : menu_page == MENU_PROFILE_EDIT ? NET_NAME : AMIGA_ADDRESS;
     if ((code == 8 || code == 127) && n) edit_text[n - 1] = 0;
     else if (code >= 32 && code <= 126 && n + 1 < limit) {
         edit_text[n] = (char)code;
@@ -885,6 +1000,8 @@ static int lobby_action_on(int action)
     case LA_PAGE:
         netc_lobby_roster(&online, &roster);
         return roster.pages > 1;
+    case LA_BRIEF: return online.server_state==SRV_LOBBY || online.server_state==SRV_COUNTDOWN;
+    case LA_ADMIN: return !!(online.lobby_admin&LOBBY_ADMIN);
     case LA_STATUS: case LA_LEAVE: case LA_CHAT: case LA_KEYBOARD: return 1;
     }
     return 0;
@@ -943,6 +1060,51 @@ static void network_diagnostics_window(void)
     online_dirty = 1;
 }
 
+static void network_briefing_window(void)
+{
+    InputBits previous=player_input(0);int done=0;
+    netc_briefing(&online,1);
+    while(!done){
+        struct IntuiMessage *msg;InputBits input,edge;
+        const MatchBriefing *b=&online.briefing;char text[72];
+        netc_step(&online);if(online.state!=NC_LOBBY)break;
+        while((msg=(struct IntuiMessage *)GetMsg(window->UserPort))){
+            ULONG kind=msg->Class;UWORD code=msg->Code;
+            if(kind==IDCMP_RAWKEY){if(code&0x80)keys[code&0x7f]=0;else{keys[code]=1;if(code==0x45||code==0x44)done=1;}}
+            else if(kind==IDCMP_CLOSEWINDOW||(kind==IDCMP_MOUSEBUTTONS&&code==SELECTDOWN))done=1;
+            ReplyMsg((struct Message *)msg);
+        }
+        input=player_input(0);edge=input&~previous;previous=input;
+        if(edge&(IN_FIRE|IN_MINE))done=1;
+        show_menu_palette();fill(INK,0,0,WIDTH-1,HEIGHT-1);console_panel(6,6,313,249,PANEL);
+        label(14,20,GOLD,"TACTICAL BRIEFING");
+        if(online.brief_ready){
+            snprintf(text,sizeof text,"%.36s",b->name);label(14,32,WHITE,text);
+            for(int y=0;y<BRIEF_GRID;y++)for(int x=0;x<BRIEF_GRID;x++){
+                int tile=b->tiles[y*BRIEF_GRID+x],color=tile==TILE_WATER?TEAM_TWO:tile==TILE_TREE||tile==TILE_CANOPY?REPAIR:tile_info[tile].flags&TF_SOLID?SHADE:TRACK;
+                fill(color,14+x*4,42+y*4,17+x*4,45+y*4);
+            }
+            for(int i=0;i<b->count;i++){
+                const BriefMarker *m=&b->marker[i];int x=14+m->x*4,y=42+m->y*4;
+                fill(m->kind==BM_CAMP?TEAM_ONE:m->kind==BM_FORTRESS?TEAM_TWO:GOLD,x,y,x+3,y+3);
+            }
+            snprintf(text,sizeof text,"%.19s",briefing_goal(b));label(148,52,GOLD,text);
+            snprintf(text,sizeof text,"%d MIN / %d TANKS",(b->seconds+59)/60,b->lives);label(148,69,WHITE,b->lives==MATCH_UNLIMITED_LIVES?"UNLIMITED TANKS":text);
+            snprintf(text,sizeof text,"%d X %d TILES",b->width,b->height);label(148,84,WHITE,text);
+            label(148,111,TEAM_ONE,"CAMP SPAWN");label(148,125,TEAM_TWO,"FORTRESS SPAWN");label(148,139,GOLD,"GOLD: OBJECTIVES");
+            briefing_rule(b,text,sizeof text);
+            int cut=(int)strlen(text);if(cut>36){cut=36;while(cut>0&&text[cut]!=' ')cut--;}
+            char rest[72];snprintf(rest,sizeof rest,"%s",text+cut+(text[cut]==' '));text[cut]=0;
+            label(14,184,WHITE,text);label(14,196,WHITE,rest);
+            label(14,213,WHITE,b->time_rule==TIME_RULE_DRAW?"TIME UP: DRAW":"TIME UP: HIGHER POINTS WINS");
+        }else label(14,80,WHITE,"REQUESTING MAP FROM SERVER...");
+        label(14,235,GOLD,"FIRE / MINE / ESC: BACK");
+        wait_for_display();presentation.BitMap=display_buffers[back_buffer]->sb_BitMap;
+        BltBitMapRastPort(frame,0,0,&presentation,0,0,WIDTH,HEIGHT,0xc0);present_frame();music_update();WaitTOF();
+    }
+    netc_briefing(&online,0);online_dirty=1;
+}
+
 static void lobby_accept_action(int action)
 {
     LobbyRoster roster;
@@ -963,6 +1125,8 @@ static void lobby_accept_action(int action)
         netc_lobby_roster(&online, &roster);
         lobby_page = (lobby_page + 1) % roster.pages;
         break;
+    case LA_ADMIN: admin_panel_open(&admin_panel,&online);break;
+    case LA_BRIEF: network_briefing_window();break;
     case LA_STATUS: network_diagnostics_window(); break;
     case LA_LEAVE: online_disconnect("Disconnected."); break;
     case LA_CHAT: online_chat_begin(); break;
@@ -1001,13 +1165,19 @@ static void chat_finish(int send)
 
 static void lobby_keyboard_type(char ch)
 {
-    if (lobby_keyboard == LK_CHAT) lobby_type(chat_line, sizeof chat_line, ch);
+    if(lobby_keyboard==LK_SOCIAL)lobby_type(social_panel.username,sizeof social_panel.username,ch);
+    else if(lobby_keyboard==LK_INVITE_PASSWORD)lobby_type(invitation_password,sizeof invitation_password,ch);
+    else if (lobby_keyboard == LK_ADMIN) lobby_type(admin_panel.target,sizeof admin_panel.target,ch);
+    else if (lobby_keyboard == LK_CHAT) lobby_type(chat_line, sizeof chat_line, ch);
     else lobby_type(lobby_name, sizeof lobby_name, ch);
 }
 
 static void lobby_keyboard_finish(int save)
 {
-    if (lobby_keyboard == LK_CHAT) chat_finish(save);
+    if(lobby_keyboard==LK_SOCIAL){social_panel.row=4;}
+    else if(lobby_keyboard==LK_INVITE_PASSWORD){if(!save)invitation_watch=0;if(save){char address[96];snprintf(address,sizeof address,"%s:%d",invitation.host,invitation.port);connect_server_password(address,invitation_password);}memset(invitation_password,0,sizeof invitation_password);}
+    else if (lobby_keyboard == LK_ADMIN) {admin_panel.confirm=0;}
+    else if (lobby_keyboard == LK_CHAT) chat_finish(save);
     else if (save) netc_lobby_rename(&online, lobby_keyboard, lobby_name);
     lobby_keyboard = 0;
     online_dirty = 1;
@@ -1135,9 +1305,19 @@ static void lobby_keyboard_raw_key(UWORD code, UWORD qualifier, int repeat)
     }
 }
 
+static void admin_nav(int nav) {
+    char command[NET_CHAT];int rc=admin_panel_input(&admin_panel,&online,nav,command);
+    if(rc==1)netc_chat(&online,command);
+    if(rc==2){lobby_keyboard=LK_ADMIN;lobby_key=0;}
+    online_dirty=1;
+}
 static void menu_command(InputBits input, int repeat, int joystick)
 {
     if (!input) return;
+    if (replay_on && watch_bookmarks_input(input, repeat))
+        return;
+    if(social_panel.open&&!lobby_keyboard){if(!repeat)social_nav(input&IN_MINE?AP_BACK:input&IN_FIRE?AP_ACCEPT:input&IN_UP?AP_UP:input&IN_DOWN?AP_DOWN:input&IN_LEFT?AP_LEFT:AP_RIGHT);return;}
+    if(admin_panel.open && !lobby_keyboard){if(!repeat)admin_nav(input&IN_MINE?AP_BACK:input&IN_FIRE?AP_ACCEPT:input&IN_UP?AP_UP:input&IN_DOWN?AP_DOWN:input&IN_LEFT?AP_LEFT:AP_RIGHT);return;}
     if (input & IN_MINE) {
         if (!repeat) online_escape = 1;
         return;
@@ -1149,8 +1329,10 @@ static void menu_command(InputBits input, int repeat, int joystick)
         if (lobby_action >= LA_CHAT && (input & IN_UP)) lobby_action = LA_NONE;
         else if (lobby_action > LA_NONE && lobby_action < LA_CHAT && (input & IN_DOWN))
             lobby_action = LA_CHAT;
-        else if (!lobby_action && (input & (IN_UP | IN_DOWN)))
+        else if (!lobby_action && (input & (IN_UP | IN_DOWN))) {
             netc_lobby_tank_step(&online, input & IN_UP ? -1 : 1);
+            lobby_stats_until = net_ms() + 3000;
+        }
         else if (input & (IN_LEFT | IN_RIGHT)) {
             int step = input & IN_LEFT ? -1 : 1;
             if (lobby_action) lobby_step_action(step);
@@ -1167,7 +1349,7 @@ static void menu_command(InputBits input, int repeat, int joystick)
         if (input & IN_RIGHT) replay_follow = (replay_follow + 1) % n;
         if ((input & IN_UP) && watch_speed < 8) watch_speed *= 2;
         if ((input & IN_DOWN) && watch_speed > 1) watch_speed /= 2;
-        if ((input & IN_FIRE) && !repeat) watch_paused = !watch_paused;
+        if ((input & IN_FIRE) && !repeat) { if (!watch_skip_index()) watch_paused = !watch_paused; }
     } else {
         if (paused && !profile_menu_active()) {
             if (input & (IN_LEFT | IN_RIGHT)) { orders_seat_step(); pause_row = 0; online_dirty = 1; }
@@ -1266,6 +1448,10 @@ void online_events(void)
 {
     struct IntuiMessage *message;
     int playing = (online_playing || local_playing || editor_on) && !paused;   /* (the editor: keys held, as a match's) */
+    if(playing){
+        if(social_panel.open){social_panel.open=0;social_generation++;social_refresh_queued=0;if(social_job.job.pending)amiga_account_cancel(&social_job);}
+        admin_panel.open=0;if(lobby_keyboard==LK_SOCIAL||lobby_keyboard==LK_ADMIN)lobby_keyboard=0;
+    }
     while ((message = (struct IntuiMessage *)GetMsg(window->UserPort))) {
         ULONG type = message->Class;
         UWORD code = message->Code;
@@ -1278,12 +1464,23 @@ void online_events(void)
         }
 #endif
         ReplyMsg((struct Message *)message);
+        if((social_panel.open||lobby_keyboard==LK_INVITE_PASSWORD)&&type==IDCMP_MOUSEBUTTONS&&code==SELECTDOWN) {
+            if(lobby_keyboard){int x=mouse_x-LK_X,y=mouse_y-LK_Y;if(x>=0&&x<LK_COLS*LK_W&&y>=0&&y<LK_ROWS*LK_H){lobby_key=y/LK_H*LK_COLS+x/LK_W;lobby_keyboard_pick();}else if(x>=0&&x<3*LK_BUTTON&&mouse_y>=LK_FOOT&&mouse_y<LK_FOOT+LK_H){lobby_key=LK_SAVE+x/LK_BUTTON;lobby_keyboard_pick();}}
+            else {int row=(mouse_y-38)/23;if(mouse_y>=38&&row<7){social_panel.row=row;social_nav(row==0||row==2?(mouse_x<160?AP_LEFT:AP_RIGHT):AP_ACCEPT);}}continue;
+        }
         if (type == IDCMP_ACTIVEWINDOW || type == IDCMP_INACTIVEWINDOW) {
             active = type == IDCMP_ACTIVEWINDOW;
             memset(keys, 0, sizeof keys);
             if (!active && editor_on) editor_cancel_mouse();
         } else if (editor_on && (type == IDCMP_MOUSEBUTTONS || type == IDCMP_MOUSEMOVE)) {
             editor_mouse(type, code, mouse_x, mouse_y);
+        } else if (type == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && !paused &&
+                   (menu_page == MENU_RESULTS || (online.socket_open && online.state == NC_ENDED))) {
+            if(mouse_x>=17&&mouse_x<=302&&mouse_y>=65&&mouse_y<85){report_combat=!report_combat;continue;}
+            if (mouse_x >= 17 && mouse_x <= 302 && mouse_y >= 185 && mouse_y < 236) {
+                menu_row = (mouse_y - 185) / 17;
+                online_enter = 1;
+            }
         } else if (type == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && online.socket_open &&
                    online.state == NC_LOBBY && !paused) {
             if (lobby_keyboard) {
@@ -1295,13 +1492,15 @@ void online_events(void)
                     lobby_key = LK_SAVE + x / LK_BUTTON;
                     lobby_keyboard_pick();
                 }
+            } else if(admin_panel.open) {
+                int row=(mouse_y-51)/25;if(mouse_y>=51&&row<6){admin_panel.row=row;admin_nav(row>0&&row<4?(mouse_x<160?AP_LEFT:AP_RIGHT):AP_ACCEPT);}
             } else {
                 int action = LA_NONE;
                 if (mouse_y >= 44 && mouse_y < 58) {
                     if (mouse_x >= 4 && mouse_x < 110) action = LA_CAMP;
                     else if (mouse_x >= 210 && mouse_x < 316) action = LA_FORTRESS;
                 } else if (mouse_y >= 195 && mouse_y < 210 && mouse_x >= 6 && mouse_x < 310)
-                    action = LA_READY + (mouse_x - 6) / 61;
+                    action = LA_READY + (mouse_x - 6) / ((WIDTH-12)/(LA_LEAVE-LA_READY+1));
                 else if (mouse_y >= LOBBY_CHAT_Y && mouse_y < 250 &&
                          mouse_x >= LOBBY_CHAT_X && mouse_x <= LOBBY_CHAT_END)
                     action = mouse_x < LOBBY_KEYS_X ? LA_CHAT : LA_KEYBOARD;
@@ -1312,6 +1511,7 @@ void online_events(void)
                 }
             }
         } else if (type == IDCMP_RAWKEY) {
+            if (!(code & 0x80)) menu_input_kind = 0;
             int repeat = (qualifier & IEQUALIFIER_REPEAT) != 0;
             InputBits input;
             if (code & 0x80) {
@@ -1322,6 +1522,12 @@ void online_events(void)
                 lobby_keyboard_raw_key(code, qualifier, repeat);
                 continue;
             }
+            if(social_panel.open){if(!repeat)social_nav(code==0x45?AP_BACK:code==0x44||code==0x43?AP_ACCEPT:code==0x4c?AP_UP:code==0x4d?AP_DOWN:code==0x4f?AP_LEFT:code==0x4e?AP_RIGHT:0);continue;}
+            if(admin_panel.open){if(!repeat)admin_nav(code==0x45?AP_BACK:code==0x44||code==0x43?AP_ACCEPT:code==0x4c?AP_UP:code==0x4d?AP_DOWN:code==0x4f?AP_LEFT:code==0x4e?AP_RIGHT:0);continue;}
+            if(!paused&&!repeat&&code==0x42&&(menu_page==MENU_RESULTS||(online.socket_open&&online.state==NC_ENDED))){report_combat=!report_combat;continue;}
+            if (replay_on && watch_bookmarks_raw(code, qualifier, repeat))
+                continue;
+            if (replay_on && !repeat && (code == 0x50 || code == 0x51)) { watch_event(code == 0x51 ? 1 : -1); continue; }
             if (chat_edit) {
                 chat_key(code, qualifier, repeat);
                 continue;
@@ -1396,6 +1602,13 @@ void online_events(void)
                 if (!repeat && (code == 0x44 || code == 0x43)) online_enter = 1;
                 continue;
             }
+            if(!repeat&&!title_on&&!paused&&!replay_on&&menu_page==MENU_REPLAYS&&!replay_filters&&(code==0x55||code==0x56)){replay_page_step(code==0x55?-1:1);continue;}
+            if(!repeat&&!title_on&&!paused&&!replay_on&&menu_page==MENU_REPLAYS&&code==0x54){replay_filter_toggle();continue;}
+            if (!repeat && !title_on && !paused && !local_playing && !online_playing && !replay_on &&
+                menu_page == MENU_REPLAYS && (code == 0x52 || code == 0x53)) {
+                if (code == 0x52) replay_name_begin(); else replay_star();
+                continue;
+            }
             if (!repeat && (fire_to_signin(0, player_key_action(0, code)) ||
                             fire_to_signin(1, player_key_action(1, code)))) continue;
             if (!title_on && !paused && !replay_on && !online.socket_open && menu_page == MENU_TEAMS) {
@@ -1407,6 +1620,7 @@ void online_events(void)
                 }
                 continue;
             }
+            if(!title_on&&!paused&&menu_page==MENU_NETWORK&&code==0x55&&!repeat){social_open();continue;}
             if (!title_on && !paused && !online.socket_open && menu_page == MENU_NETWORK &&
                 server_form == SERVER_FORM_NONE && (code == 0x42 || code == 0x54)) {
                 if (!repeat && code == 0x42) server_tab();
@@ -1430,6 +1644,7 @@ void online_events(void)
         InputBits second = player_joystick(1);
         InputBits pressed = buttons & ~menu_joy;
         InputBits second_pressed = second & ~signin_joy;
+        if (pressed) menu_input_kind = type == JP_TYPE_GAMECTLR ? 2 : 1;
         menu_joy = buttons;
         signin_joy = second;
         if (active && lobby_keyboard) {
@@ -1437,7 +1652,7 @@ void online_events(void)
             return;
         }
         if (active && !playing && !menu_edit && !chat_edit && !remap_capture) {
-            if (fire_to_signin(0, pressed) || fire_to_signin(1, second_pressed)) return;
+            if (!social_panel.open&&!admin_panel.open&&(fire_to_signin(0, pressed) || fire_to_signin(1, second_pressed))) return;
             if (menu_page == MENU_TEAMS && !paused && !online.socket_open) {
                 if (signed_profile[0] >= 0) team_command(0, pressed);
                 if (signed_profile[1] >= 0) team_command(1, second_pressed);
@@ -1450,15 +1665,26 @@ void online_events(void)
             ULONG pad = joy & (JPF_BUTTON_PLAY | JPF_BUTTON_YELLOW | JPF_BUTTON_FORWARD | JPF_BUTTON_REVERSE);
             ULONG down = pad & ~pad_held;
             pad_held = pad;
-            if (down & JPF_BUTTON_PLAY) online_escape = 1;  /* PLAY: Escape's (a match: pause; paused: back to it; menus: back) */
+            if (down & JPF_BUTTON_PLAY) {
+                if (replay_on)
+                    watch_bookmarks_toggle();
+                else if (social_panel.open)
+                    social_nav(AP_BACK);
+                else if (admin_panel.open)
+                    admin_nav(AP_BACK);
+                else
+                    online_escape = 1;
+            } /* PLAY: Escape's (a match: pause; paused: back to it; menus: back) */
             if ((down & JPF_BUTTON_YELLOW) && playing && !editor_on) {   /* YELLOW: the radar, the map or the tank dots */
                 settings.radar_off ^= 1;
                 detailed_radar = !settings.radar_off;
                 hud_ready = 0;
             }
             if (down & (JPF_BUTTON_FORWARD | JPF_BUTTON_REVERSE)) {   /* the shoulders: left and right */
-                int step = (down & JPF_BUTTON_FORWARD) ? 1 : -1, n = game.num_tanks ? game.num_tanks : 1;
-                if (replay_on) replay_follow = (replay_follow + n + step) % n;
+                int step = (down & JPF_BUTTON_FORWARD) ? 1 : -1;
+                if(social_panel.open)social_nav(step<0?AP_LEFT:AP_RIGHT);
+                else if(admin_panel.open)admin_nav(step<0?AP_LEFT:AP_RIGHT);
+                else if (replay_on) watch_event(step);
                 else if (!playing && online.socket_open && online.state == NC_LOBBY) lobby_step_action(step);
                 else if (!playing && !paused && !title_on) menu_side_step(step);
             }
@@ -1585,7 +1811,7 @@ static const char *local_mode_name(void)
 
 static void draw_local_preview(int left, int top, int show_size)
 {
-    static const UBYTE terrain[TILE_COUNT] = { 2, 4, 7, 5, 14, 3, 5, 3, 3, 12, 4, 14 };
+    static const UBYTE terrain[TILE_COUNT] = { 2, 4, 7, 5, 14, 3, 5, 3, 3, 12, 4, 14, [TILE_SHALLOW] = 7 };
     /* Ground, water and foliage vary by biome even on the shared 16-colour screen (never pens 1, 2: the
      * world's own, whichever world was played last) */
     static const UBYTE biome_pens[BIOME_COUNT][3] = {
@@ -1729,7 +1955,10 @@ static void draw_option_band(int selected, int left, int right, int top, int bot
 {
     fill(selected ? GOLD : INK, left, top, right, bottom);
     fill(selected ? TEAM_ONE : TRACK, left, bottom, right, bottom);
-    if (selected) fill(INK, left + 3, y - 5, left + 4, y - 1);
+    if (selected) {
+        fill(INK, left + 2, top + 1, left + 3, bottom - 1);
+        fill(WHITE, left, top, right, top);
+    }
     label(left + 8, y, selected ? INK : WHITE, name);
     if (value) label(right - 4 - (int)strlen(value) * 8, y, selected ? INK : GOLD, value);
 }
@@ -1791,6 +2020,13 @@ static void option_volume(int row, int right, int y, const char *name, int level
 static void draw_profile_edit(void)
 {
     int creating = !settings.profile[profile_slot].name[0];
+    if(cloud_conflict){
+        local_logo();console_panel(8,68,311,222,PANEL);label(17,84,GOLD,"CLOUD SETTINGS CHANGED");
+        option_row(0,15,304,112,"USE CLOUD SETTINGS",NULL);
+        option_row(1,15,304,142,"KEEP THIS DEVICE'S SETTINGS",NULL);
+        option_row(2,15,304,172,"CANCEL",NULL);
+        label(17,202,WHITE,account_job.job.pending?"LOADING... ESC: CANCEL":"CHOOSE WHICH COPY TO KEEP");return;
+    }
     if(cloud_form) {
         char value[36],mask[73];int row;
         local_logo();console_panel(8,68,311,240,PANEL);label(17,83,GOLD,"CLOUD PROFILE");
@@ -1810,20 +2046,39 @@ static void draw_profile_edit(void)
     const char *tank = pick < 0 ? "DEFAULT" : pick == TANK_RHINO ? "RHINO" : tank_stats[pick].name;
     int icon_tank = pick < 0 ? profile_tank(join_player) : pick;
     local_logo();
-    console_panel(8, 68, 311, 204, PANEL);
+    console_panel(8, 68, 311, 218, PANEL);
     label(17, 83, GOLD, creating ? "NEW PROFILE" : "EDIT PROFILE");
-    option_row(EDIT_ACCOUNT, 15, 304, 98, "PROFILE TYPE", profile_draft.session[0] ? "CLOUD >" : "LOCAL / CLOUD >");
+    option_row(EDIT_ACCOUNT, 15, 304, 98, profile_draft.cloud_blocked==CLOUD_CONFLICT?"RESOLVE CLOUD SETTINGS":"PROFILE TYPE", profile_draft.session[0] ? "CLOUD >" : "LOCAL / CLOUD >");
     option_row(EDIT_NAME, 15, 304, 116, "NAME", profile_draft.name[0] ? profile_draft.name : "ENTER NAME");
     option_band(EDIT_FACE, 15, 304, 123, 149, 139, "AVATAR", NULL);
     draw_face(272, 124, profile_draft.face);
-    option_band(EDIT_TANK, 15, 304, 153, 184, 172, "FAVORITE TANK", NULL);
-    label(259 - (int)strlen(tank) * 8, 172, menu_row == EDIT_TANK ? INK : GOLD, tank);
+    option_band(EDIT_TANK, 15, 304, 153, 181, 169, "FAVORITE TANK", NULL);
+    label(259 - (int)strlen(tank) * 8, 169, menu_row == EDIT_TANK ? INK : GOLD, tank);
     draw_tank_icon(265, 154, join_player, icon_tank);
-    option_row(EDIT_STEER, 15, 304, 200, "STEERING", profile_draft.steer > 0 ? "ORIGINAL" : "TANK");
-    console_panel(8, 210, 311, 240, PANEL);
-    option_row(EDIT_SAVE, 15, 191, 228, creating ? "CREATE PROFILE" : "SAVE", NULL);
-    option_row(EDIT_BACK, 199, 304, 228, "CANCEL", NULL);
+    {
+        char text[36];
+        int world = local_classic() ? BIOME_CLASSIC : settings.world;
+        const TankStats *st = world_tank_stats(world, (TankClass)tank_chassis(icon_tank));
+        int rate = tank_fire_rate(world, icon_tank);
+        snprintf(text, sizeof text, "SPEED %d    ARMOUR %d", fx_to_int(st->max_fwd * 6), st->armor);
+        label(21, 190, WHITE, text);
+        snprintf(text, sizeof text, "DAMAGE %d   RATE %d.%d/S", tank_weapon_damage(icon_tank), rate / 10, rate % 10);
+        label(21, 201, WHITE, text);
+    }
+    option_row(EDIT_STEER, 15, 304, 215, "STEERING", profile_draft.steer > 0 ? "ORIGINAL" : "TANK");
+    console_panel(8, 222, 311, 247, PANEL);
+    option_row(EDIT_SAVE, 15, 191, 239, creating ? "CREATE PROFILE" : "SAVE", NULL);
+    option_row(EDIT_BACK, 199, 304, 239, "CANCEL", NULL);
     if (online_status[0]) local_center(160, 252, GOLD, online_status);
+    else if (profile_draft.session[0]) {
+        const AmigaProfile *saved = &settings.profile[profile_slot];
+        int changed = profile_draft.face != saved->face || profile_draft.tank != saved->tank || profile_draft.steer != saved->steer;
+        const char *status = profile_draft.cloud_blocked == CLOUD_CONFLICT ? "PROFILE TYPE: RESOLVE CLOUD SETTINGS" :
+                             profile_draft.cloud_blocked ? "CLOUD SIGN IN REQUIRED" :
+                             changed ? "SAVE TO SYNC CHANGES" :
+                             profile_sync_status(&settings.profile[profile_slot]);
+        local_center(160, 252, GOLD, status);
+    }
 }
 
 static void draw_controls(void)
@@ -1958,29 +2213,27 @@ static void team_card(int left, int team, const char *name, int cls, int face, i
     local_center(left + 47, 72, INK, team_names[team]);
     local_center(left + 47, 94, WHITE, roles & ROLE_LEADER ? player == 0 ? "F3 RENAME" : "F4 RENAME" : "1 / 1");
     if (player >= 0 && !team_ready[player])
-        fill(GOLD, left + 6, 103, left + 88, 193);
-    fill(TRACK, left + 7, 104, left + 87, 192);
+        fill(GOLD, left + 6, 103, left + 88, 219);
+    fill(TRACK, left + 7, 104, left + 87, 218);
     if (face >= 0) draw_face((left + 16) & ~7, 111, face);
     else label(left + 13, 128, color, settings.players == 2 ? "P2" : "AI");
     draw_tank_icon(left + 52, 106, team, cls);
     draw_role_badges(left + 10, 135, roles);
     label(left + 8, 151, WHITE, name);
     local_center(left + 47, 167, color, rocket ? "RHINO" : world_tank_stats(local_classic() ? BIOME_CLASSIC : settings.world, (TankClass)cls)->name);
-    if (player >= 0) {
-        local_center(left + 47, 185, team_ready[player] ? TEAM_TWO : GOLD,
-                     team_ready[player] ? "READY" : "PICK TANK");
-        if (LowLevelBase && input_mode[player] != AMIGA_INPUT_KEYS)
-            local_center(left + 47, 209, WHITE, input_label(player));
-        else if (!memcmp(player_keys(player), default_keys[0], sizeof remap_keys)) {
-            local_center(left + 47, 205, WHITE, "ARROWS");
-            local_center(left + 47, 216, WHITE, "AMIGA ALT");
-        } else if (!memcmp(player_keys(player), default_keys[1], sizeof remap_keys))
-            local_center(left + 47, 209, WHITE, "WASD Q E");
-        else local_center(left + 47, 209, WHITE, "CUSTOM KEYS");
-    } else {
-        local_center(left + 47, 205, WHITE, "F2 TO JOIN");
-        if (LowLevelBase)
-            local_center(left + 47, 216, WHITE, settings.swap_joysticks ? "JOY 1 FIRE" : "JOY 2 FIRE");
+    {
+        char text[20];
+        int world = local_classic() ? BIOME_CLASSIC : settings.world;
+        const TankStats *st = world_tank_stats(world, (TankClass)tank_chassis(cls));
+        int rate = tank_fire_rate(world, cls);
+        snprintf(text, sizeof text, "SPD%d AR%d", fx_to_int(st->max_fwd * 6), st->armor);
+        local_center(left + 47, 180, WHITE, text);
+        snprintf(text, sizeof text, "DAMAGE %d", tank_weapon_damage(cls));
+        local_center(left + 47, 191, WHITE, text);
+        snprintf(text, sizeof text, "RATE %d.%d/S", rate / 10, rate % 10);
+        local_center(left + 47, 202, WHITE, text);
+        local_center(left + 47, 216, player < 0 ? WHITE : GOLD,
+                     player < 0 ? "F2 JOIN" : team_ready[player] ? "READY" : "PICK TANK");
     }
 }
 
@@ -2038,7 +2291,7 @@ static void draw_local_setup(int teams)
         }
         local_center(160, 237, WHITE, team_ready[0] ? "P1 UP/DOWN CHOOSE" : "UP/DOWN TANK   LEFT/RIGHT SIDE");
         local_center(160, 249, GOLD, action);
-    } else if (!online_status[0]) local_center(160, 245, WHITE, "ARROWS CHANGE  ENTER SELECT");
+    } else if (!online_status[0]) local_center(160, 245, WHITE, menu_input_prompt());
     else local_center(160, 245, WHITE, online_status);
 }
 
@@ -2076,6 +2329,13 @@ static void draw_graphics_preview(void)
     fill(4, 225, 114, 298, 131);
     draw_tank_icon(243, 103, 0, TANK_MEDIUM);
     switch (menu_row) {
+    case GRAPH_CONTRAST:
+        fill(INK, 225, 93, 298, 148);
+        fill(TEAM_ONE, 240, 112, 243, 115); fill(WHITE, 242, 110, 242, 117);
+        label(270, 137, TEAM_TWO, "X"); caption = "TEAM MARKS"; break;
+    case GRAPH_FLASHES:
+        fill(settings.reduced_flashes ? TRACK : GOLD, 257, 114, 267, 124);
+        caption = settings.reduced_flashes ? "SOFTER BLASTS" : "FULL BLASTS"; break;
     case GRAPH_WEATHER:
         if (!settings.weather_off) {
             for (i = 0; i < 19; i++) {
@@ -2140,15 +2400,12 @@ static void draw_options(void)
         draw_radar_preview();
     } else if (graphics) {
         static const char *const explosions[EXPLOSION_STYLES] = { "FULL", "SIMPLE", "OFF" };
-        char colours[16];
-        option_row(GRAPH_MARKS, 15, right, 98, "MARKS", settings.marks ? "NO BLOOD" : "ALL");
-        option_row(GRAPH_AUTO, 15, right, 168, "AUTO EFFECTS", settings.auto_effects ? "ON" : "OFF");
-        option_row(GRAPH_WEATHER, 15, right, 112, "WEATHER EFFECTS", settings.weather_off ? "OFF" : "ON");
-        option_row(GRAPH_EXPLOSIONS, 15, right, 126, "EXPLOSIONS", explosions[settings.explosions]);
-        option_row(GRAPH_FIRES, 15, right, 140, "GROUND FIRES", settings.ground_fires_off ? "OFF" : "ON");
-        option_row(GRAPH_SURFACE, 15, right, 154, "SKID TRAILS", settings.surface_fx_off ? "OFF" : "ON");
-        snprintf(colours, sizeof colours, "%u COLOURS", (unsigned)COLOURS);
-        (void)colours;
+        static const char *const names[] = { "MARKS", "WEATHER", "EXPLOSIONS", "GROUND FIRES", "SKID TRAILS", "AUTO EFFECTS", "HIGH CONTRAST", "REDUCED FLASHES" };
+        const char *values[] = { settings.marks ? "NO BLOOD" : "ALL", settings.weather_off ? "OFF" : "ON",
+            explosions[settings.explosions], settings.ground_fires_off ? "OFF" : "ON", settings.surface_fx_off ? "OFF" : "ON",
+            settings.auto_effects ? "ON" : "OFF", settings.high_contrast ? "ON" : "OFF", settings.reduced_flashes ? "ON" : "OFF" };
+        int i, first = menu_row >= 7 ? 1 : 0;
+        for (i = first; i < first + 7; i++) { int y = 98 + (i - first) * 12; option_band(i, 15, right, y - 8, y + 3, y, names[i], values[i]); }
         draw_graphics_preview();
     } else {
         option_volume(0, right, 103, "MUSIC VOLUME", settings.music);
@@ -2162,6 +2419,8 @@ static void draw_options(void)
             "CHOOSE HOW MUCH OF THE BLAST TO SHOW", "SHOW FIRES AFTER BUILDINGS FALL",
             "ICE AND OIL TRAILS / VISUAL ONLY",
             "REDUCE DECORATION ON SLOW FRAMES",
+            "DARK RADAR AND DISTINCT TEAM MARKS",
+            "NO LIGHTNING / SOFTER BLASTS",
             "SAVED AS YOU GO"
         };
         local_center(160, 245, WHITE, help[menu_row]);
@@ -2229,7 +2488,7 @@ static void draw_network(void)
             label(20, 136, GOLD, edit_text);
         }
         label(18, 209, WHITE, server_form == SERVER_FORM_DIRECT ? "ENTER JOIN   ESC CANCEL" :
-              server_form == SERVER_FORM_DELETE ? "ENTER CHOOSE   ESC CANCEL" : "ENTER SAVE   ESC CANCEL");
+              server_form == SERVER_FORM_DELETE ? menu_input_prompt() : "ENTER SAVE   ESC CANCEL");
     } else {
         label(18, 83, GOLD, "NETWORK GAME");
         menu_option_row(public_tab, 15, 135, 102, "PUBLIC", NULL);
@@ -2250,7 +2509,8 @@ static void draw_network(void)
                 label(18, 139, WHITE, public_list.pending ? "FETCHING OFFICIAL LIST..." :
                       public_failed ? "PUBLIC LIST UNAVAILABLE" : "NO PUBLIC SERVERS FOUND");
             option_row(public_list.count, 15, 103, 211, "BACK", NULL);
-            label(112, 211, WHITE, "ENTER JOIN   F5 REFRESH");
+            snprintf(text,sizeof text,"CLOUD FRIENDS (%d)",social_inbox_pending(&social_inbox));option_row(public_list.count+1,112,304,211,text,NULL);
+            label(18,227,WHITE,"ENTER JOIN  F5 REFRESH  F6 FRIENDS");
             if (menu_row < public_list.count && listed_version_note(public_list.server[menu_row].build))
                 label(18, 242, GOLD, listed_version_note(public_list.server[menu_row].build));
         } else {
@@ -2268,13 +2528,14 @@ static void draw_network(void)
             option_row(count, 15, 140, 204, "ADD SERVER", NULL);
             option_row(count + 1, 148, 304, 204, "DIRECT CONNECT", NULL);
             option_row(count + 2, 15, 103, 224, "BACK", NULL);
+            snprintf(text,sizeof text,"CLOUD FRIENDS (%d)",social_inbox_pending(&social_inbox));option_row(count+3,112,304,224,text,NULL);
             if (menu_row < count && !online_status[0]) {
                 const SavedServer *server = &browser[private_server_slot(menu_row)];
                 if (server->state == SERVER_REACHABLE) {
                     snprintf(text, sizeof text, "%u/%u %s %dMS", (unsigned)server->info.players,
                              (unsigned)server->info.max_players, server->info.running ? "PLAYING" : "LOBBY", server->ping);
-                    label(113, 224, GOLD, text);
-                } else label(113, 224, WHITE, server->state == SERVER_OFFLINE ? "NO REPLY   F5 CHECK" : "F5 CHECK SERVER");
+                    label(18, 242, GOLD, text);
+                } else label(18, 242, WHITE, server->state == SERVER_OFFLINE ? "NO REPLY   F5 CHECK" : "F5 CHECK SERVER");
             }
         }
     }
@@ -2287,32 +2548,43 @@ static void draw_network(void)
 
 static void draw_replays(void)
 {
-    enum { VISIBLE_REPLAYS = 7 };
+    if(replay_filters){
+        static const char *const labels[]={"SEARCH","FAVOURITES","MAP","MODE","RESET FILTERS","PREVIOUS PAGE","NEXT PAGE"};int row;
+        local_logo();console_panel(8,68,311,240,PANEL);label(17,84,GOLD,"REPLAY FILTERS");
+        for(row=0;row<7;row++){char text[36];snprintf(text,sizeof text,"%.35s",replay_filter_value(row));option_row(row,15,304,100+row*18,labels[row],NULL);if(row<4)label(27,109+row*18,WHITE,text);}
+        return;
+    }
+    enum { VISIBLE_REPLAYS = 5 };
     int i, first = menu_row >= VISIBLE_REPLAYS ? menu_row - VISIBLE_REPLAYS + 1 : 0;
+    const ReplayInfo *info = replay_selected_info(); char text[64];
     if (first > nreplays - VISIBLE_REPLAYS) first = nreplays - VISIBLE_REPLAYS;
     if (first < 0) first = 0;
-    local_logo();
-    console_panel(8, 68, 311, 204, PANEL);
-    label(18, 82, GOLD, "REPLAYS");
-    fill(TRACK, 18, 88, 301, 88);
+    local_logo(); console_panel(8, 68, 311, 218, PANEL);
+    label(18, 82, GOLD, "REPLAYS"); fill(TRACK, 18, 88, 301, 88);
     if (replay_loading) {
         label(20, 107, WHITE, replay_names[menu_row]);
-        label(20, 130, GOLD, replay_loading == 1 ? "READING REPLAY..." :
-              replay_loading == 2 ? "PREPARING MAP..." : "PREPARING DISPLAY...");
-        inset(20, 145, 280, 12, SHADE);
-        fill(GOLD, 22, 147, 21 + 92 * replay_loading, 154);
+        label(20, 130, GOLD, replay_loading == 1 ? "READING REPLAY..." : replay_loading == 2 ? "PREPARING MAP..." : "PREPARING DISPLAY...");
+        inset(20, 145, 280, 12, SHADE); fill(GOLD, 22, 147, 21 + 92 * replay_loading, 154);
     } else {
-        if (!nreplays) label(20, 113, WHITE, "NO REPLAYS FOUND");
-        for (i = 0; i < VISIBLE_REPLAYS && first + i < nreplays; i++)
-            option_row(first + i, 15, 304, 102 + i * 15, replay_names[first + i], NULL);
+        if (!nreplays) label(20,113,WHITE,replay_library_loading?"READING REPLAYS...":"NO MATCHING REPLAYS (F5 FILTERS)");
+        for (i = 0; i < VISIBLE_REPLAYS && first + i < nreplays; i++) {
+            int at = first + i;
+            snprintf(text, sizeof text, "%s%.32s", replay_metadata[at].favorite ? "* " : "", replay_metadata[at].title[0] ? replay_metadata[at].title : replay_names[at]);
+            option_row(at, 15, 304, 102 + i * 15, text, NULL);
+        }
+        if (info && info->valid) {
+            snprintf(text, sizeof text, "%.17s / %.16s", info->map, info->mode); label(18, 180, WHITE, text);
+            snprintf(text, sizeof text, "%lu:%02lu  %.24s", (unsigned long)info->ticks / TICK_RATE / 60, (unsigned long)info->ticks / TICK_RATE % 60, info->result);
+            label(18, 193, GOLD, text);
+        }
+        label(18,207,WHITE,replay_library_loading?"READING... ESC CANCEL":replay_page_status());
     }
-    console_panel(8, 211, 311, 244, PANEL);
-    option_row(nreplays, 15, 100, 232, "BACK", NULL);
-    if (online_status[0]) {
-        char note[25];
-        snprintf(note, sizeof note, "%.24s", online_status);
-        label(108, 232, GOLD, note);
-    } else if (nreplays && !replay_loading) label(108, 232, WHITE, "FIRE TO WATCH");
+    console_panel(8, 218, 311, 250, PANEL);
+    option_row(nreplays,12,72,232,"NAME",NULL);
+    option_row(nreplays+1,78,142,232,"STAR",NULL);
+    option_row(nreplays+2,148,238,232,"FILTERS",NULL);
+    option_row(nreplays+3,244,307,232,"BACK",NULL);
+    if (online_status[0]) { snprintf(text, sizeof text, "%.35s", online_status); label(18, 246, GOLD, text); }
 }
 
 static void draw_about(void)
@@ -2334,8 +2606,42 @@ static int lobby_side_pen(int side)
     return side == SIDE_CAMP ? TEAM_ONE : side == SIDE_FORTRESS ? TEAM_TWO : GOLD;
 }
 
+static void draw_lobby_keyboard(void) {
+    if (lobby_keyboard) {
+        int key, chat = lobby_keyboard == LK_CHAT;
+        char stars[65];memset(stars,'*',strlen(invitation_password));stars[strlen(invitation_password)]=0;
+        const char *line = lobby_keyboard==LK_INVITE_PASSWORD?stars:lobby_keyboard==LK_SOCIAL?social_panel.username:lobby_keyboard==LK_ADMIN?admin_panel.target:chat ? chat_line : lobby_name;
+        size_t n = strlen(line);
+        console_panel(18, 62, 301, 198, PANEL);
+        label(30, 76, GOLD, lobby_keyboard==LK_INVITE_PASSWORD?"SERVER PASSWORD":lobby_keyboard==LK_SOCIAL?"CLOUD USERNAME":lobby_keyboard==LK_ADMIN?"PLAYER USERNAME":chat ? "CHAT" : lobby_keyboard == SIDE_CAMP ? "RENAME CAMP" : "RENAME FORTRESS");
+        inset(30, 82, 260, 15, TRACK);
+        label(34, 93, WHITE, line + (n > 31 ? n - 31 : 0));
+        for (key = 0; key < LK_SAVE; key++) {
+            int x = LK_X + LK_W * (key % LK_COLS), y = LK_Y + LK_H * (key / LK_COLS);
+            char glyph[] = { lobby_letters[key] == ' ' ? '_' : lobby_letters[key], 0 };
+            fill(lobby_key == key ? GOLD : TRACK, x, y, x + LK_W - 3, y + LK_H - 3);
+            label(x + 5, y + 11, lobby_key == key ? INK : WHITE, glyph);
+        }
+        for (key = LK_SAVE; key <= LK_CANCEL; key++) {
+            int x = LK_X + LK_BUTTON * (key - LK_SAVE);
+            const char *name = key == LK_DELETE ? "DEL" : key == LK_CANCEL ? "CANCEL" : chat ? "SEND" : "SAVE";
+            fill(lobby_key == key ? GOLD : TRACK, x, LK_FOOT, x + LK_BUTTON - 4, LK_FOOT + LK_H - 3);
+            local_center(x + LK_BUTTON / 2, LK_FOOT + 11, lobby_key == key ? INK : WHITE, name);
+        }
+    }
+
+}
+
 static void draw_online_lobby(void)
 {
+    if(admin_panel.open) {
+        char value[96];static const char *const labels[]={"PLAYER","ACTION","DURATION","REASON","",""};
+        console_panel(6,8,313,250,PANEL);label(18,29,GOLD,"SERVER ADMINISTRATION");
+        for(int row=0;row<6;row++){int y=64+row*25;fill(admin_panel.row==row?GOLD:TRACK,14,y-13,305,y+4);label(18,y,admin_panel.row==row?INK:WHITE,row==2&&admin_panel.action>=6?"PAGE":labels[row]);admin_panel_value(&admin_panel,row,value,sizeof value);value[24]=0;label(110,y,admin_panel.row==row?INK:GOLD,value);}
+        snprintf(value,37,"%.36s",admin_panel.status);label(14,225,WHITE,value);label(14,243,GOLD,"ARROWS CHANGE  FIRE SEND  MINE BACK");
+        goto keyboard_overlay;
+    }
+
     static const int order[] = { SIDE_CAMP, SIDE_ANY, SIDE_FORTRESS };
     int teams = netc_lobby_teams(&online), bots = netc_lobby_bots(&online);
     char text[44], capacity[22];
@@ -2348,7 +2654,8 @@ static void draw_online_lobby(void)
     snprintf(text, sizeof text, "%.26s", online.server_name);
     label(12, 15, GOLD, text);
     label(248, 15, WHITE, online.versus ? "VERSUS" : "CO-OP");
-    snprintf(text, sizeof text, "%.36s", online.motd);
+    ConnectionFeedback progress = connection_feedback(&online, game.tick, net_ms(), 0);
+    snprintf(text, sizeof text, "%.36s", progress.text[0] ? progress.text : online.motd);
     label(12, 25, WHITE, text);
     snprintf(capacity, sizeof capacity, "MAX %d TANKS", online.match_capacity ? online.match_capacity : MATCH_PLAYERS);
     if (bots) snprintf(capacity + strlen(capacity), sizeof capacity - strlen(capacity), "/%d AI", bots);
@@ -2390,7 +2697,7 @@ static void draw_online_lobby(void)
             else label(px, y + 24, WHITE, p ? "?" : "AI");
             draw_role_badges(px, y + 24, roles);
             if (p) {
-                const char *status = p->playing == 1 ? "PLAY" : p->playing == 2 ? "VIEW" : ready ? "RDY" : "WAIT";
+                const char *status = p->playing == 1 ? "PLAY" : p->playing == 2 ? "VIEW" : p->afk ? "AFK" : ready ? "RDY" : "WAIT";
                 label(px + 24, y + 19, ready ? GOLD : WHITE, status);
                 snprintf(text, sizeof text, "%d", ping > 999 ? 999 : ping);
                 label(px + 24, y + 29, ping > 150 ? TEAM_ONE : WHITE, text);
@@ -2399,11 +2706,11 @@ static void draw_online_lobby(void)
     }
 
     for (i = LA_READY; i <= LA_LEAVE; i++) {
-        int x = 6 + 61 * (i - LA_READY), on = lobby_action_on(i);
+        int w=(WIDTH-12)/(LA_LEAVE-LA_READY+1), x=6+w*(i-LA_READY), on=lobby_action_on(i);
         int focus = on && lobby_action == i;
         const char *name;
-        local_panel(x, 195, x + 58, 209);
-        if (focus) fill(GOLD, x + 2, 197, x + 56, 207);
+        local_panel(x,195,x+w-2,209);
+        if (focus) fill(GOLD,x+2,197,x+w-4,207);
         if (i == LA_READY) {
             if (online.server_state == SRV_COUNTDOWN && online.countdown > 0) {
                 snprintf(text, sizeof text, "IN %d", online.countdown);
@@ -2412,16 +2719,23 @@ static void draw_online_lobby(void)
             else if (online.server_state == SRV_RUNNING && online.joining) name = "JOINING";
             else if (online.server_state == SRV_RUNNING && online.places_free > 0) name = "JOIN";
             else if (netc_lobby_can_start(&online)) name = "START";
-            else name = online.ready ? "UNREADY" : "READY";
+            else name = online.ready ? "UNDO" : "READY";
         } else if (i == LA_WATCH) name = "WATCH";
         else if (i == LA_PAGE && on) {
             snprintf(text, sizeof text, "PG %d/%d", page + 1, roster.pages);
             name = text;
-        } else name = i == LA_PAGE ? "PAGE" : i == LA_STATUS ? "STATUS" : "LEAVE";
-        local_center(x + 29, 205, focus ? INK : on ? GOLD : 5, name);
+        } else name = i == LA_PAGE ? "PAGE" : i == LA_BRIEF ? "BRIEF" : i == LA_STATUS ? "INFO" : i == LA_ADMIN ? "ADMIN" : "LEAVE";
+        local_center(x+w/2,205, focus ? INK : on ? GOLD : 5, name);
     }
     console_panel(6, 211, 313, 251, PANEL);
-    {
+    if (lobby_stats_until && (int32_t)(lobby_stats_until - net_ms()) > 0 && !chat_edit) {
+        const TankStats *stats = world_tank_stats(online.biome, online.want_cls);
+        int rate = tank_fire_rate(online.biome, online.want_cls);
+        snprintf(text, sizeof text, "SPEED %d  ARMOUR %d", fx_to_int(stats->max_fwd * 6), stats->armor);
+        label(12, 222, GOLD, text);
+        snprintf(text, sizeof text, "DAMAGE %d  RATE %d.%d/S", tank_weapon_damage(online.want_cls), rate / 10, rate % 10);
+        label(12, 232, WHITE, text);
+    } else {
         const ClientChat *recent[2];
         uint32_t q;
         int count = 0, y = 222;
@@ -2452,27 +2766,8 @@ static void draw_online_lobby(void)
         label(LOBBY_KEYS_X + 6, 246, key_focus ? INK : GOLD, "KEYBOARD");
     }
 
-    if (lobby_keyboard) {
-        int key, chat = lobby_keyboard == LK_CHAT;
-        const char *line = chat ? chat_line : lobby_name;
-        size_t n = strlen(line);
-        console_panel(18, 62, 301, 198, PANEL);
-        label(30, 76, GOLD, chat ? "CHAT" : lobby_keyboard == SIDE_CAMP ? "RENAME CAMP" : "RENAME FORTRESS");
-        inset(30, 82, 260, 15, TRACK);
-        label(34, 93, WHITE, line + (n > 31 ? n - 31 : 0));
-        for (key = 0; key < LK_SAVE; key++) {
-            int x = LK_X + LK_W * (key % LK_COLS), y = LK_Y + LK_H * (key / LK_COLS);
-            char glyph[] = { lobby_letters[key] == ' ' ? '_' : lobby_letters[key], 0 };
-            fill(lobby_key == key ? GOLD : TRACK, x, y, x + LK_W - 3, y + LK_H - 3);
-            label(x + 5, y + 11, lobby_key == key ? INK : WHITE, glyph);
-        }
-        for (key = LK_SAVE; key <= LK_CANCEL; key++) {
-            int x = LK_X + LK_BUTTON * (key - LK_SAVE);
-            const char *name = key == LK_DELETE ? "DEL" : key == LK_CANCEL ? "CANCEL" : chat ? "SEND" : "SAVE";
-            fill(lobby_key == key ? GOLD : TRACK, x, LK_FOOT, x + LK_BUTTON - 4, LK_FOOT + LK_H - 3);
-            local_center(x + LK_BUTTON / 2, LK_FOOT + 11, lobby_key == key ? INK : WHITE, name);
-        }
-    }
+keyboard_overlay:
+    draw_lobby_keyboard();
 
     if (online.got_leaders) {
         AmigaProfile *pr = &settings.profile[settings.current];
@@ -2482,6 +2777,39 @@ static void draw_online_lobby(void)
                 save_menu_settings();
             }
     }
+}
+
+static void draw_match_results(void)
+{
+    char text[80], name[16];
+    int i;
+    console_panel(9, 24, WIDTH - 10, HEIGHT - 25, PANEL);
+    if (game.ffa_winner >= 0) snprintf(text, sizeof text, "TANK %d WINS", game.ffa_winner + 1);
+    else if (game.winner < 0) strcpy(text, "MATCH DRAWN");
+    else {
+        const char *team = online.socket_open ? netc_lobby_team_name(&online, game.winner == TEAM_PLAYER ? SIDE_CAMP : SIDE_FORTRESS) :
+                           team_names[game.winner == TEAM_PLAYER ? 0 : 1];
+        snprintf(text, sizeof text, "%.22s WINS", team);
+    }
+    label(18, 42, GOLD, text);
+    label(18, 56, WHITE, match_report_reason(&game));
+    label(18, 74, GOLD, report_combat?"PLAYER      KILL  DMG  ACC% SHOTS":"PLAYER      KILL SAVE FLAG CP SEC");
+    for (i = 0; i < game.num_tanks && i < MATCH_PLAYERS; i++) {
+        const Tank *t = &game.tanks[i];
+        if (online.socket_open && i == online.slot && settings.current >= 0 && settings.current < AMIGA_PROFILES)
+            snprintf(name, sizeof name, "%.10s", settings.profile[settings.current].name);
+        else if (!online.socket_open && !t->ai && i < 2 && signed_profile[i] >= 0)
+            snprintf(name, sizeof name, "%.10s", settings.profile[signed_profile[i]].name);
+        else snprintf(name, sizeof name, (online.socket_open ? online.ms.bot[i] != 0 : t->ai) ? "BOT %d" : "PLAYER %d", i + 1);
+        if(report_combat)snprintf(text,sizeof text,"%-10s %4u %5lu %3u %5lu",name,t->tank_kills,(unsigned long)t->damage_dealt,match_report_accuracy(t),(unsigned long)t->shots_fired);
+        else snprintf(text, sizeof text, "%-10s %4u %4u %4u %2u %3u", name,
+                 t->tank_kills, t->saved, t->flags_captured, t->cp_captures, match_report_seconds(t));
+        label(18, 88 + i * 12, t->team == TEAM_PLAYER ? TEAM_ONE : TEAM_TWO, text);
+    }
+    label(18,181,WHITE,"TAB / CLICK HEADER: STATS PAGE");
+    menu_row_label(0, 195, "PLAY AGAIN");
+    menu_row_label(1, 212, "WATCH REPLAY");
+    menu_row_label(2, 229, online.socket_open ? "RETURN TO LOBBY" : "MAIN MENU");
 }
 
 void online_menu(void)
@@ -2496,50 +2824,43 @@ void online_menu(void)
     if (paused && !profiles) {
         label(20, 42, GOLD, "PAUSED");
         label(20, 62, WHITE, local_playing ? "THE MATCH WAITS" : "THE MATCH GOES ON: YOUR TANK WAITS");
-        if (pause_row == 0) fill(INK, 17, 87 - 9, WIDTH - 18, 87 + 3);
-        label(22, 87, pause_row == 0 ? GOLD : WHITE, "RESUME");
-        if (pause_row == 1) fill(INK, 17, 106 - 9, WIDTH - 18, 106 + 3);
-        label(22, 106, pause_row == 1 ? GOLD : WHITE,
-              editor_test_running() ? "BACK TO EDITOR" : local_playing ? "QUIT MATCH" : "BACK TO SERVER LOBBY");
+        menu_option_row(pause_row == 0, 17, WIDTH - 18, 87, "RESUME", NULL);
+        menu_option_row(pause_row == 1, 17, WIDTH - 18, 106,
+              editor_test_running() ? "BACK TO EDITOR" : local_playing ? "QUIT MATCH" : "BACK TO SERVER LOBBY", NULL);
         if (orders_available()) {
             int k;
             static const int kinds[5] = { ORDER_ATTACK, ORDER_DEFEND, ORDER_ESCORT, ORDER_REGROUP, ORDER_NONE };
             for (k = 0; k < 5; k++) {
                 int y = 125 + k * 17;
-                if (pause_row == k + 2) fill(INK, 17, y - 9, WIDTH - 18, y + 3);
-                label(22, y, pause_row == k + 2 ? GOLD : WHITE, game_order_name(kinds[k]));
+                menu_option_row(pause_row == k + 2, 17, WIDTH - 18, y, game_order_name(kinds[k]), NULL);
             }
         }
         if (game_orders_allowed(&game) && !online_playing && signed_profile[1] != SIGNED_OUT) {
-            snprintf(text, sizeof text, "P%d ORDERS: LEFT/RIGHT PLAYER", order_seat + 1);
+            snprintf(text, sizeof text, "P%c ORDERS: LEFT/RIGHT PLAYER", '1' + order_seat);
             label(20, 202, GOLD, text);
         }
-        label(20, 218, WHITE, "FIRE CHOOSE   MINE RESUME");
+        label(20, 218, WHITE, menu_input_prompt());
 
+    } else if (!profiles && (menu_page == MENU_RESULTS || (online.socket_open && online.state == NC_ENDED))) {
+        draw_match_results();
     } else if (online.socket_open && !profiles && online.state == NC_LOBBY) {
         draw_online_lobby();
     } else if (online.socket_open && !profiles) {
+        ConnectionFeedback progress = connection_feedback(&online, game.tick, net_ms(), 0);
+        if (progress.text[0]) snprintf(online.status, sizeof online.status, "%s", progress.text);
         label(20, 42, GOLD, "OPENFP ONLINE");
         snprintf(text, sizeof text, "%.35s", online.server_name[0] ? online.server_name : connected_address);
         label(20, 69, WHITE, text);
-        if (online.state == NC_ENDED) {            /* the result; REMATCH (the tally), LOBBY */
-            if (online.slot >= 0 && online.slot < game.num_tanks) record_result(online.winner == (game.tanks[online.slot].team & 1));
-            label(20, 98, GOLD, online.winner < 0 ? "MATCH ENDED" :
-                  online.slot >= 0 && online.slot < game.num_tanks && online.winner == (game.tanks[online.slot].team & 1) ? "YOU WIN" : "YOU LOSE");
-            snprintf(text, sizeof text, "REMATCH  %d OF %d%s", online.rematch_yes, online.rematch_of, online.my_rematch ? "  *" : "");
-            menu_row_label(0, 120, text);
-            menu_row_label(1, 140, "LOBBY");
-        }
-        label(20, 184, WHITE, online.state == NC_ENDED ? "ESC LOBBY" : "ESC DISCONNECT");
+        label(20, 184, WHITE, "ESC DISCONNECT");
     } else if (menu_page == MENU_NETWORK) {
         draw_network();
     } else if (menu_edit) {
         local_logo();
         console_panel(8, 68, 311, 168, PANEL);
-        label(18, 83, GOLD, editing_team >= 0 ? "RENAME TEAM" : "EDIT PROFILE NAME");
+        label(18, 83, GOLD, replay_searching ? "SEARCH REPLAYS" : replay_naming ? "NAME REPLAY" : editing_team >= 0 ? "RENAME TEAM" : "EDIT PROFILE NAME");
         fill(TRACK, 18, 90, 301, 90);
         inset(15, 105, 290, 19, TRACK);
-        label(20, 118, GOLD, edit_text);
+        label(20, 118, GOLD, edit_text + (strlen(edit_text) > 34 ? strlen(edit_text) - 34 : 0));
         console_panel(8, 177, 311, 235, PANEL);
         label(18, 200, WHITE, "ENTER SAVE   ESC CANCEL");
         if (online_status[0]) label(18, 218, GOLD, online_status);
@@ -2552,11 +2873,9 @@ void online_menu(void)
     } else if (menu_page == MENU_MAIN) {
         local_logo();
         local_panel(64, 77, 255, 173);
-        for (i = 0; i < MAIN_P1; i++) {
-            int y = 94 + i * 17;
-            if (i == menu_row) fill(GOLD, 72, y - 9, 247, y + 4);
-            label(81, y, i == menu_row ? INK : WHITE, main_items[i]);
-        }
+        for (i = 0; i < MAIN_P1; i++) menu_option_row(i == menu_row, 72, 247, 94 + i * 17, main_items[i], NULL);
+        if (signed_profile[0] >= 0 && settings.profile[signed_profile[0]].session[0])
+            local_center(160, 66, GOLD, profile_sync_status(&settings.profile[signed_profile[0]]));
         for (i = 0; i < 2; i++) {
             int x = 6 + i * 157, slot = signed_profile[i], selected = menu_row == MAIN_P1 + i;
             console_panel(x, 182, x + 150, 227, PANEL);
@@ -2588,7 +2907,7 @@ void online_menu(void)
         label(20, 88, WHITE, "THE LOCAL PROFILE WILL BE REMOVED.");
         menu_row_label(0, 127, "CANCEL");
         menu_row_label(1, 151, "DELETE PROFILE");
-        if (!online_status[0]) local_center(160, 209, WHITE, "ENTER CHOOSE   ESC CANCEL");
+        if (!online_status[0]) local_center(160, 209, WHITE, menu_input_prompt());
     } else if (menu_page == MENU_DIAGNOSTICS) {
         int seat, action;
         local_logo(); console_panel(8, 68, 311, 230, PANEL);
@@ -2611,7 +2930,7 @@ void online_menu(void)
         draw_options();
     }
     {
-        const char *message = online.socket_open && !profiles ?
+        const char *message = menu_page == MENU_RESULTS || (online.socket_open && online.state == NC_ENDED) ? "" : online.socket_open && !profiles ?
             (online.state == NC_LOBBY && !paused ? "" : online.status) :
             (menu_page == MENU_NETWORK || menu_page == MENU_REPLAYS || menu_page == MENU_LOCAL || menu_page == MENU_TEAMS ||
              (menu_page >= MENU_OPTIONS && menu_page <= MENU_AUDIO) || menu_page == MENU_TOOLS || menu_page == MENU_SIGNIN ||
@@ -2627,6 +2946,8 @@ void online_menu(void)
             message += n;
         }
     }
+    if(!social_panel.open&&!lobby_keyboard&&!profile_menu_active()&&social_inbox.toast_until&&(int32_t)(social_inbox.toast_until-net_ms())>0){char notice[37];snprintf(notice,sizeof notice,"%.36s",social_inbox.toast);console_panel(6,231,313,251,PANEL);label(14,245,GOLD,notice);}
+    if(social_panel.open||lobby_keyboard==LK_INVITE_PASSWORD)draw_social();
     wait_for_display();
     presentation.BitMap = display_buffers[back_buffer]->sb_BitMap;
     BltBitMapRastPort(frame, 0, 0, &presentation, 0, 0, WIDTH, HEIGHT, 0xc0);
@@ -2634,7 +2955,7 @@ void online_menu(void)
     online_dirty = 0;
 }
 
-static void connect_server(const char *address, int locked)
+static void connect_server_password(const char *address,const char *password)
 {
     char host[AMIGA_ADDRESS];
     uint16_t port;
@@ -2648,10 +2969,6 @@ static void connect_server(const char *address, int locked)
         strcpy(online_status, "Use a host or host:port.");
         return;
     }
-    if (locked) {
-        strcpy(online_status, "This server requires a password.");
-        return;
-    }
     strcpy(connected_address, address);
     strcpy(online_status, "Checking game rules and connecting...");
     online_menu();
@@ -2662,7 +2979,7 @@ static void connect_server(const char *address, int locked)
         save_menu_settings();
     }
     if(profile->session[0]) cloud_register(profile->key,profile->session);
-    if (netc_open(&online, host, port, profile->name, "", profile->key,
+    if (netc_open(&online, host, port, profile->name, password, profile->key,
                   profile->tank < 0 ? TANK_MEDIUM : profile->tank == TANK_RHINO ? TANK_HEAVY : profile->tank,
                   menu_steer) != 0)
         snprintf(online_status, sizeof online_status, "%s", online.status);
@@ -2674,6 +2991,89 @@ static void connect_server(const char *address, int locked)
         ModifyIDCMP(window, RAW_EVENTS | IDCMP_MOUSEBUTTONS);
     }
     online_dirty = 1;
+}
+
+static void connect_server(const char *address,int locked){
+    invitation_watch=0;
+    if(locked){memset(&invitation,0,sizeof invitation);char host[AMIGA_ADDRESS];uint16_t port;if(amiga_server_address(address,host,&port)){strcpy(online_status,"Invalid server address.");return;}snprintf(invitation.host,sizeof invitation.host,"%s",host);invitation.port=port;invitation_password[0]=0;lobby_keyboard=LK_INVITE_PASSWORD;lobby_key=0;return;}
+    connect_server_password(address,"");
+}
+
+static void social_start(const SocialRequest *request) {
+    if(social_job.job.pending)return;
+    if(social_slot<0||!settings.profile[social_slot].session[0]||memcmp(request->key,settings.profile[social_slot].key,32)||amiga_social_start(&social_job,&settings.profile[social_slot],request)) {
+        social_panel.loading=0;strcpy(social_panel.status,"Cannot start cloud request. Retry.");social_next_poll=net_ms()+30000u;return;
+    }
+    memcpy(social_request_key,request->key,32);social_request_generation=social_generation;
+}
+static void social_context_set(int slot) {
+    AmigaProfile *p=&settings.profile[slot];
+    if(social_context_valid&&!memcmp(social_context,p->key,32)){social_slot=slot;return;}
+    if(social_job.job.pending)amiga_account_cancel(&social_job);
+    social_generation++;social_slot=slot;memcpy(social_context,p->key,32);social_context_valid=1;
+    memset(&social_inbox,0,sizeof social_inbox);social_next_poll=0;
+    cloud_register(p->key,p->session);cloud_cache_friends(p->key,p->friends,p->nfriends);
+}
+static void social_open(void) {
+    int slot=signed_profile[0];if(slot<0||!settings.profile[slot].session[0]){strcpy(online_status,"SIGN IN WITH A CLOUD PROFILE FIRST");return;}
+    social_context_set(slot);AmigaProfile *p=&settings.profile[slot];
+    char server[96]="";if(online.socket_open)cloud_hex(online.server_id,16,server);else if(public_tab&&menu_row<public_list.count)snprintf(server,sizeof server,"%s",public_list.server[menu_row].address);
+    social_panel_open(&social_panel,p->key,server);snprintf(social_panel.owner,sizeof social_panel.owner,"%s",p->name);
+    social_panel.data.nfriends=p->nfriends;memcpy(social_panel.data.friends,p->friends,sizeof p->friends);
+    social_panel.loading=1;social_refresh_queued=1;online_dirty=1;
+}
+static void social_frame(void) {
+    static int shown_pending,shown_toast;
+    uint32_t now=net_ms();
+    if(online_playing||local_playing||editor_on){
+        if(social_panel.open){social_panel.open=0;social_generation++;social_refresh_queued=0;if(social_job.job.pending)amiga_account_cancel(&social_job);}
+        admin_panel.open=0;
+        if(lobby_keyboard==LK_SOCIAL||lobby_keyboard==LK_ADMIN)lobby_keyboard=0;
+    }
+    if(invitation_watch&&online.state==NC_LOBBY){netc_watch(&online,1);invitation_watch=0;}
+    if(social_job.job.pending) {
+        CloudSocial data;char error[96];int result;
+        if(amiga_social_poll(&social_job,&result,&data,error)&&!social_job.cancelled&&social_context_valid&&social_request_generation==social_generation&&social_slot>=0&&!memcmp(social_request_key,settings.profile[social_slot].key,32)) {
+            social_next_poll=now+30000u;social_refresh_queued=0;
+            if(result){if(social_panel.open){social_panel.loading=0;snprintf(social_panel.status,sizeof social_panel.status,"%s",error);}}
+            else {
+                social_inbox_update(&social_inbox,&data,now);
+                if(social_panel.open)social_panel_received(&social_panel,&data);
+                AmigaProfile *p=&settings.profile[social_slot];p->nfriends=data.nfriends;memcpy(p->friends,data.friends,sizeof p->friends);
+                cloud_cache_friends(p->key,p->friends,p->nfriends);save_menu_settings();
+            }
+            online_dirty=1;
+        }
+    }
+    int allow=!online_playing&&!local_playing&&!editor_on&&!profile_menu_active()&&!lobby_keyboard;
+    if(allow&&!social_panel.open){
+        int slot=signed_profile[0];
+        if(slot<0||!settings.profile[slot].session[0]){
+            if(social_context_valid){social_generation++;social_context_valid=0;social_refresh_queued=0;memset(&social_inbox,0,sizeof social_inbox);if(social_job.job.pending)amiga_account_cancel(&social_job);}
+        } else social_context_set(slot);
+    }
+    if(allow&&social_context_valid&&!social_job.job.pending&&
+       (social_refresh_queued||(!social_next_poll||(int32_t)(now-social_next_poll)>=0))&&(!social_panel.open||!social_panel.confirm)){
+        social_refresh_queued=0;SocialRequest request;memset(&request,0,sizeof request);memcpy(request.key,social_context,32);strcpy(request.action,"social");
+        if(social_panel.open)social_panel.loading=1;
+        social_start(&request);
+    }
+    int pending=social_inbox_pending(&social_inbox),toast=social_inbox.toast_until&&(int32_t)(social_inbox.toast_until-now)>0;
+    if(pending!=shown_pending||toast!=shown_toast){shown_pending=pending;shown_toast=toast;online_dirty=1;}
+}
+static void social_nav(int nav) {
+    SocialRequest request;CloudInvite selected;int rc=social_panel_input(&social_panel,nav,&request,&selected);
+    if(!social_panel.open){social_generation++;social_refresh_queued=0;social_next_poll=net_ms()+30000u;if(social_job.job.pending)amiga_account_cancel(&social_job);}
+    if(rc==1)social_start(&request);
+    if(rc==2){lobby_keyboard=LK_SOCIAL;lobby_key=0;}
+    if(rc==3){invitation=selected;invitation_watch=!strcmp(selected.kind,"watch");if(online.socket_open)online_disconnect("Joining friend's server.");char address[96];snprintf(address,sizeof address,"%s:%d",selected.host,selected.port);menu_page=MENU_NETWORK;if(selected.password){invitation_password[0]=0;lobby_keyboard=LK_INVITE_PASSWORD;lobby_key=0;}else connect_server_password(address,"");}
+    online_dirty=1;
+}
+static void draw_social(void) {
+    static const char *const labels[]={"VIEW","PLAYER","ACTION","SERVER","","",""};char text[96];
+    console_panel(6,8,313,251,PANEL);snprintf(text,sizeof text,"CLOUD FRIENDS: %s",social_panel.owner);label(14,28,GOLD,text);
+    for(int row=0;row<7;row++){int y=51+row*23;fill(social_panel.row==row?GOLD:TRACK,12,y-13,306,y+4);label(15,y,social_panel.row==row?INK:WHITE,labels[row]);social_panel_value(&social_panel,row,text,sizeof text);text[24]=0;label(107,y,social_panel.row==row?INK:GOLD,text);}
+    snprintf(text,37,"%.36s",social_panel.status);label(14,225,WHITE,text);label(14,244,GOLD,"ARROWS CHANGE FIRE APPLY MINE BACK");draw_lobby_keyboard();
 }
 
 static void open_server_form(int form, int slot, const char *address)
@@ -2736,7 +3136,7 @@ void network_accept(void)
         if (menu_row < public_list.count) {
             const AmigaPublicServer *server = &public_list.server[menu_row];
             connect_server(server->address, server->locked);
-        } else menu_change(MENU_PLAY);
+        } else if(menu_row==public_list.count+1)social_open();else menu_change(MENU_PLAY);
     } else if ((slot = private_server_slot(menu_row)) >= 0) {
         if (server_action == SERVER_EDIT) open_server_form(SERVER_FORM_EDIT, slot, settings.server[slot]);
         else if (server_action == SERVER_DELETE) open_server_form(SERVER_FORM_DELETE, slot, settings.server[slot]);
@@ -2747,7 +3147,8 @@ void network_accept(void)
             for (slot = 0; slot < AMIGA_SERVERS && settings.server[slot][0]; slot++) {}
             if (slot < AMIGA_SERVERS) open_server_form(SERVER_FORM_ADD, slot, "");
             else strcpy(online_status, "Delete a saved server to add one.");
-        } else if (menu_row == count + 1) open_server_form(SERVER_FORM_DIRECT, -1, last_direct);
+        } else if(menu_row==count+3)social_open();
+        else if (menu_row == count + 1) open_server_form(SERVER_FORM_DIRECT, -1, last_direct);
         else menu_change(MENU_PLAY);
     }
     online_dirty = 1;

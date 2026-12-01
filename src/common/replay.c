@@ -38,6 +38,9 @@ void replay_tick(Replay *r, const InputBits *in, const Game *after)
     }
     memcpy(r->inputs + (size_t)r->ticks * (size_t)r->tanks, in, (size_t)r->tanks);
     r->ticks++;
+    r->summary=1;r->summary_extras=after->extras;
+    r->summary_finished=after->winner>=0||after->ffa_winner>=0||after->time_up||after->humans_out;
+    r->summary_winner=after->ffa_winner>=0?100+after->ffa_winner:after->winner;
     if (r->ticks % REPLAY_CHECK_EVERY == 0) {
         if (r->nchecks >= r->ccap) {
             uint32_t nc = r->ccap ? r->ccap * 2 : 64;
@@ -74,11 +77,13 @@ int replay_save(const Replay *r, const char *path)
     if (ms->time_limit) fprintf(f, "time_limit=%u rule=%u\n", (unsigned)ms->time_limit, (unsigned)ms->time_rule);
     if (ms->weather) fprintf(f, "weather=%u\n", (unsigned)ms->weather);
     if (!ms->legacy_weather) fputs("classic_clear=1\n", f);
+    if (!ms->legacy_water) fputs("water_rules=1\n", f);     /* (deep water sinks tanks; older: a wall) */
     if (ms->map_size) fprintf(f, "map_size=%u\n", (unsigned)ms->map_size);   /* (a random battlefield's size + 1: small, medium, huge) */
     if (ms->extras) fprintf(f, "extras=%u\n", (unsigned)ms->extras);
     if (ms->relaxed_pace) fputs("relaxed_pace=1\n", f);
     if (ms->rocket_tanks) fprintf(f, "rocket_tanks=%u\n", (unsigned)ms->rocket_tanks);
     if (ms->leader_mask) fprintf(f, "leaders=%u\n", (unsigned)ms->leader_mask);
+    if(r->summary)fprintf(f,"summary ticks=%u extras=%d winner=%d finished=%d\n",(unsigned)r->ticks,r->summary_extras,r->summary_winner,r->summary_finished);
     if (r->map) { fprintf(f, "map=%lu\n", (unsigned long)strlen(r->map)); fputs(r->map, f); }
     fputs("ticks\n", f);
     for (t = 0; t < r->ticks; t += run) {           /* runs of identical buttons */
@@ -109,6 +114,7 @@ int replay_load(Replay *r, const char *path)
     ms.legacy_rules = 1;
     ms.legacy_surfaces = 1;
     ms.legacy_arena_spawns = 1;
+    ms.legacy_water = 1;
     if (!f) return -1;
     if (!fgets(line, sizeof line, f)) goto fail;
     if (!strcmp(line, "OFPREPLAY 2\n") || !strcmp(line, "OFPREPLAY 2\r\n")) ms.bot_commands = 1;
@@ -142,6 +148,8 @@ int replay_load(Replay *r, const char *path)
             ms.lives = (uint8_t)(len == 255 || len <= 99 ? len : 5);
         } else if (sscanf(line, "surface_rules=1 powerups=%u", &len) == 1) {
             ms.legacy_surfaces = 0; ms.no_powerups = !len;
+        } else if (sscanf(line, "water_rules=%u", &len) == 1) {
+            ms.legacy_water = len != 1;
         } else if (sscanf(line, "arena_spawns=%u", &len) == 1) {
             ms.legacy_arena_spawns = len != 1;
         } else if (sscanf(line, "extras=%u", &len) == 1) {
@@ -158,6 +166,8 @@ int replay_load(Replay *r, const char *path)
             ms.legacy_weather = len != 1;
         } else if (sscanf(line, "map_size=%u", &len) == 1) {
             ms.map_size = (uint8_t)(len <= MAP_SIZES ? len : 0);
+        } else if (sscanf(line,"summary ticks=%u extras=%d winner=%d finished=%d",&len,&b,&tm,&ga)==4) {
+            if(len<=REPLAY_MAX_TICKS&&b>=0&&b<=255&&(tm==-1||tm==0||tm==1||(tm>=100&&tm<100+MAX_TANKS))&&(ga==0||ga==1)){r->summary=1;r->summary_extras=b;r->summary_winner=tm;r->summary_finished=ga;}
         } else if (sscanf(line, "map=%u", &len) == 1) {
             if (r->map || !len || len >= 1000000) goto fail;
             r->map = (char *)malloc(len + 1);

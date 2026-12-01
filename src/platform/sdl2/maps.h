@@ -25,6 +25,7 @@ int   maps_scan(MapEntry *out, int max);               /* sorted: built-in, orig
 int   maps_find(const MapEntry *maps, int n, const char *path);   /* index or -1 */
 char *maps_read(const char *path);                     /* whole file, malloc'd, NUL-terminated; NULL = failed */
 int   maps_write(const char *path, const char *text);  /* 0 = ok */
+const char *maps_editor_dir(void);
 const char *maps_user_dir(void);                       /* ends in a separator; created on first use */
 
 #endif

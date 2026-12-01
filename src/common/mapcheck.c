@@ -1,198 +1,455 @@
 /* SPDX-License-Identifier: MIT */
-#include <stdio.h>
-#include <string.h>
 #include "common/mapcheck.h"
-
-int map_issue_has_location(const Map *map, const MapIssue *issue)
-{
-    return issue->x > 0 && issue->x < map->w - 1 && issue->y > 0 && issue->y < map->h - 1;
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int map_issue_has_location(const Map *m, const MapIssue *i) {
+    return i->x > 0 && i->x < m->w - 1 && i->y > 0 && i->y < m->h - 1;
 }
-
-typedef struct { int x, y; } Tile;
-static uint16_t queue[MAP_W * MAP_H];
-static uint8_t from[MAP_H][MAP_W];
-static const int dx[] = { 1, -1, 0, 0 };
-static const int dy[] = { 0, 0, 1, -1 };
-
-static int inside(const Map *m, Tile t)
-{
-    return t.x > 0 && t.x < m->w - 1 && t.y > 0 && t.y < m->h - 1;
-}
-
-static int passable(const Map *m, Tile t, int team, int breach)
-{
-    int sid;
-    if (!inside(m, t)) return 0;
-    if (!(tile_info[m->type[t.y][t.x]].flags & TF_SOLID)) return 1;
-    sid = m->sid[t.y][t.x];
+typedef struct {
+    int x, y;
+} Tile;
+typedef struct {
+    Tile tile;
+    int team, index;
+} Home;
+typedef struct {
+    Tile tile;
+    const char *kind;
+    int radius, metric, open, flag;
+} Goal;
+struct MapCheckJob {
+    Map map;
+    Base bases[2];
+    MapCheck *out;
+    Home home[8];
+    Tile flag[2];
+    int bunker[2], count[2];
+    int homes, current, mode, phase, breach, head, tail, goal, goals, walking, steps, complete;
+    Tile walk;
+    Goal target[MAP_ROUTE_METRICS];
+    int16_t cp_x[MAX_CP], cp_y[MAX_CP];
+    int cps;
+    uint16_t queue[MAP_W * MAP_H];
+    uint8_t from[MAP_H][MAP_W];
+    unsigned visited;
+};
+static const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
+static int inside(const Map *m, Tile t) { return t.x > 0 && t.y > 0 && t.x < m->w - 1 && t.y < m->h - 1; }
+static int passable(const Map *m, Tile t, int team, int breach) {
+    if (!inside(m, t))
+        return 0;
+    int type = m->type[t.y][t.x];
+    if (type >= TILE_COUNT)
+        return 0;
+    if (!(tile_info[type].flags & TF_SOLID))
+        return 1;
+    int sid = m->sid[t.y][t.x];
     if (sid) {
+        if (sid > m->num_st)
+            return 0;
         const Structure *s = &m->st[sid - 1];
-        const StructInfo *info = &struct_info[s->type];
-        if ((info->flags & SF_GATE) && s->team == team) return 1;
-        return breach && s->hp && !(info->flags & SF_INDESTRUCTIBLE);
+        if (s->type <= ST_NONE || s->type >= ST_TYPE_COUNT)
+            return 0;
+        const StructInfo *f = &struct_info[s->type];
+        if ((f->flags & SF_GATE) && s->team == team)
+            return 1;
+        return breach && s->hp && !(f->flags & SF_INDESTRUCTIBLE);
     }
     return breach && m->hp[t.y][t.x] > 0;
 }
-
-static void issue(MapCheck *c, int error, Tile t, const char *text)
-{
+static void issue(MapCheck *c, int error, Tile t, const char *text) {
     int at = error ? c->errors : c->count;
-    if (at >= MAP_CHECK_MAX) return;
-    if (c->count < MAP_CHECK_MAX) c->count++;
-    memmove(&c->issues[at + 1], &c->issues[at], (size_t)(c->count - at - 1) * sizeof c->issues[0]);
-    if (error) c->errors++;
-    snprintf(c->issues[at].text, sizeof c->issues[at].text, "%s", text);
+    if (at >= MAP_CHECK_MAX)
+        return;
+    if (c->count < MAP_CHECK_MAX)
+        c->count++;
+    memmove(c->issues + at + 1, c->issues + at, (size_t)(c->count - at - 1) * sizeof c->issues[0]);
+    if (error)
+        c->errors++;
+    snprintf(c->issues[at].text, 40, "%s", text);
     c->issues[at].x = (int16_t)t.x;
     c->issues[at].y = (int16_t)t.y;
 }
-
-static void flood(const Map *m, Tile start, int team, int breach)
-{
-    int head = 0, tail = 0;
-    memset(from, 0, sizeof from);
-    if (!passable(m, start, team, breach)) return;
-    from[start.y][start.x] = 5;
-    queue[tail++] = (uint16_t)(start.y * MAP_W + start.x);
-    while (head < tail) {
-        unsigned cell = queue[head++];
-        Tile p = { (int)(cell % MAP_W), (int)(cell / MAP_W) };
-        int d;
-        for (d = 0; d < 4; d++) {
-            Tile t = { p.x + dx[d], p.y + dy[d] };
-            if (!passable(m, t, team, breach) || from[t.y][t.x]) continue;
-            from[t.y][t.x] = (uint8_t)(d + 1);
-            queue[tail++] = (uint16_t)(t.y * MAP_W + t.x);
-        }
-    }
+static void goal_add(MapCheckJob *j, Tile t, const char *kind, int radius, int flag) {
+    if (j->goals >= MAP_ROUTE_METRICS)
+        return;
+    Home *h = &j->home[j->current];
+    int n = j->out->metric_count[h->team];
+    if (n >= MAP_ROUTE_METRICS)
+        return;
+    j->target[j->goals++] = (Goal){t, kind, radius, n, 0, flag};
+    MapRouteMetric *m = &j->out->metrics[h->team][n];
+    snprintf(m->kind, sizeof m->kind, "%s", kind);
+    m->x = (int16_t)t.x;
+    m->y = (int16_t)t.y;
+    m->from_x = (int16_t)h->tile.x;
+    m->from_y = (int16_t)h->tile.y;
+    m->source = h->index;
+    m->distance = -1;
+    j->out->metric_count[h->team]++;
 }
-
-static int seen(const Map *m, Tile t)
-{
-    return inside(m, t) && from[t.y][t.x];
-}
-
-static int route(const Map *m, MapCheck *c, Tile t, int radius, int team, int breach)
-{
-    int x, y, best = radius * radius + 1;
-    Tile goal = t;
-    for (y = -radius; y <= radius; y++)
-        for (x = -radius; x <= radius; x++) {
-            Tile p = { t.x + x, t.y + y };
-            int d = x*x + y*y;
-            if (d < best && seen(m, p)) { best = d; goal = p; }
-        }
-    if (best > radius * radius) return 0;
-    for (;;) {
-        int d = from[goal.y][goal.x] - 1;
-        c->route[goal.y][goal.x] |= (uint8_t)(1u << (team + (breach ? 2 : 0)));
-        if (d == 4) break;
-        goal.x -= dx[d];
-        goal.y -= dy[d];
+static void flood_start(MapCheckJob *j) {
+    memset(j->from, 0, sizeof j->from);
+    j->head = j->tail = 0;
+    j->goal = 0;
+    j->walking = 0;
+    Home *h = &j->home[j->current];
+    if (passable(&j->map, h->tile, h->team, j->breach)) {
+        j->from[h->tile.y][h->tile.x] = 5;
+        j->queue[j->tail++] = (uint16_t)(h->tile.y * MAP_W + h->tile.x);
     }
+    j->phase = 1;
+}
+static void start_home(MapCheckJob *j) {
+    Home *h = &j->home[j->current];
+    j->goals = 0;
+    j->breach = 0;
+    if (j->map.arena) {
+        for (int i = 0; i < j->homes; i++)
+            if (i != j->current)
+                goal_add(j, j->home[i].tile, "SPAWN", 0, 0);
+    } else {
+        for (int i = 0; i < j->homes; i++)
+            if (i != j->current && j->home[i].team == h->team)
+                goal_add(j, j->home[i].tile, "GARAGE", 0, 0);
+        if (j->mode == MAP_MODE_CONQUEST || j->mode == MAP_MODE_HARDPOINT) {
+            for (int i = 0; i < j->cps; i++)
+                goal_add(j, (Tile){j->cp_x[i], j->cp_y[i]}, "CHECKPOINT", CP_RADIUS - 1, 0);
+        } else if (map_mode_has_flags(j->mode) && j->count[h->team ^ 1])
+            goal_add(j, j->flag[h->team ^ 1], "ENEMY FLAG", 0, j->bunker[h->team ^ 1]);
+        else
+            for (int i = 0; i < j->homes; i++)
+                if (j->home[i].team != h->team) {
+                    goal_add(j, j->home[i].tile, "ENEMY BASE", 0, 0);
+                    break;
+                }
+    }
+    flood_start(j);
+}
+int map_trigger_problem(const Map *m, int biome, int index, char text[40], int *x, int *y) {
+    const MapTrigger *t;
+    const char *what = NULL;
+    *x = *y = -1;
+    text[0] = 0;
+    if (index < 0 || index >= m->num_triggers || index >= MAP_TRIGGERS)
+        return 0;
+    t = &m->triggers[index];
+    if ((t->cond == TRIG_ENTER && (t->cval < 1 || t->cval > MAP_ZONES || !m->zones[t->cval - 1].used)) ||
+        (t->act == TRIGA_DESTROY_ZONE && (t->aval < 1 || t->aval > MAP_ZONES || !m->zones[t->aval - 1].used)))
+        what = "ITS ZONE ISN'T SET";
+    else if (t->cond == TRIG_AFTER && (t->cval < 1 || t->cval > m->num_triggers || t->cval == index + 1))
+        what = "WAITS FOR NO OTHER TRIGGER";
+    else if (t->cond == TRIG_DESTROYED) {
+        int sid = t->cx < m->w && t->cy < m->h ? m->sid[t->cy][t->cx] : 0;
+        *x = t->cx; *y = t->cy;
+        if (!sid || (struct_info[m->st[sid - 1].type].flags & SF_INDESTRUCTIBLE))
+            what = "NO BUILDING THAT CAN FALL";
+    }
+    if (!what && t->act == TRIGA_DESTROY) {
+        int sid = t->ax < m->w && t->ay < m->h ? m->sid[t->ay][t->ax] : 0;
+        *x = t->ax; *y = t->ay;
+        if (sid ? (struct_info[m->st[sid - 1].type].flags & SF_INDESTRUCTIBLE) != 0
+                : (t->ax < 1 || t->ay < 1 || t->ax >= m->w - 1 || t->ay >= m->h - 1 || !tile_info[m->type[t->ay][t->ax]].hp))
+            what = "NOTHING THERE TO DESTROY";
+    } else if (!what && t->act == TRIGA_BUILD) {
+        const StructInfo *si = &struct_info[trigger_buildable(t->aval) ? t->aval : ST_TOWER];
+        *x = t->ax; *y = t->ay;
+        if (t->ax < 1 || t->ay < 1 || t->ax + si->w >= m->w || t->ay + si->h >= m->h)
+            what = "BUILDS OFF THE MAP";
+        else
+            for (int yy = t->ay; !what && yy < t->ay + si->h; yy++)
+                for (int xx = t->ax; !what && xx < t->ax + si->w; xx++)
+                    if (m->sid[yy][xx] || (tile_info[m->type[yy][xx]].flags & TF_SOLID))
+                        what = "BUILD SPOT IS BLOCKED";
+    } else if (!what && t->act == TRIGA_WEATHER && (biome == BIOME_CLASSIC || !weather_allowed((Biome)biome, t->aval)))
+        what = "WEATHER NOT IN THIS WORLD";
+    else if (!what && t->act == TRIGA_MESSAGE && !t->text[0])
+        what = "HAS NO MESSAGE";
+    if (!what)
+        return 0;
+    snprintf(text, 40, "TRIGGER %d: %.26s", (index + 1) % 100, what);
     return 1;
 }
-
-static int perimeter_exits(const Map *m, const Base *b)
-{
-    int side, changes = 0, first = -1, previous = 0;
-    if (!inside(m, (Tile){ b->x0, b->y0 }) || !inside(m, (Tile){ b->x1, b->y1 })) return 0;
-    for (side = 0; side < 4; side++) {
-        int i, span = side % 2 ? b->y1 - b->y0 : b->x1 - b->x0;
-        for (i = 0; i <= span; i++) {
-            Tile in = { side == 0 ? b->x0 + i : side == 1 ? b->x1 : side == 2 ? b->x1 - i : b->x0,
-                        side == 0 ? b->y0 : side == 1 ? b->y0 + i : side == 2 ? b->y1 : b->y1 - i };
-            Tile out = { in.x + (side == 1) - (side == 3), in.y + (side == 2) - (side == 0) };
-            int open = seen(m, in) && seen(m, out);
-            if (first < 0) first = open;
-            else changes += open && !previous;
+static int deep_near(const Map *m, Tile t, int r) {
+    for (int y = t.y - r; y <= t.y + r; y++)
+        for (int x = t.x - r; x <= t.x + r; x++)
+            if (x > 0 && y > 0 && x < m->w - 1 && y < m->h - 1 && map_water_depth(m->type[y][x]) == 2)
+                return 1;
+    return 0;
+}
+/* Water: shallow water or bridges a world won't have, deep water (it sinks tanks) right where they come
+ * out of the garage or bring a flag home, broken bridges on a map where they can't be rebuilt. Warnings. */
+int map_water_problems(const Map *m, int biome, MapIssue *issues, int max) {
+    int n = 0, classic = biome == BIOME_CLASSIC || (m->custom_bases && m->mode == MAP_MODE_CLASSIC);
+    Tile shallow = {-1, -1}, deep = {-1, -1}, bridge = {-1, -1}, wreck = {-1, -1};
+    for (int y = 1; y < m->h - 1; y++)
+        for (int x = 1; x < m->w - 1; x++) {
+            int t = m->type[y][x];
+            if (t == TILE_SHALLOW && shallow.x < 0) shallow = (Tile){x, y};
+            if (map_water_depth(t) == 2 && deep.x < 0) deep = (Tile){x, y};
+            if (t == TILE_BRIDGE && bridge.x < 0) bridge = (Tile){x, y};
+            if (t == TILE_WRECK && wreck.x < 0) wreck = (Tile){x, y};
+        }
+#define WATER_ISSUE(t, ...) do { if (n < max) { snprintf(issues[n].text, 40, __VA_ARGS__); \
+        issues[n].x = (int16_t)(t).x; issues[n].y = (int16_t)(t).y; n++; } } while (0)
+    if (shallow.x >= 0 && !map_surface_allowed((Biome)biome, classic, TILE_SHALLOW))
+        WATER_ISSUE(shallow, "SHALLOW WATER IS DRY LAND HERE");
+    if (bridge.x >= 0 && !map_surface_allowed((Biome)biome, classic, TILE_BRIDGE))
+        WATER_ISSUE(bridge, "BRIDGES ARE PLAIN ROAD HERE");
+    if (wreck.x >= 0 && m->bridges_fixed && !classic)
+        WATER_ISSUE(wreck, "BROKEN BRIDGE CAN'T BE REBUILT");
+    if (!classic && deep.x >= 0) {                    /* (deep water sinks tanks: not by the way out) */
+        int count[2] = {0, 0};
+        for (int i = 0; i < m->num_st; i++) {
+            const Structure *s = &m->st[i];
+            int team = s->team & 1;
+            if (s->type >= ST_TYPE_COUNT || s->x >= m->w || s->y >= m->h || m->sid[s->y][s->x] != i + 1)
+                continue;
+            if (s->type == ST_GARAGE && s->team <= 1) {
+                Tile exit = {s->x + 1, s->y + 3};
+                count[team]++;
+                if (deep_near(m, exit, 3))
+                    WATER_ISSUE(exit, "TEAM %d GARAGE %d: DEEP WATER NEAR", team + 1, count[team]);
+            }
+            if (s->type == ST_FLAGHOUSE && s->team <= 1 && deep_near(m, ((Tile){s->x + 1, s->y + 1}), 4))
+                WATER_ISSUE(((Tile){s->x + 1, s->y + 1}), "TEAM %d FLAG: DEEP WATER NEAR", team + 1);
+        }
+        for (int i = 0; m->arena && i < m->num_spawns && i < 8; i++)
+            if (deep_near(m, ((Tile){m->spawn_tx[i], m->spawn_ty[i]}), 3))
+                WATER_ISSUE(((Tile){m->spawn_tx[i], m->spawn_ty[i]}), "SPAWN %d: DEEP WATER NEAR", i + 1);
+    }
+#undef WATER_ISSUE
+    return n;
+}
+MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode) {
+    memset(out, 0, sizeof *out);
+    MapCheckJob *j = calloc(1, sizeof *j);
+    if (!j) {
+        issue(out, 1, (Tile){-1, -1}, "NOT ENOUGH MEMORY TO VALIDATE");
+        return NULL;
+    }
+    j->map = g->map;
+    memcpy(j->bases, g->bases, sizeof j->bases);
+    j->out = out;
+    j->mode = j->map.custom_bases ? j->map.mode : legacy_mode;
+    j->cps = game_checkpoint_positions(g, j->cp_x, j->cp_y);
+    j->flag[0] = j->flag[1] = (Tile){-1, -1};
+    for (int i = 0; i < j->map.num_triggers && i < MAP_TRIGGERS; i++) {   /* scripted events: warnings */
+        char text[40];
+        int tx, ty;
+        if (map_trigger_problem(&j->map, g->biome, i, text, &tx, &ty))
+            issue(out, 0, (Tile){(int16_t)tx, (int16_t)ty}, text);
+    }
+    {   /* water: warnings */
+        MapIssue water[8];
+        int n = map_water_problems(&j->map, g->biome, water, 8);
+        for (int i = 0; i < n; i++)
+            issue(out, 0, (Tile){water[i].x, water[i].y}, water[i].text);
+    }
+    if (j->map.arena) {
+        if (j->map.num_spawns < 2)
+            issue(out, 1, (Tile){-1, -1}, "NEED AT LEAST TWO ARENA SPAWNS");
+        for (int i = 0; i < j->map.num_spawns && i < 8; i++) {
+            Tile t = {j->map.spawn_tx[i], j->map.spawn_ty[i]};
+            int team = t.x + t.y >= j->map.w;
+            j->home[j->homes++] = (Home){t, team, i + 1};
+            if (!passable(&j->map, t, team, 0))
+                issue(out, 1, t, "ARENA SPAWN EXIT BLOCKED");
+        }
+    } else {
+        for (int i = 0; i < j->map.num_st; i++) {
+            const Structure *s = &j->map.st[i];
+            int team = s->team;
+            if (team > 1 || s->type >= ST_TYPE_COUNT || s->x >= j->map.w || s->y >= j->map.h ||
+                j->map.sid[s->y][s->x] != i + 1)
+                continue;
+            if (s->type == ST_GARAGE && j->count[team] < MAX_GARAGES) {
+                int index = ++j->count[team];
+                Tile t = {s->x + 1, s->y + 3};
+                j->home[j->homes++] = (Home){t, team, index};
+                if (!passable(&j->map, t, team, 0)) {
+                    char text[40];
+                    snprintf(text, sizeof text, "TEAM %d GARAGE %d EXIT BLOCKED", team + 1, index);
+                    issue(out, 1, t, text);
+                }
+            }
+            if (s->type == ST_FLAGHOUSE && !j->bunker[team] &&
+                (j->map.custom_bases || g->bases[team].flag_house == i)) {
+                j->flag[team] = (Tile){s->x + 1, s->y + 1};
+                j->bunker[team] = 1;
+            }
+        }
+        for (int team = 0; team < 2; team++) {
+            if (!j->bunker[team]) {
+                const Base *b = &j->bases[team];
+                j->flag[team] = (Tile){(b->x0 + b->x1) / 2, b->y0 + 3};
+                if (j->map.custom_bases)
+                    for (int i = 0; i < j->homes; i++)
+                        if (j->home[i].team == team) {
+                            j->flag[team] = j->home[i].tile;
+                            break;
+                        }
+            }
+            if (!j->count[team] || (j->map.custom_bases && j->count[team] != j->map.players / 2)) {
+                char text[40];
+                snprintf(text, sizeof text, "TEAM %d: CHECK GARAGE COUNT", team + 1);
+                issue(out, 1, j->flag[team], text);
+            }
+        }
+    }
+    if (!j->homes)
+        j->complete = 1;
+    else
+        start_home(j);
+    return j;
+}
+static int seen(MapCheckJob *j, Tile t) { return inside(&j->map, t) && j->from[t.y][t.x]; }
+static void check_exits(MapCheckJob *j) {
+    Home *h = &j->home[j->current];
+    if (j->map.arena || j->breach)
+        return;
+    for (int i = 0; i < j->current; i++)
+        if (j->home[i].team == h->team && passable(&j->map, j->home[i].tile, h->team, 0))
+            return;
+    const Base *b = &j->bases[h->team];
+    int count = 0, first = -1, previous = 0;
+    if (!inside(&j->map, (Tile){b->x0, b->y0}) || !inside(&j->map, (Tile){b->x1, b->y1}))
+        return;
+    for (int side = 0; side < 4; side++) {
+        int span = side % 2 ? b->y1 - b->y0 : b->x1 - b->x0;
+        for (int i = 0; i <= span; i++) {
+            Tile p = {side == 0   ? b->x0 + i
+                      : side == 1 ? b->x1
+                      : side == 2 ? b->x1 - i
+                                  : b->x0,
+                      side == 0   ? b->y0
+                      : side == 1 ? b->y0 + i
+                      : side == 2 ? b->y1
+                                  : b->y1 - i};
+            Tile q = {p.x + (side == 1) - (side == 3), p.y + (side == 2) - (side == 0)};
+            int open = seen(j, p) && seen(j, q);
+            if (first < 0)
+                first = open;
+            else
+                count += open && !previous;
             previous = open;
         }
     }
-    return changes + (first && !previous);
+    if (count + (first && !previous) == 1)
+        issue(j->out, 0, h->tile, h->team ? "TEAM 2 HAS ONE OPEN EXIT" : "TEAM 1 HAS ONE OPEN EXIT");
 }
-
-void map_check_playability(const Game *g, MapCheck *c, int legacy_mode)
-{
-    const Map *m = &g->map;
-    Tile garage[2][MAX_GARAGES], flag[2] = {{-1,-1}, {-1,-1}};
-    int count[2] = {0}, bunker[2] = {0};
-    int mode = m->custom_bases ? m->mode : legacy_mode;
-    int i, team;
-    memset(c, 0, sizeof *c);
-    if (m->arena) {
-        if (m->num_spawns < 2) { issue(c, 1, (Tile){-1,-1}, "NEED AT LEAST TWO ARENA SPAWNS"); return; }
-        flood(m, (Tile){ m->spawn_tx[0], m->spawn_ty[0] }, TEAM_PLAYER, 0);
-        for (i = 0; i < m->num_spawns; i++) {
-            Tile t = { m->spawn_tx[i], m->spawn_ty[i] };
-            if (!route(m, c, t, 0, TEAM_PLAYER, 0)) issue(c, 1, t, "ARENA SPAWN IS ISOLATED");
-        }
-        return;
+static void finish_goal(MapCheckJob *j, int reached) {
+    Goal *t = &j->target[j->goal];
+    Home *h = &j->home[j->current];
+    MapRouteMetric *m = &j->out->metrics[h->team][t->metric];
+    if (reached) {
+        m->distance = j->steps;
+        m->breach = j->breach;
+        t->open = 1;
     }
-    for (i = 0; i < m->num_st; i++) {
-        const Structure *s = &m->st[i];
-        team = s->team;
-        if (team > TEAM_ENEMY || m->sid[s->y][s->x] != i + 1) continue;
-        if (s->type == ST_GARAGE && count[team] < MAX_GARAGES)
-            garage[team][count[team]++] = (Tile){ s->x + 1, s->y + 3 };
-        if (s->type == ST_FLAGHOUSE && !bunker[team] && (m->custom_bases || g->bases[team].flag_house == i)) {
-            flag[team] = (Tile){ s->x + 1, s->y + 1 };
-            bunker[team] = 1;
-        }
+    if (j->breach && (!reached || !t->flag)) {
+        char text[40];
+        snprintf(text, sizeof text, "T%d SPAWN%d %s: %s", h->team + 1, h->index, t->kind,
+                 reached ? "BREACH" : "NO ROUTE");
+        issue(j->out, !reached, t->tile, text);
     }
-    for (team = 0; team < 2; team++) {
-        const Base *b = &g->bases[team];
-        if (!bunker[team])
-            flag[team] = m->custom_bases && count[team] ? garage[team][0] : (Tile){ (b->x0 + b->x1) / 2, b->y0 + 3 };
-        if (!count[team] || (m->custom_bases && count[team] != m->players / 2)) {
-            char msg[40];
-            snprintf(msg, sizeof msg, "TEAM %d: CHECK GARAGE COUNT", team + 1);
-            issue(c, 1, flag[team], msg);
+    j->walking = 0;
+    j->goal++;
+}
+/* Each work unit expands one BFS cell or walks one route tile. Never drain a map in a UI frame. */
+int map_check_step(MapCheckJob *j, unsigned budget) {
+    if (!j)
+        return 1;
+    if (!budget)
+        budget = 1;
+    while (budget-- && !j->complete) {
+        Home *h = &j->home[j->current];
+        if (j->phase == 1) {
+            if (j->head < j->tail) {
+                unsigned cell = j->queue[j->head++];
+                Tile p = {(int)(cell % MAP_W), (int)(cell / MAP_W)};
+                j->visited++;
+                for (int d = 0; d < 4; d++) {
+                    Tile t = {p.x + dx[d], p.y + dy[d]};
+                    if (!passable(&j->map, t, h->team, j->breach) || j->from[t.y][t.x])
+                        continue;
+                    j->from[t.y][t.x] = (uint8_t)(d + 1);
+                    j->queue[j->tail++] = (uint16_t)(t.y * MAP_W + t.x);
+                }
+                continue;
+            }
+            check_exits(j);
+            j->phase = 2;
+            j->goal = 0;
         }
+        if (j->goal >= j->goals) {
+            int missing = 0;
+            for (int i = 0; i < j->goals; i++)
+                missing |= !j->target[i].open;
+            if (!j->breach && missing) {
+                j->breach = 1;
+                flood_start(j);
+                continue;
+            }
+            if (++j->current >= j->homes) {
+                j->complete = 1;
+                break;
+            }
+            start_home(j);
+            continue;
+        }
+        Goal *t = &j->target[j->goal];
+        if (t->open) {
+            j->goal++;
+            continue;
+        }
+        if (!j->walking) {
+            int best = t->radius * t->radius + 1;
+            Tile goal = t->tile;
+            for (int y = -t->radius; y <= t->radius; y++)
+                for (int x = -t->radius; x <= t->radius; x++) {
+                    Tile p = {t->tile.x + x, t->tile.y + y};
+                    int d = x * x + y * y;
+                    if (d < best && seen(j, p)) {
+                        best = d;
+                        goal = p;
+                    }
+                }
+            if (best > t->radius * t->radius) {
+                if (j->breach)
+                    finish_goal(j, 0);
+                else
+                    j->goal++;
+                continue;
+            }
+            j->walk = goal;
+            j->steps = 0;
+            j->walking = 1;
+        }
+        int d = j->from[j->walk.y][j->walk.x] - 1;
+        j->out->route[j->walk.y][j->walk.x] |= (uint8_t)(1u << (h->team + (j->breach ? 2 : 0)));
+        if (d == 4) {
+            finish_goal(j, 1);
+            continue;
+        }
+        if (d < 0 || d >= 4) {
+            finish_goal(j, 0);
+            continue;
+        }
+        j->steps++;
+        j->walk.x -= dx[d];
+        j->walk.y -= dy[d];
     }
-    for (team = 0; team < 2; team++) {
-        enum { TARGET_MAX = MAX_GARAGES + MAX_CP + 1 };
-        Tile goal[TARGET_MAX];
-        const char *kind[TARGET_MAX];
-        int start = -1, goals = 0, open[TARGET_MAX] = {0}, flag_goal = -1;
-        for (i = 0; i < count[team]; i++) {
-            Tile t = garage[team][i];
-            if (!passable(m, t, team, 0)) {
-                char msg[40];
-                snprintf(msg, sizeof msg, "TEAM %d GARAGE %d EXIT BLOCKED", team + 1, i + 1);
-                issue(c, 1, t, msg);
-            } else if (start < 0) start = i;
-            else { goal[goals] = t; kind[goals++] = "GARAGE"; }
+    return j->complete;
+}
+unsigned map_check_visited(const MapCheckJob *j) { return j ? j->visited : 0; }
+void map_check_cancel(MapCheckJob *j) { free(j); }
+void map_check_playability(const Game *g, MapCheck *out, int legacy_mode) {
+    MapCheckJob *j = map_check_begin(g, out, legacy_mode);
+    if (j) {
+        while (!map_check_step(j, 4096)) {
         }
-        if (start < 0) continue;
-        if (mode == MAP_MODE_CONQUEST || mode == MAP_MODE_HARDPOINT) {
-            int16_t xs[MAX_CP], ys[MAX_CP];
-            int n = game_checkpoint_positions(g, xs, ys);
-            for (i = 0; i < n; i++) { goal[goals] = (Tile){xs[i], ys[i]}; kind[goals++] = "CHECKPOINT"; }
-        } else if (map_mode_has_flags(mode) && count[team ^ 1]) {
-            flag_goal = goals;
-            goal[goals] = flag[team ^ 1];
-            kind[goals++] = "ENEMY FLAG";
-        } else if (count[team ^ 1]) {
-            goal[goals] = garage[team ^ 1][0];
-            kind[goals++] = "ENEMY BASE";
-        }
-        flood(m, garage[team][start], team, 0);
-        if (perimeter_exits(m, &g->bases[team]) == 1)
-            issue(c, 0, garage[team][start], team ? "TEAM 2 HAS ONE OPEN EXIT" : "TEAM 1 HAS ONE OPEN EXIT");
-        for (i = 0; i < goals; i++) {
-            int radius = !strcmp(kind[i], "CHECKPOINT") ? CP_RADIUS - 1 : 0;
-            open[i] = route(m, c, goal[i], radius, team, 0);
-        }
-        for (i = 0; i < goals && open[i]; i++) {}
-        if (i == goals) continue;
-        flood(m, garage[team][start], team, 1);
-        for (i = 0; i < goals; i++) if (!open[i]) {
-            int radius = !strcmp(kind[i], "CHECKPOINT") ? CP_RADIUS - 1 : 0;
-            int reached = route(m, c, goal[i], radius, team, 1);
-            char msg[40];
-            if (reached && i == flag_goal && bunker[team ^ 1]) continue;
-            snprintf(msg, sizeof msg, "TEAM %d %s: %s", team + 1, kind[i], reached ? "BREACH" : "NO ROUTE");
-            issue(c, !reached, goal[i], msg);
-        }
+        map_check_cancel(j);
     }
 }

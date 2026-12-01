@@ -5,13 +5,24 @@
 #include "common/fx_budget.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "platform/sdl2/render.h"
 #include "platform/sdl2/surface_art.h"
 #include "platform/sdl2/ui.h"
 #include "platform/sdl2/fx.h"
 
-
-static SDL_Texture *radar_tex, *rocket_rack;
+static SDL_Texture *radar_tex, *rocket_rack, *editor_canvas;
+static int editor_canvas_w, editor_canvas_h;
+/* CPU backing is needed: streaming texture locks need not retain old pixels. */
+static struct {
+    SDL_Texture *texture;SDL_Renderer *renderer;
+    uint8_t types[MAP_H][MAP_W];Uint32 pixels[MAP_H][MAP_W];
+    int w,h,biome,bright,valid;unsigned uploads;
+} overview;
+static void free_overview(void) {
+    if(overview.texture)SDL_DestroyTexture(overview.texture);
+    memset(&overview,0,sizeof overview);
+}
 static int ground_fires = 1;
 void render_set_ground_fires(int on) { ground_fires = on; }
 
@@ -69,7 +80,12 @@ static void free_lights(void);
 
 void render_shutdown(void)
 {
+    if (editor_canvas)
+        SDL_DestroyTexture(editor_canvas);
+    editor_canvas = NULL;
+    editor_canvas_w = editor_canvas_h = 0;
     free_lights();
+    free_overview();
     if (radar_tex) SDL_DestroyTexture(radar_tex);
     if (rocket_rack) SDL_DestroyTexture(rocket_rack);
     radar_tex = NULL;
@@ -91,6 +107,9 @@ int render_connect_group(int type)
     switch (type) {
     case TILE_ROAD:     return 1;
     case TILE_WATER:    return 2;
+    case TILE_SHALLOW:  return 2;     /* (shallow and deep: one body of water, the shore on its outside) */
+    case TILE_BRIDGE:   return 2;     /* (the water runs on under a bridge) */
+    case TILE_WRECK:    return 2;
     case TILE_ICE:      return 7;
     case TILE_OIL:      return 8;
     case TILE_CRATER:   return 9;
@@ -132,6 +151,8 @@ static void bollard(SDL_Renderer *r, int x, int y)
     SDL_RenderDrawLine(r, x, y, x, y + 2);
 }
 
+static int high_contrast, reduced_flashes;
+void render_set_readability(int contrast, int flashes) { high_contrast = contrast != 0; reduced_flashes = flashes != 0; }
 static int sides_mode;                  /* 0 blue/red, 1 blue/orange with marks */
 
 void render_set_sides(int mode) { sides_mode = mode ? 1 : 0; }
@@ -150,6 +171,7 @@ void render_set_style_teams(const Style *st)
 
 Rgb render_side_rgb(int team)
 {
+    if (high_contrast && team != TEAM_INDEPENDENT) return team == TEAM_ENEMY ? (Rgb){255, 180, 40} : (Rgb){100, 205, 255};
     if (team == TEAM_INDEPENDENT) return (Rgb){ 210, 95, 240 };
     if (!sides_mode && style_teams) return style_team[team == TEAM_ENEMY];   /* (the world's: its tanks' colours) */
     if (team == TEAM_ENEMY) return sides_mode ? (Rgb){ 255, 150, 20 } : (Rgb){ 230, 40, 30 };
@@ -238,7 +260,8 @@ static void draw_ring_px(SDL_Renderer *r, int cx, int cy, int rad, int alpha)
 
 static int is_water(const Map *m, int tx, int ty)
 {
-    return tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H || m->type[ty][tx] == TILE_WATER;
+    return tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H || m->type[ty][tx] == TILE_WATER || m->type[ty][tx] == TILE_SHALLOW ||
+           m->type[ty][tx] == TILE_BRIDGE || m->type[ty][tx] == TILE_WRECK;
 }
 
 /* Living water, drawn over the water tiles every frame: deeper colour away
@@ -422,6 +445,8 @@ static void emit_lights(SDL_Renderer *r, const Game *g, int cam_x, int cam_y, in
                 if (tx < 0 || ty < 0 || ((tx + ty) & 1)) continue;
                 if (g->map.type[ty][tx] == TILE_WATER)
                     glow(r, (float)(tx * TILE_SIZE + 8 - cam_x), (float)(ty * TILE_SIZE + 8 - cam_y), 20, 200, 60, 255, 90);
+                else if (g->map.type[ty][tx] == TILE_SHALLOW && g->biome == BIOME_VOLCANIC)   /* (the crust: its seams) */
+                    glow(r, (float)(tx * TILE_SIZE + 8 - cam_x), (float)(ty * TILE_SIZE + 8 - cam_y), 12, 200, 60, 255, 40);
                 else if (g->map.type[ty][tx] == TILE_ROAD)
                     glow(r, (float)(tx * TILE_SIZE + 8 - cam_x), (float)(ty * TILE_SIZE + 8 - cam_y), 14, 60, 200, 255, 45);
             }
@@ -906,11 +931,133 @@ static void surface_tile(SDL_Renderer *r, int kind, int mask, SDL_Rect dst)
     }
 }
 
+/* Shallow water: the dry ground, the world's own water over it half seen through, joined to the deep
+ * water beside it (so a shore of it rings a lake with no edge between them). On Volcanic the lava,
+ * dimmed under a dark crust. Any world's art: nothing drawn for it alone. */
+static void shallow_tile(SDL_Renderer *r, const Style *style, int biome, int column, uint32_t hash, SDL_Rect dst)
+{
+    SDL_Rect ground = { (int)(hash & 15) * TILE_SIZE, TILE_SAND * TILE_SIZE, TILE_SIZE, TILE_SIZE };
+    SDL_Rect water = { column * TILE_SIZE, TILE_WATER * TILE_SIZE, TILE_SIZE, TILE_SIZE };
+    Uint8 previous;
+    SDL_BlendMode blend;
+    if (!style->tiles) return;
+    SDL_RenderCopy(r, style->tiles, &ground, &dst);
+    SDL_GetTextureAlphaMod(style->tiles, &previous);
+    SDL_GetTextureBlendMode(style->tiles, &blend);
+    SDL_SetTextureBlendMode(style->tiles, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(style->tiles, biome == BIOME_VOLCANIC ? 170 : 125);
+    SDL_RenderCopy(r, style->tiles, &water, &dst);
+    SDL_SetTextureAlphaMod(style->tiles, previous);
+    SDL_SetTextureBlendMode(style->tiles, blend);
+    if (biome == BIOME_VOLCANIC) {                       /* the crust: dark plates, a glow in the seams */
+        int k;
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, 34, 26, 24, 190);
+        for (k = 0; k < 4; k++) {
+            int px = (int)((hash >> (k * 4)) & 3), py = (int)((hash >> (k * 4 + 2)) & 3);
+            SDL_Rect plate = { dst.x + (k & 1) * dst.w / 2 + px * dst.w / 32, dst.y + (k >> 1) * dst.h / 2 + py * dst.h / 32,
+                               dst.w / 2 - dst.w / 8, dst.h / 2 - dst.h / 8 };
+            SDL_RenderFillRect(r, &plate);
+        }
+    } else {                                             /* lighter than the deep (the bed shows), a ripple or two */
+        SDL_Rect glint = { dst.x + (int)(hash >> 4 & 7) * dst.w / 16 + dst.w / 8, dst.y + (int)(hash >> 8 & 7) * dst.h / 16 + dst.h / 8,
+                           dst.w / 4, dst.h / 16 > 0 ? dst.h / 16 : 1 };
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, 235, 245, 225, 34);
+        SDL_RenderFillRect(r, &dst);
+        SDL_SetRenderDrawColor(r, 255, 255, 255, 60);
+        SDL_RenderFillRect(r, &glint);
+    }
+}
+
+/* A bridge's posts: two at each end, on the deck tile where it meets the bank (broken or whole). */
+static int bridge_tile_kind(int t) { return t == TILE_BRIDGE || t == TILE_WRECK; }
+static void bridge_posts(SDL_Renderer *r, const Game *g, int tx, int ty, SDL_Rect dst)
+{
+    static const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+    int k, u = dst.w / 16 > 0 ? dst.w / 16 : 1, p = 3 * u;
+    for (k = 0; k < 4; k++) {
+        int n = map_get(&g->map, tx + dx[k], ty + dy[k]), side, ox, oy;
+        if (bridge_tile_kind(n) || map_water_depth(n) == 2) continue;   /* (not a bank) */
+        for (side = 0; side < 2; side++) {
+            if (dx[k]) {                                 /* the bank west or east: posts top and bottom of that edge */
+                if (bridge_tile_kind(map_get(&g->map, tx, ty + (side ? 1 : -1)))) continue;
+                ox = dx[k] < 0 ? 0 : dst.w - p; oy = side ? dst.h - p : 0;
+            } else {
+                if (bridge_tile_kind(map_get(&g->map, tx + (side ? 1 : -1), ty))) continue;
+                oy = dy[k] < 0 ? 0 : dst.h - p; ox = side ? dst.w - p : 0;
+            }
+            SDL_SetRenderDrawColor(r, 34, 26, 20, 255);
+            SDL_RenderFillRect(r, &(SDL_Rect){ dst.x + ox, dst.y + oy, p, p });
+            SDL_SetRenderDrawColor(r, 170, 150, 110, 255);   /* (a cap catching the light) */
+            SDL_RenderFillRect(r, &(SDL_Rect){ dst.x + ox, dst.y + oy, p - u, u });
+        }
+    }
+}
+
+/* A broken bridge: the water, the stumps of its piles, a plank or two still hanging, and its posts. */
+static void wreck_tile(SDL_Renderer *r, const Style *style, const Game *g, int tx, int ty, SDL_Rect dst)
+{
+    SDL_Rect water = { tile_column(&g->map, tx, ty) * TILE_SIZE, TILE_WATER * TILE_SIZE, TILE_SIZE, TILE_SIZE };
+    int u = dst.w / 16 > 0 ? dst.w / 16 : 1, k;
+    uint32_t h = hash2((uint32_t)tx, (uint32_t)ty);
+    if (style->tiles) SDL_RenderCopy(r, style->tiles, &water, &dst);
+    SDL_SetRenderDrawColor(r, 52, 38, 26, 255);
+    for (k = 0; k < 4; k++)                              /* the piles, broken off at the water */
+        SDL_RenderFillRect(r, &(SDL_Rect){ dst.x + (k & 1 ? dst.w - 5 * u : 3 * u), dst.y + (k & 2 ? dst.h - 5 * u : 3 * u), 2 * u, 2 * u });
+    SDL_SetRenderDrawColor(r, 110, 80, 50, 255);         /* a plank, askew */
+    SDL_RenderFillRect(r, &(SDL_Rect){ dst.x + (int)(h & 3) * u + 3 * u, dst.y + (int)(h >> 4 & 7) * u + 3 * u, 6 * u, 2 * u });
+    bridge_posts(r, g, tx, ty, dst);
+}
+
+/* A bridge: the water under it, then a deck along its run with a rail down each side; scarred as it's hit.
+ * Timber in most worlds, iron plate on Volcanic and Sci-Fi. */
+static void bridge_tile(SDL_Renderer *r, const Style *style, const Game *g, int tx, int ty, SDL_Rect dst)
+{
+    SDL_Rect water = { tile_column(&g->map, tx, ty) * TILE_SIZE, TILE_WATER * TILE_SIZE, TILE_SIZE, TILE_SIZE };
+    int axis = map_bridge_axis(&g->map, tx, ty), metal = g->biome == BIOME_VOLCANIC || g->biome == BIOME_SCIFI;
+    int hp = g->map.hp[ty][tx], k, u = dst.w / 16 > 0 ? dst.w / 16 : 1;
+    int ew = axis == 1 || (!axis && (map_get(&g->map, tx - 1, ty) == TILE_BRIDGE || map_get(&g->map, tx + 1, ty) == TILE_BRIDGE));
+    int a = 2 * u * (map_get(&g->map, ew ? tx : tx - 1, ew ? ty - 1 : ty) != TILE_BRIDGE);   /* (inset only at its edges) */
+    int b = 2 * u * (map_get(&g->map, ew ? tx : tx + 1, ew ? ty + 1 : ty) != TILE_BRIDGE);
+    SDL_Rect deck = ew ? (SDL_Rect){ dst.x, dst.y + a, dst.w, dst.h - a - b } : (SDL_Rect){ dst.x + a, dst.y, dst.w - a - b, dst.h };
+    if (style->tiles) SDL_RenderCopy(r, style->tiles, &water, &dst);
+    if (metal) SDL_SetRenderDrawColor(r, 82, 78, 76, 255); else SDL_SetRenderDrawColor(r, 132, 96, 58, 255);
+    SDL_RenderFillRect(r, &deck);
+    if (metal) SDL_SetRenderDrawColor(r, 60, 56, 54, 255); else SDL_SetRenderDrawColor(r, 96, 68, 40, 255);
+    for (k = 1; k < 4; k++) {                            /* planks (or plate seams) across the run */
+        SDL_Rect seam = ew ? (SDL_Rect){ dst.x + k * dst.w / 4, deck.y, u, deck.h } : (SDL_Rect){ deck.x, dst.y + k * dst.h / 4, deck.w, u };
+        SDL_RenderFillRect(r, &seam);
+    }
+    SDL_SetRenderDrawColor(r, 40, 32, 26, 255);          /* the rails */
+    if (ew) {
+        if (map_get(&g->map, tx, ty - 1) != TILE_BRIDGE) SDL_RenderFillRect(r, &(SDL_Rect){ dst.x, deck.y, dst.w, u });
+        if (map_get(&g->map, tx, ty + 1) != TILE_BRIDGE) SDL_RenderFillRect(r, &(SDL_Rect){ dst.x, deck.y + deck.h - u, dst.w, u });
+    } else {
+        if (map_get(&g->map, tx - 1, ty) != TILE_BRIDGE) SDL_RenderFillRect(r, &(SDL_Rect){ deck.x, dst.y, u, dst.h });
+        if (map_get(&g->map, tx + 1, ty) != TILE_BRIDGE) SDL_RenderFillRect(r, &(SDL_Rect){ deck.x + deck.w - u, dst.y, u, dst.h });
+    }
+    bridge_posts(r, g, tx, ty, dst);
+    for (k = hp; k < tile_info[TILE_BRIDGE].hp; k++) {   /* the damage: holes, one more for each hit */
+        uint32_t h = hash2((uint32_t)tx * 31u + (uint32_t)k, (uint32_t)ty);
+        SDL_Rect hole = { deck.x + (int)(h % (uint32_t)(deck.w - 3 * u > 1 ? deck.w - 3 * u : 1)),
+                          deck.y + (int)((h >> 8) % (uint32_t)(deck.h - 3 * u > 1 ? deck.h - 3 * u : 1)), 3 * u, 3 * u };
+        SDL_SetRenderDrawColor(r, 20, 16, 14, 255);
+        SDL_RenderFillRect(r, &hole);
+    }
+}
+
 /* one ground tile at dst (the terrain under everything: what the view draws first) */
 static void ground_tile(SDL_Renderer *r, const Style *style, const Game *g, int tx, int ty, SDL_Rect dst)
 {
     int type = g->map.type[ty][tx], sid = g->map.sid[ty][tx];
-    if (type >= TILE_ICE && type <= TILE_CRATER) {
+    if (type == TILE_BRIDGE) {
+        bridge_tile(r, style, g, tx, ty, dst);
+    } else if (type == TILE_WRECK) {
+        wreck_tile(r, style, g, tx, ty, dst);
+    } else if (type == TILE_SHALLOW) {
+        shallow_tile(r, style, g->biome, tile_column(&g->map, tx, ty), hash2((uint32_t)tx, (uint32_t)ty), dst);
+    } else if (type >= TILE_ICE && type <= TILE_CRATER) {
         surface_tile(r, type - TILE_ICE, tile_column(&g->map, tx, ty), dst);
     } else if (sid && (struct_info[g->map.st[sid - 1].type].flags & SF_GATE) && type == TILE_BUILDING) {
         SDL_Rect src = { 15 * TILE_SIZE, TILE_ROAD * TILE_SIZE, TILE_SIZE, TILE_SIZE };
@@ -949,6 +1096,7 @@ static uint32_t chunk_sig(const Game *g, int cx, int cy)
                 sid = g->map.sid[y][x];
             }
             h = (h ^ (uint32_t)(t + 1)) * 16777619u;
+            if (t == TILE_BRIDGE) h = (h ^ (uint32_t)g->map.hp[y][x] << 12) * 16777619u;   /* (a bridge's damage shows) */
             if (sid) h = (h ^ (uint32_t)sid << 8 ^ g->map.st[sid - 1].type) * 16777619u;
         }
     return h;
@@ -1132,6 +1280,11 @@ void render_view(SDL_Renderer *r, const Theme *t, const Style *style, const Game
                 if (g->map.type[ty][tx] == TILE_WATER) {
                     int wx = tx * TILE_SIZE - cam_x, wy = ty * TILE_SIZE - cam_y;
                     if (!style->faithful) water_fx(r, &g->map, tx, ty, wx, wy, wt, style->water_fx);
+                    water_corners(r, style, &g->map, tx, ty, wx, wy);
+                } else if (g->map.type[ty][tx] == TILE_SHALLOW) {   /* the shallows: gentler, and the shore rounded */
+                    int wx = tx * TILE_SIZE - cam_x, wy = ty * TILE_SIZE - cam_y;
+                    if (!style->faithful && g->biome != BIOME_VOLCANIC && style->water_fx != WATER_ICE)
+                        water_fx(r, &g->map, tx, ty, wx, wy, wt, WATER_MURKY);
                     water_corners(r, style, &g->map, tx, ty, wx, wy);
                 }
     }
@@ -1557,6 +1710,37 @@ void render_view(SDL_Renderer *r, const Theme *t, const Style *style, const Game
     } else ui_screen_target(r);
 }
 
+int render_editor_zoom(SDL_Renderer *r, const Theme *t, const Style *st, const Game *g, const SDL_Rect *view,
+                       int pixels) {
+    int w = (view->w * TILE_SIZE + pixels - 1) / pixels, h = (view->h * TILE_SIZE + pixels - 1) / pixels;
+    if (!editor_canvas || w != editor_canvas_w || h != editor_canvas_h) {
+        if (editor_canvas)
+            SDL_DestroyTexture(editor_canvas);
+        editor_canvas = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, w, h);
+        editor_canvas_w = w;
+        editor_canvas_h = h;
+        if (!editor_canvas)
+            return -1;
+        SDL_SetTextureBlendMode(editor_canvas, SDL_BLENDMODE_NONE);
+        SDL_SetTextureScaleMode(editor_canvas, SDL_ScaleModeNearest);
+    }
+    if (SDL_SetRenderTarget(r, editor_canvas))
+        return -1;
+    SDL_RenderSetLogicalSize(r, 0, 0);
+    SDL_RenderSetScale(r, 1, 1);
+    SDL_RenderSetViewport(r, NULL);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderClear(r);
+    SDL_Rect area = {0, 0, w, h};
+    render_view(r, t, st, g, &area, 0, 256, -1);
+    ui_screen_target(r);
+    SDL_Rect dst = {view->x, view->y, w * pixels / TILE_SIZE, h * pixels / TILE_SIZE};
+    SDL_RenderSetClipRect(r, view);
+    SDL_RenderCopy(r, editor_canvas, NULL, &dst);
+    SDL_RenderSetClipRect(r, NULL);
+    return 0;
+}
+
 static void free_lights(void)
 {
     if (glow_tex) SDL_DestroyTexture(glow_tex);
@@ -1572,6 +1756,9 @@ static Uint32 radar_color(int type)
     switch (type) {
     case TILE_WALL:     return 0xFF363636u;
     case TILE_WATER:    return 0xFF101C38u;
+    case TILE_SHALLOW:  return 0xFF1C3050u;
+    case TILE_BRIDGE:   return 0xFF3C3022u;
+    case TILE_WRECK:    return 0xFF101C38u;
     case TILE_ICE:      return 0xFF859CAAu;
     case TILE_CRATER:   return 0xFF12121Au;
     case TILE_OIL:      return 0xFF282828u;
@@ -1612,7 +1799,7 @@ void render_draw_radar(SDL_Renderer *r, const Game *g, int tank, int x, int y, u
         for (rx = 0; rx < RADAR_SIZE; rx++) {
             int mx = ctx + rx - h;
             row[rx] = (mx < 0 || my < 0 || mx >= w || my >= ht)
-                    ? 0xFF101018u : radar_zoom == 2 ? 0xFF000000u :
+                    ? 0xFF101018u : (radar_zoom == 2 || high_contrast) ? 0xFF000000u :
                     g->map.sid[my][mx] && g->map.st[g->map.sid[my][mx] - 1].hp ? 0xFF888888u : radar_color(g->map.type[my][mx]);
         }
     }
@@ -1671,7 +1858,7 @@ void render_draw_radar(SDL_Renderer *r, const Game *g, int tank, int x, int y, u
         int bx = RXX(o->x), by = RYY(o->y);
         if (!o->active || o->out || o->respawn || bx < 1 || by < 1 || bx >= RADAR_SIZE - 1 || by >= RADAR_SIZE - 1) continue;
         if (i == tank && !ui_blink(800)) continue;      /* own blip blinks */
-        if (sides_mode && o->team == TEAM_ENEMY) {     /* (marks: an enemy is a cross) */
+        if ((sides_mode || high_contrast) && o->team == TEAM_ENEMY) {     /* (marks: an enemy is a cross) */
             Rgb ec = render_side_rgb(TEAM_ENEMY);
             ui_fill(r, x + bx - 1, y + by - 1, 1, 1, ec); ui_fill(r, x + bx + 1, y + by - 1, 1, 1, ec);
             ui_fill(r, x + bx, y + by, 1, 1, ec);
@@ -1834,6 +2021,14 @@ static Uint32 map_color(int type, int biome)
     case TILE_WATER:    return biome == BIOME_SCIFI ? 0xFF8C30A8u : biome == BIOME_VOLCANIC ? 0xFFF06010u   /* lava */
                              : biome == BIOME_WASTELAND ? 0xFF64B428u : biome == BIOME_MOON ? 0xFFA8C0D8u   /* toxic, crater ice */
                              : biome == BIOME_SWAMP ? 0xFF28463Au : 0xFF2E5CB0u;
+    case TILE_BRIDGE:   return biome == BIOME_VOLCANIC || biome == BIOME_SCIFI ? 0xFF524E4Cu : 0xFF84603Au;
+    case TILE_WRECK:    return 0xFF3A3A44u;
+    case TILE_SHALLOW: {                                 /* half the water, half the ground */
+        Uint32 w = map_color(TILE_WATER, biome), d = ground[biome < BIOME_COUNT ? biome : 0];
+        if (biome == BIOME_VOLCANIC) return 0xFF5A2E1Cu;  /* (the crust: dark, a little of the glow) */
+        return 0xFF000000u | ((((w >> 16 & 255) + (d >> 16 & 255)) / 2) << 16) |
+               ((((w >> 8 & 255) + (d >> 8 & 255)) / 2) << 8) | (((w & 255) + (d & 255)) / 2);
+    }
     case TILE_ROCK:     return 0xFF6E645Au;
     case TILE_CANOPY:   return 0xFF1E5A22u;   /* (the trees overhead: a deeper green) */
     case TILE_TREE:     return biome == BIOME_WINTER ? 0xFF2E5A3Eu : biome == BIOME_SCIFI ? 0xFF46B4E6u
@@ -1861,27 +2056,33 @@ void render_map_preview(SDL_Renderer *r, const Game *g, const SDL_Rect *view, ui
 void render_overview(SDL_Renderer *r, const Game *g, const SDL_Rect *view, uint32_t frame)
 {
     (void)frame;                                     /* blinking runs on the clock */
-    static SDL_Texture *tex;
-    void *pixels;
-    int pitch, x, y, i, side = view->w < view->h ? view->w : view->h;
-    SDL_Rect dst = { view->x + (view->w - side) / 2, view->y + (view->h - side) / 2, side, side };
-    if (!tex) {
-        tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MAP_W, MAP_H);
-        if (!tex) return;
-        SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest);
+    int x,y,i,first=MAP_H,last=-1,side=view->w<view->h?view->w:view->h;
+    SDL_Rect dst={view->x+(view->w-side)/2,view->y+(view->h-side)/2,side,side};
+    int w=g->map.w,h=g->map.h;
+    if(w<=0||h<=0||w>MAP_W||h>MAP_H)return;
+    if(overview.renderer && overview.renderer!=r)free_overview();
+    if(!overview.texture) {
+        overview.texture=SDL_CreateTexture(r,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,MAP_W,MAP_H);
+        if(!overview.texture)return;
+        overview.renderer=r;SDL_SetTextureScaleMode(overview.texture,SDL_ScaleModeNearest);
     }
-    ui_fill(r, view->x, view->y, view->w, view->h, (Rgb){ 16, 16, 24 });
-    if (SDL_LockTexture(tex, NULL, &pixels, &pitch) != 0) return;
-    for (y = 0; y < MAP_H; y++) {
-        Uint32 *row = (Uint32 *)((Uint8 *)pixels + y * pitch);
-        for (x = 0; x < MAP_W; x++)
-            row[x] = overview_bright ? map_color(g->map.type[y][x], g->biome) : radar_color(g->map.type[y][x]);
+    ui_fill(r,view->x,view->y,view->w,view->h,(Rgb){16,16,24});
+    if(overview.w!=w||overview.h!=h||overview.biome!=g->biome||overview.bright!=overview_bright)overview.valid=0;
+    /* Row comparisons catch destruction and editor changes, even when a Game
+     * is reinitialized in place. Only changed rows need conversion / upload. */
+    for(y=0;y<h;y++)if(!overview.valid||memcmp(overview.types[y],g->map.type[y],(size_t)w)) {
+        memcpy(overview.types[y],g->map.type[y],(size_t)w);
+        for(x=0;x<w;x++)overview.pixels[y][x]=overview_bright?map_color(g->map.type[y][x],g->biome):radar_color(g->map.type[y][x]);
+        if(y<first)first=y;
+        last=y;
     }
-    SDL_UnlockTexture(tex);
-    {   /* the map's own area, its whole side on the square */
-        SDL_Rect src = { 0, 0, g->map.w, g->map.h };
-        SDL_RenderCopy(r, tex, &src, &dst);
+    if(last>=0) {
+        SDL_Rect dirty={0,first,w,last-first+1};
+        if(SDL_UpdateTexture(overview.texture,&dirty,overview.pixels[first],sizeof overview.pixels[0])){overview.valid=0;return;}
+        overview.uploads++;
     }
+    overview.w=w;overview.h=h;overview.biome=g->biome;overview.bright=overview_bright;overview.valid=1;
+    {SDL_Rect src={0,0,w,h};SDL_RenderCopy(r,overview.texture,&src,&dst);}
 #define MX(v) (dst.x + (fx_to_int(v) >> TILE_SHIFT) * side / g->map.w)
 #define MY(v) (dst.y + (fx_to_int(v) >> TILE_SHIFT) * side / g->map.h)
     for (i = 0; i < 2 && !(g->extras & EXTRA_NOFLAGS) && !g->map.arena; i++) {   /* both flags (not in modes without, nor arenas) */
@@ -2031,10 +2232,70 @@ void render_weather(SDL_Renderer *ren, const SDL_Rect *v, uint32_t tick, int wea
                            v->x + (end_x < v->w ? end_x : v->w - 1),
                            v->y + (end_y < v->h ? end_y : v->h - 1));
     }
-    if (storm && flashes && weather_lightning(tick)) {
+    if (storm && flashes && !reduced_flashes && weather_lightning(tick)) {
         SDL_SetRenderDrawColor(ren, 210, 228, 255, 82);
         SDL_RenderFillRect(ren, v);
     }
     SDL_SetRenderDrawBlendMode(ren, old);
 }
 
+/* Shared atlas artwork for editor thumbnails and non-mutating placement ghosts. */
+void render_editor_art(SDL_Renderer *r, const Style *style, int tile, int structure, const SDL_Rect *dst,
+                       Uint8 alpha) {
+    SDL_Texture *texture = style->tiles;
+    SDL_Rect src = {0, tile * TILE_SIZE, TILE_SIZE, TILE_SIZE};
+    if (structure > ST_NONE && structure < ST_TYPE_COUNT && style->structures &&
+        !(struct_info[structure].flags & SF_GATE)) {
+        texture = style->structures;
+        src = (SDL_Rect){0, (structure - 1) * STRUCT_SLOT_H, struct_info[structure].w * TILE_SIZE,
+                         struct_info[structure].h * TILE_SIZE};
+    } else if (structure)
+        src = (SDL_Rect){0, TILE_WALL * TILE_SIZE, TILE_SIZE, TILE_SIZE};
+    else if (tile >= TILE_ICE && tile <= TILE_CRATER) {
+        surface_tile(r, tile - TILE_ICE, 0, *dst);
+        return;
+    } else if (tile == TILE_SHALLOW) {
+        shallow_tile(r, style, style->biome, 0, 5, *dst);
+        return;
+    } else if (tile == TILE_WRECK) {                     /* (the palette's: water, a broken pile or two) */
+        SDL_Rect water = { 0, TILE_WATER * TILE_SIZE, TILE_SIZE, TILE_SIZE };
+        if (texture) SDL_RenderCopy(r, texture, &water, dst);
+        SDL_SetRenderDrawColor(r, 110, 80, 50, alpha);
+        SDL_RenderFillRect(r, &(SDL_Rect){ dst->x + dst->w / 5, dst->y + dst->h / 3, dst->w / 2, dst->h / 6 });
+        SDL_RenderFillRect(r, &(SDL_Rect){ dst->x + dst->w / 2, dst->y + dst->h / 2 + 2, dst->w / 3, dst->h / 6 });
+        return;
+    } else if (tile == TILE_BRIDGE) {                    /* (the palette's: a little deck over water) */
+        SDL_Rect water = { 0, TILE_WATER * TILE_SIZE, TILE_SIZE, TILE_SIZE }, deck = { dst->x, dst->y + dst->h / 4, dst->w, dst->h / 2 };
+        if (texture) SDL_RenderCopy(r, texture, &water, dst);
+        SDL_SetRenderDrawColor(r, 132, 96, 58, alpha);
+        SDL_RenderFillRect(r, &deck);
+        return;
+    } else if (tile == TILE_ROAD)
+        src.x = 15 * TILE_SIZE;
+    if (!texture)
+        return;
+    Uint8 previous;
+    SDL_BlendMode blend;
+    SDL_GetTextureAlphaMod(texture, &previous);
+    SDL_GetTextureBlendMode(texture, &blend);
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(texture, alpha);
+    SDL_RenderCopy(r, texture, &src, dst);
+    SDL_SetTextureAlphaMod(texture, previous);
+    SDL_SetTextureBlendMode(texture, blend);
+    if (structure > 0 && structure < ST_TYPE_COUNT && (struct_info[structure].flags & SF_TURRET) &&
+        style->turrets) {
+        int row = turret_row(structure);
+        if (row >= 0) {
+            SDL_Rect head = {16 * THEME_TANK_CELL, row * THEME_TANK_CELL, THEME_TANK_CELL, THEME_TANK_CELL};
+            texture = style->turrets;
+            SDL_GetTextureAlphaMod(texture, &previous);
+            SDL_GetTextureBlendMode(texture, &blend);
+            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureAlphaMod(texture, alpha);
+            SDL_RenderCopy(r, texture, &head, dst);
+            SDL_SetTextureAlphaMod(texture, previous);
+            SDL_SetTextureBlendMode(texture, blend);
+        }
+    }
+}

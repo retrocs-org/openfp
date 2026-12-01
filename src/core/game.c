@@ -38,6 +38,17 @@ const TankStats *world_tank_stats(int biome, TankClass cls)
            biome == BIOME_MOON ? &moon_tanks[cls] : &tank_stats[cls];
 }
 
+int tank_weapon_damage(int pick) { return pick == TANK_RHINO ? 18 : 10; }
+int tank_weapon_reload(int biome, int pick)
+{
+    return pick == TANK_RHINO ? 34 : world_tank_stats(biome, (TankClass)tank_chassis(pick))->reload;
+}
+int tank_fire_rate(int biome, int pick)
+{
+    int reload = tank_weapon_reload(biome, pick);
+    return (TICK_RATE * 10 + reload / 2) / reload;
+}
+
 const PropInfo prop_info[PROP_KINDS] = {
     /*                 name         half_w   half_l   hp pts blast crew */
     [PROP_TRUCK]     = { "truck",     FX(5),   FX(11),  3, 10,  90, 2 },
@@ -49,13 +60,12 @@ const PropInfo prop_info[PROP_KINDS] = {
 };
 
 static const uint8_t destroy_score[TILE_COUNT] = {
-    [TILE_TREE] = 5, [TILE_WALL] = 10, [TILE_BUILDING] = 50,
+    [TILE_TREE] = 5, [TILE_WALL] = 10, [TILE_BUILDING] = 50, [TILE_BRIDGE] = 10,
 };
 
 #define SHOT_SPEED   FX(4)
 #define SHOT_TTL     45            /* ticks, ~180 px range */
 #define NOSE_DIST    FX(11)
-#define TANK_SHOT_DAMAGE 10
 #define HIT_RADIUS   FX(7)
 
 /* gun turrets: how far they see, how fast they turn and shoot, how well
@@ -81,6 +91,24 @@ static const TurretInfo turret_info[ST_TYPE_COUNT] = {
     [ST_T_HEAVY]  = { FX(240), 75, FX(5),           8, 0x0180, SHOT_HEAVY,  50, FX(15), 0x00A0, 1, 0 },
     [ST_T_MORTAR] = { FX(260),120, FX(3),           7, 0x0200, SHOT_MORTAR,  0, FX(6),  0x0000, 1, 0 },
 };
+
+int game_turret_specs(int type, TurretSpecs *out) {
+    if (!out)
+        return 0;
+    memset(out, 0, sizeof *out);
+    if (type <= ST_NONE || type >= ST_TYPE_COUNT || !(struct_info[type].flags & SF_TURRET))
+        return 0;
+    const TurretInfo *t = &turret_info[type];
+    out->damage = t->damage;
+    out->range_px = fx_to_int(t->range);
+    out->reload_ticks = t->reload;
+    out->burst = t->burst;
+    out->burst_gap = t->burst_gap;
+    out->salvo = type == ST_T_ROCKET ? 2 : 1;
+    int cycle = t->reload + (t->burst - 1) * t->burst_gap;
+    out->rpm = cycle ? TICK_RATE * 60 * t->burst * out->salvo / cycle : 0;
+    return 1;
+}
 
 #define MORTAR_SPLASH FX(22)
 
@@ -661,7 +689,7 @@ void game_set_tank_class(Game *g, int idx, TankClass cls)
 
 static Effect *spawn_effect_ex(Game *g, EffectKind kind, fx x, fx y, int delay, int size, angle16 dir)
 {
-    static const uint8_t life[EFF_KINDS] = { 8, 26, 10, 44, 5, 10, 6, 20 };
+    static const uint8_t life[EFF_KINDS] = { 8, 26, 10, 44, 5, 10, 6, 20, 40 };
     int i;
     for (i = 0; i < MAX_EFFECTS; i++) {
         Effect *e = &g->effects[i];
@@ -734,6 +762,7 @@ static void fire(Game *g, fx x, fx y, angle16 a, fx speed, int ttl, int kind, in
     sh->target = (uint8_t)target;
     sh->life = (uint16_t)ttl;
     sh->active = 1;
+    if(owner>=0&&owner<g->num_tanks)g->tanks[owner].shots_fired++;
     {
         Effect *e = spawn_effect_ex(g, EFF_MUZZLE, x, y, 0,
                                     kind == SHOT_HEAVY ? 200 : kind == SHOT_BULLET ? 40 : 110, a);
@@ -766,11 +795,82 @@ static void jug_boost(Game *g, Tank *t)              /* it becomes the Warlord: 
     t->mines = 0;
 }
 
+static void tank_lost(Game *g, Tank *t);
 static void tank_destroyed(Game *g, Tank *t)
 {
     spawn_effect_ex(g, EFF_BLAST, t->x, t->y, 0, 150, t->angle);
     spawn_effect_ex(g, EFF_EXPLOSION, t->x + FX(5), t->y - FX(3), 4, 80, 0);
     spawn_effect_ex(g, EFF_EXPLOSION, t->x - FX(4), t->y + FX(4), 8, 80, 0);
+    tank_lost(g, t);
+}
+
+
+/* into deep water (a map where it sinks): no blast, a splash; a tank lost all the same.
+ * A flag it carried can't lie on the bottom: it goes home. */
+static void tank_sank(Game *g, Tank *t)
+{
+    int carried = t->has_flag;
+    Flag *f = &g->flags[1 - (t->team & 1)];
+    spawn_effect_ex(g, EFF_SPLASH, t->x, t->y, 0, 160, t->angle);
+    tank_lost(g, t);
+    if (carried && f->state == FLAG_GROUND) { f->x = f->home_x; f->y = f->home_y; }
+    t->msg = MSG_SANK; t->msg_t = 150;
+}
+
+/* A bridge tile gone: a wreck in deep water (open water where bridges stay broken), and whatever was on
+ * it goes in (on any map: it sinks). */
+static void bridge_fell(Game *g, int tx, int ty)
+{
+    fx x0 = FX(tx * TILE_SIZE), y0 = FX(ty * TILE_SIZE), x1 = x0 + FX(TILE_SIZE), y1 = y0 + FX(TILE_SIZE);
+    int i;
+    if (g->map.bridges_fixed) map_set(&g->map, tx, ty, TILE_WATER);   /* (no rebuilding it: open water) */
+    spawn_effect_ex(g, EFF_SPLASH, x0 + FX(TILE_SIZE / 2), y0 + FX(TILE_SIZE / 2), 0, 120, 0);
+    for (i = 0; i < g->num_tanks; i++) {
+        Tank *t = &g->tanks[i];
+        if (!t->active || t->respawn) continue;
+        if (t->x + TANK_HALF > x0 && t->x - TANK_HALF < x1 && t->y + TANK_HALF > y0 && t->y - TANK_HALF < y1)
+            tank_sank(g, t);
+    }
+    for (i = 0; i < MAX_MEN; i++) {                      /* (men on it: swept away) */
+        Man *m = &g->men[i];
+        if (m->kind != MAN_NONE && m->x >= x0 && m->x < x1 && m->y >= y0 && m->y < y1) m->kind = MAN_NONE;
+    }
+}
+
+/* Does this shot strike the bridge tile it is over? Only from the side: across the deck, not along it,
+ * and only a tank's (guns don't level terrain). */
+static int bridge_struck(const Game *g, const Shot *s, int tx, int ty)
+{
+    int axis = map_bridge_axis(&g->map, tx, ty);
+    fx ax = s->vx < 0 ? -s->vx : s->vx, ay = s->vy < 0 ? -s->vy : s->vy;
+    if (s->owner >= g->num_tanks || !axis) return 0;
+    return axis == 1 ? ay > ax : ax > ay;
+}
+
+/* Rebuilding a broken bridge: a tank standing still at its end (on the bank by its posts, or on the
+ * deck where the gap starts) rebuilds the broken tile beside it, one tile every three seconds, and so
+ * on across the gap. Not where the map says bridges stay broken. */
+#define BRIDGE_REPAIR_TICKS (3 * TICK_RATE)
+static void bridge_repair(Game *g, Tank *t, InputBits in)
+{
+    static const int dx[4] = { 0, 1, 0, -1 }, dy[4] = { -1, 0, 1, 0 };
+    int tx = fx_to_int(t->x) >> TILE_SHIFT, ty = fx_to_int(t->y) >> TILE_SHIFT, k;
+    if (!g->enhanced_rules || g->map.bridges_fixed || t->speed || (in & (IN_UP | IN_DOWN)) ||
+        map_water_depth(map_get(&g->map, tx, ty)) == 2) { t->repair = 0; return; }
+    for (k = 0; k < 4; k++)
+        if (map_get(&g->map, tx + dx[k], ty + dy[k]) == TILE_WRECK) break;
+    if (k == 4) { t->repair = 0; return; }
+    if (t->repair == 0) { t->msg = MSG_REPAIR; t->msg_t = 60; }
+    else if (t->msg == MSG_REPAIR && t->msg_t < 10) t->msg_t = 60;   /* (the message stays while it works) */
+    if (++t->repair < BRIDGE_REPAIR_TICKS) return;
+    map_set(&g->map, tx + dx[k], ty + dy[k], TILE_BRIDGE);
+    spawn_effect_ex(g, EFF_PUFF, FX((tx + dx[k]) * TILE_SIZE + TILE_SIZE / 2), FX((ty + dy[k]) * TILE_SIZE + TILE_SIZE / 2), 0, 0, 0);
+    t->repair = 0;
+    t->msg = MSG_REPAIRED; t->msg_t = 90;
+}
+
+static void tank_lost(Game *g, Tank *t)
+{
     if (is_jug(g, t)) {                                  /* a Warlord down: the other side scores; the next of ours takes it on */
         int side = t->team & 1, idx = (int)(t - g->tanks), k;
         if (g->jug_score[1 - side] < 255) g->jug_score[1 - side]++;
@@ -825,6 +925,15 @@ static int spares(const Game *g, const Shot *s, int i)
     return g->tanks[i].team == s->team;
 }
 
+/* Telemetry never changes armour, scores, RNG or checksums. Damage is actual
+ * armour removed from enemy tanks; accuracy counts tank hits, not terrain. */
+static void report_hit(Game *g,const Shot *s,const Tank *target,int damage,int first){
+    if(s->owner>=g->num_tanks)return;
+    Tank *owner=&g->tanks[s->owner];
+    if(owner==target)return;
+    owner->damage_dealt+=(unsigned)(damage<target->armor?damage:target->armor);
+    if(first)owner->shots_hit++;
+}
 static int hit_tank(Game *g, Shot *s)
 {
     int i;
@@ -834,6 +943,7 @@ static int hit_tank(Game *g, Shot *s)
             continue;
         if (fx_abs(s->x - t->x) < HIT_RADIUS && fx_abs(s->y - t->y) < HIT_RADIUS) {
             spawn_effect_ex(g, EFF_SPARK, s->x, s->y, 0, s->damage * 10, fx_atan2(s->vx, s->vy));
+            report_hit(g,s,t,taken(g,t,s->damage),1);
             if (t->armor > taken(g, t, s->damage)) {
                 t->armor = (uint8_t)(t->armor - taken(g, t, s->damage));
             } else {
@@ -1049,8 +1159,13 @@ static void shots_update(Game *g, const PropIndex *index)
         s->y += s->vy;
         if (s->kind == SHOT_MORTAR) {                     /* arcs over everything, lands, bursts */
             if (--s->ttl == 0) {
-                int j;
+                int j,hit_reported=0;
                 spawn_effect_ex(g, EFF_EXPLOSION, s->x, s->y, 0, 110, 0);
+                {   /* (a bridge under it takes the burst) */
+                    int bx = fx_to_int(s->x) >> TILE_SHIFT, by = fx_to_int(s->y) >> TILE_SHIFT;
+                    if (map_get(&g->map, bx, by) == TILE_BRIDGE && map_damage(&g->map, bx, by, 2, NULL) == DMG_TILE)
+                        bridge_fell(g, bx, by);
+                }
                 for (j = 0; j < g->num_tanks; j++) {
                     Tank *t = &g->tanks[j];
                     fx d;
@@ -1058,6 +1173,7 @@ static void shots_update(Game *g, const PropIndex *index)
                     d = dist_fx(t->x, t->y, s->x, s->y);
                     if (d < MORTAR_SPLASH) {
                         int dmg = taken(g, t, d < MORTAR_SPLASH / 2 ? s->damage : s->damage / 2);
+                        report_hit(g,s,t,dmg,!hit_reported);hit_reported=1;
                         if (t->armor > dmg) t->armor = (uint8_t)(t->armor - dmg);
                         else tank_destroyed(g, t);
                     }
@@ -1075,6 +1191,17 @@ static void shots_update(Game *g, const PropIndex *index)
         tt = map_get(&g->map, tx, ty);
         sid = (tx >= 0 && ty >= 0 && tx < g->map.w && ty < g->map.h) ? g->map.sid[ty][tx] : 0;
 
+        if (tt == TILE_BRIDGE && bridge_struck(g, s, tx, ty)) {   /* a bridge, hit from the side */
+            int heavy = s->kind == SHOT_HEAVY || s->kind == SHOT_ROCKET;
+            if (map_damage(&g->map, tx, ty, heavy ? 2 : 1, NULL) == DMG_TILE) {
+                g->tanks[s->owner].score += destroy_score[TILE_BRIDGE];
+                spawn_effect_ex(g, EFF_EXPLOSION, FX(tx * TILE_SIZE + TILE_SIZE / 2), FX(ty * TILE_SIZE + TILE_SIZE / 2), 0, 90, 0);
+                bridge_fell(g, tx, ty);
+            } else
+                spawn_effect_ex(g, EFF_HIT, s->x, s->y, 0, s->damage * 8, fx_atan2(s->vx, s->vy));
+            s->active = 0;
+            continue;
+        }
         if ((tile_info[tt].flags & TF_BLOCKS_SHOT) && !(sid && sid == s->src_sid)) {
             int sidx = -1, r = DMG_NONE;
             /* our own guns never hit our buildings, but a tank may knock down
@@ -1104,6 +1231,9 @@ static void shots_update(Game *g, const PropIndex *index)
             continue;
         }
         if (--s->ttl == 0) {
+            if (s->kind == SHOT_ROCKET && tt == TILE_BRIDGE && s->owner < g->num_tanks &&   /* (a rocket bursting on a deck) */
+                map_damage(&g->map, tx, ty, 2, NULL) == DMG_TILE)
+                bridge_fell(g, tx, ty);
             if (s->kind == SHOT_ROCKET)
                 spawn_effect_ex(g, EFF_EXPLOSION, s->x, s->y, 0, 60, 0);
             else
@@ -1117,7 +1247,7 @@ static void shots_update(Game *g, const PropIndex *index)
 
 /* can a shot get from (ax,ay) to (bx,by)? Walls, buildings, rocks and bushes
  * block it; the shooter's own structure doesn't */
-static int clear_shot(const Game *g, fx ax, fx ay, fx bx, fx by, int own_sid)
+static int clear_shot_map(const Map *m, fx ax, fx ay, fx bx, fx by, int own_sid)
 {
     fx d = dist_fx(ax, ay, bx, by);
     int steps = fx_to_int(d) / 6 + 1, k;
@@ -1144,12 +1274,45 @@ static int clear_shot(const Game *g, fx ax, fx ay, fx bx, fx by, int own_sid)
         if (err_y >= steps) { y += carry_y; err_y -= steps; }
         tx = fx_to_int(x) >> TILE_SHIFT;
         ty = fx_to_int(y) >> TILE_SHIFT;
-        tt = map_get(&g->map, tx, ty);
+        tt = map_get(m, tx, ty);
         if ((tile_info[tt].flags & TF_BLOCKS_SHOT) &&
-            !(own_sid && tx >= 0 && ty >= 0 && tx < g->map.w && ty < g->map.h && g->map.sid[ty][tx] == own_sid))
+            !(own_sid && tx >= 0 && ty >= 0 && tx < m->w && ty < m->h && m->sid[ty][tx] == own_sid))
             return 0;
     }
     return 1;
+}
+static int clear_shot(const Game *g, fx ax, fx ay, fx bx, fx by, int own_sid)
+{
+    return clear_shot_map(&g->map, ax, ay, bx, by, own_sid);
+}
+
+int game_turret_threat(const Map *m, int idx, int tx, int ty)
+{   /* the same tests turrets_update makes, for a tank sitting at the middle of the tile */
+    const Structure *st;
+    const StructInfo *si;
+    const TurretInfo *ti;
+    fx cx, cy, x, y, dx, dy, d;
+    if (!m || idx < 0 || idx >= m->num_st || tx < 0 || ty < 0 || tx >= m->w || ty >= m->h) return 0;
+    st = &m->st[idx];
+    if (st->type <= ST_NONE || st->type >= ST_TYPE_COUNT || st->hp == 0) return 0;
+    si = &struct_info[st->type];
+    if (!(si->flags & SF_TURRET) || m->sid[st->y][st->x] != idx + 1) return 0;
+    ti = &turret_info[st->type];
+    cx = FX(st->x * TILE_SIZE + si->w * TILE_SIZE / 2);
+    cy = FX(st->y * TILE_SIZE + si->h * TILE_SIZE / 2);
+    x = FX(tx * TILE_SIZE + TILE_SIZE / 2);
+    y = FX(ty * TILE_SIZE + TILE_SIZE / 2);
+    dx = fx_abs(x - cx);
+    dy = fx_abs(y - cy);
+    d = dx > dy ? dx + dy / 2 : dy + dx / 2;
+    if (d >= ti->range) return 0;
+    if (ti->kind != SHOT_MORTAR && !clear_shot_map(m, cx, cy, x, y, idx + 1)) return 0;
+    if (ti->kind == SHOT_MORTAR) return 2;              /* (lobbed: it fires at any angle) */
+    {
+        angle16 exact = fx_atan2(x - cx, y - cy), want = (angle16)((exact + 0x1000) & 0xE000);
+        int16_t off = (int16_t)(exact - want);
+        return off > -0x0900 && off < 0x0900 ? 2 : 1;
+    }
 }
 
 static void turrets_update(Game *g)
@@ -1251,10 +1414,10 @@ static int prop_hit(const Prop *p, fx x, fx y, fx pad)
     return fx_abs(along) < half_l && fx_abs(across) < half_w;
 }
 
-static int path_blocked(const Game *g, const PropIndex *index, fx x, fx y, fx half, int team)
+static int path_blocked(const Game *g, const PropIndex *index, fx x, fx y, fx half, int team, int wade)
 {
     int column, end = prop_column(x + FX(32));
-    if (map_box_solid_for_team(&g->map, x, y, half, team)) return 1;
+    if (wade ? map_box_solid_wading(&g->map, x, y, half, team) : map_box_solid_for_team(&g->map, x, y, half, team)) return 1;
     for (column = prop_column(x - FX(32)); column <= end; column++) {
         int id;
         for (id = index->head[column]; id; id = index->next[id - 1]) {
@@ -1355,7 +1518,10 @@ static void tank_services(Game *g, int idx, InputBits in)
     }
 
     if (t->mine_cd) t->mine_cd--;
-    if ((in & IN_MINE) && !t->mine_cd && t->mines) {           /* drop a mine behind us */
+    if ((in & IN_MINE) && !t->mine_cd && t->mines &&           /* drop a mine behind us (not into water) */
+        !(g->enhanced_rules && map_water_depth(map_get(&g->map,
+            fx_to_int(t->x - fx_mul(FX(10), fx_sin(t->angle))) >> TILE_SHIFT,
+            fx_to_int(t->y + fx_mul(FX(10), fx_cos(t->angle))) >> TILE_SHIFT)))) {
         for (i = 0; i < MAX_MINES; i++)
             if (!g->mines[i].active) {
                 Mine *m = &g->mines[i];
@@ -1391,6 +1557,7 @@ static void tank_services(Game *g, int idx, InputBits in)
     if (t->has_flag && home && g->winner < 0) {                 /* brought it home: victory */
         g->winner = (int8_t)t->team;
         t->score += 1000;
+        t->flags_captured++;
         say(t, MSG_WIN);
         for (i = 0; i < g->num_tanks; i++)
             if (g->tanks[i].team != t->team) say(&g->tanks[i], MSG_LOST);
@@ -1434,13 +1601,22 @@ static void tank_update(Game *g, const PropIndex *index, int idx, InputBits in)
     int blocked = 0, moving_axes = 0;
     int surface = map_get(&g->map, fx_to_int(t->x) >> TILE_SHIFT, fx_to_int(t->y) >> TILE_SHIFT);
     int slippery = g->enhanced_rules && (surface == TILE_ICE || surface == TILE_OIL);
-    fx accel = slippery ? st->accel / 4 : st->accel;
+    int wading = g->enhanced_rules && surface == TILE_SHALLOW;           /* a ford: slow, soft going */
+    int sinks = g->water_sinks;                          /* deep water: in, and under */
+    fx accel = slippery ? st->accel / 4 : wading ? st->accel / 2 : st->accel;
     if (t->boost_ticks) { t->boost_ticks--; max_fwd = max_fwd * 5 / 4; max_rev = max_rev * 5 / 4; }
     if (t->rapid_ticks) t->rapid_ticks--;
     if (is_jug(g, t)) { max_fwd = max_fwd * 5 / 4; max_rev = max_rev * 5 / 4; }   /* (a Warlord: faster) */
     if (g->relaxed_pace) {
         max_fwd = max_fwd * 7 / 8;
         max_rev = max_rev * 7 / 8;
+    }
+    if (wading) {                                        /* shallow water (on Volcanic, a cooling crust) */
+        max_fwd = max_fwd * 3 / 5;
+        max_rev = max_rev * 3 / 5;
+        if (g->biome == BIOME_VOLCANIC && t->active && !t->respawn && t->armor > 1 &&
+            (g->tick + (uint32_t)idx * 13u) % (4 * TICK_RATE) == 0)
+            t->armor--;                                  /* the crust is still hot: it wears at you (never the last of it) */
     }
     if (g->weather == WEATHER_STORM || g->biome == BIOME_SWAMP) {   /* a storm, or the swamp's mud: open ground is heavy going */
         int tx = (int)(t->x >> 20), ty = (int)(t->y >> 20);   /* (16 px tiles, Q16.16) */
@@ -1510,18 +1686,26 @@ static void tank_update(Game *g, const PropIndex *index, int idx, InputBits in)
             dx = t->drift_x; dy = t->drift_y;
         } else { t->drift_x = dx; t->drift_y = dy; }
     }
-    if (dx) {
-        moving_axes++;
-        if (!path_blocked(g, index, t->x + dx, t->y, TANK_HALF, t->team)) t->x += dx;
-        else { blocked++; t->drift_x = 0; }
+    {
+        int wade = sinks && !t->ai;                      /* (the computer's tanks keep out of the deep) */
+        if (dx) {
+            moving_axes++;
+            if (!path_blocked(g, index, t->x + dx, t->y, TANK_HALF, t->team, wade)) t->x += dx;
+            else { blocked++; t->drift_x = 0; }
+        }
+        if (dy) {
+            moving_axes++;
+            if (!path_blocked(g, index, t->x, t->y + dy, TANK_HALF, t->team, wade)) t->y += dy;
+            else { blocked++; t->drift_y = 0; }
+        }
     }
-    if (dy) {
-        moving_axes++;
-        if (!path_blocked(g, index, t->x, t->y + dy, TANK_HALF, t->team)) t->y += dy;
-        else { blocked++; t->drift_y = 0; }
+    if (sinks && map_water_depth(map_get(&g->map, fx_to_int(t->x) >> TILE_SHIFT, fx_to_int(t->y) >> TILE_SHIFT)) == 2) {
+        tank_sank(g, t);                                 /* the middle of the tank over deep water: under it goes */
+        return;
     }
     if (blocked && blocked == moving_axes) { t->speed = 0; t->drift_x = t->drift_y = 0; }
     else if (blocked)                      t->speed -= t->speed / 8;
+    bridge_repair(g, t, in);
     if (t->speed) {                                   /* bushes go flat under the tracks */
         int x0 = fx_to_int(t->x - TANK_HALF) >> TILE_SHIFT, x1 = fx_to_int(t->x + TANK_HALF - 1) >> TILE_SHIFT;
         int y0 = fx_to_int(t->y - TANK_HALF) >> TILE_SHIFT, y1 = fx_to_int(t->y + TANK_HALF - 1) >> TILE_SHIFT;
@@ -1535,12 +1719,12 @@ static void tank_update(Game *g, const PropIndex *index, int idx, InputBits in)
     if (t->reload) t->reload--;
     if ((in & IN_FIRE) && !t->reload) {
         int rocket = t->rocket_launcher;
-        int reload = rocket ? 34 : st->reload;
+        int reload = tank_weapon_reload(g->vehicle_world, rocket ? TANK_RHINO : t->cls);
         if (t->rapid_ticks) reload = (reload + 1) / 2;
         fire(g, t->x + fx_mul(NOSE_DIST, fx_sin(t->angle)), t->y - fx_mul(NOSE_DIST, fx_cos(t->angle)),
              t->angle, rocket ? FX(3) : SHOT_SPEED,
              rocket ? 62 : g->vehicle_world == BIOME_MOON ? 56 : SHOT_TTL,
-             rocket ? SHOT_ROCKET : SHOT_SHELL, rocket ? 18 : TANK_SHOT_DAMAGE, t->team, idx, 0, 255);
+             rocket ? SHOT_ROCKET : SHOT_SHELL, tank_weapon_damage(rocket ? TANK_RHINO : t->cls), t->team, idx, 0, 255);
         t->reload = (uint8_t)(is_jug(g, t) ? reload / 2 : reload);   /* (a Warlord: twice as fast) */
     }
     tank_services(g, idx, in);
@@ -1939,7 +2123,15 @@ static void hardpoint_update(Game *g)
         const Tank *t = &g->tanks[i];
         if (t->active && !t->respawn && dist_fx(t->x, t->y, px, py) < FX(CP_RADIUS * TILE_SIZE)) on[t->team & 1] = 1;
     }
-    if (on[0] != on[1]) g->hp_score[on[0] ? 0 : 1]++;
+    if (on[0] != on[1]) {
+        int team = on[0] ? 0 : 1;
+        g->hp_score[team]++;
+        for (i = 0; i < g->num_tanks; i++) {
+            Tank *t = &g->tanks[i];
+            if (t->active && !t->respawn && (t->team & 1) == team &&
+                dist_fx(t->x, t->y, px, py) < FX(CP_RADIUS * TILE_SIZE)) t->objective_ticks += TICK_RATE;
+        }
+    }
 }
 
 /* kill confirmed: a tag a foe drives over is a kill confirmed; its own side's, denied; old ones go */
@@ -2041,12 +2233,19 @@ static void conquest_update(Game *g)
             if (t->active && !t->respawn && dist_fx(t->x, t->y, cx, cy) < FX(CP_RADIUS * TILE_SIZE)) on[t->team & 1] = 1;
         }
         if (on[0] != on[1]) {                            /* one side alone on it: towards them */
-            int step = on[0] ? 1 : -1;
+            int step = on[0] ? 1 : -1, before = g->cp_take[i], captured = -1;
             g->cp_take[i] = (int16_t)(g->cp_take[i] + step);
             if (g->cp_take[i] > CP_TAKE) g->cp_take[i] = CP_TAKE;
             if (g->cp_take[i] < -CP_TAKE) g->cp_take[i] = -CP_TAKE;
-            if (g->cp_take[i] == CP_TAKE && g->cp_owner[i] != TEAM_PLAYER) { g->cp_owner[i] = TEAM_PLAYER; spawn_effect(g, EFF_CHEER, cx, cy); }
-            if (g->cp_take[i] == -CP_TAKE && g->cp_owner[i] != TEAM_ENEMY) { g->cp_owner[i] = TEAM_ENEMY; spawn_effect(g, EFF_CHEER, cx, cy); }
+            if (g->cp_take[i] == CP_TAKE && g->cp_owner[i] != TEAM_PLAYER) { captured = TEAM_PLAYER; g->cp_owner[i] = TEAM_PLAYER; spawn_effect(g, EFF_CHEER, cx, cy); }
+            if (g->cp_take[i] == -CP_TAKE && g->cp_owner[i] != TEAM_ENEMY) { captured = TEAM_ENEMY; g->cp_owner[i] = TEAM_ENEMY; spawn_effect(g, EFF_CHEER, cx, cy); }
+            for (k = 0; k < g->num_tanks; k++) {
+                Tank *t = &g->tanks[k];
+                if (!t->active || t->respawn || (t->team & 1) != (on[0] ? 0 : 1) ||
+                    dist_fx(t->x, t->y, cx, cy) >= FX(CP_RADIUS * TILE_SIZE)) continue;
+                if (before != g->cp_take[i]) t->objective_ticks++;
+                if (captured == (t->team & 1)) t->cp_captures++;
+            }
             if (g->cp_owner[i] == TEAM_PLAYER && g->cp_take[i] <= 0) g->cp_owner[i] = -1;   /* (taken back to nobody's) */
             if (g->cp_owner[i] == TEAM_ENEMY && g->cp_take[i] >= 0) g->cp_owner[i] = -1;
         }
@@ -2131,7 +2330,16 @@ static void extras_update(Game *g)
                 on[t->team & 1] = 1;
         }
         g->hill_holder = (int8_t)(on[0] && !on[1] ? 0 : on[1] && !on[0] ? 1 : -1);
-        if (g->hill_holder >= 0 && g->winner < 0 && ++g->hill[g->hill_holder] >= HILL_WIN) g->winner = g->hill_holder;
+        if (g->hill_holder >= 0 && g->winner < 0) {
+            for (k = 0; k < g->num_tanks; k++) {
+                Tank *t = &g->tanks[k];
+                fx dx = t->x - cx, dy = t->y - cy;
+                if (t->active && !t->respawn && (t->team & 1) == g->hill_holder &&
+                    dx < FX(HILL_R * TILE_SIZE) && dx > -FX(HILL_R * TILE_SIZE) &&
+                    dy < FX(HILL_R * TILE_SIZE) && dy > -FX(HILL_R * TILE_SIZE)) t->objective_ticks++;
+            }
+            if (++g->hill[g->hill_holder] >= HILL_WIN) g->winner = g->hill_holder;
+        }
     }
 }
 
@@ -2177,7 +2385,176 @@ static void weather_update(Game *g)
     }
 }
 
-static void step_game(Game *g, const InputBits inputs[MAX_TANKS], InputBits *resolved)
+/* ---- the map's scripted events ------------------------------------------------------ */
+
+static int side_has(int side, int team) { return side == TRIG_SIDE_ANY || (team & 1) == side; }
+
+static int trigger_true(const Game *g, int i)
+{
+    const MapTrigger *t = &g->map.triggers[i];
+    int k;
+    long total = 0;
+    switch (t->cond) {
+    case TRIG_TIME:
+        return g->tick >= (uint32_t)t->cval * TICK_RATE;
+    case TRIG_ENTER: {
+        const MapZone *z;
+        if (t->cval < 1 || t->cval > MAP_ZONES || !(z = &g->map.zones[t->cval - 1])->used) return 0;
+        for (k = 0; k < g->num_tanks; k++) {
+            const Tank *tk = &g->tanks[k];
+            int tx = fx_to_int(tk->x) >> TILE_SHIFT, ty = fx_to_int(tk->y) >> TILE_SHIFT;
+            if (tk->active && !tk->respawn && !tk->out && side_has(t->cond_side, tk->team) &&
+                tx >= z->x && ty >= z->y && tx < z->x + z->w && ty < z->y + z->h) return 1;
+        }
+        return 0;
+    }
+    case TRIG_DESTROYED: {
+        const Structure *st;
+        if (g->trig_target[i] < 0) return 0;                   /* (nothing stood there: never) */
+        st = &g->map.st[g->trig_target[i]];
+        return st->type == ST_NONE || (!(struct_info[st->type].flags & SF_INDESTRUCTIBLE) && st->hp == 0);
+    }
+    case TRIG_RESCUED: case TRIG_KILLS:
+        for (k = 0; k < g->num_tanks; k++)
+            if (side_has(t->cond_side, g->tanks[k].team))
+                total += t->cond == TRIG_RESCUED ? g->tanks[k].saved : g->tanks[k].tank_kills;
+        return total >= t->cval;
+    case TRIG_AFTER: {
+        int o = t->cval - 1;
+        if (o < 0 || o >= g->map.num_triggers || o == i) return 0;
+        return g->trig_count[o] != g->trig_seen[i] && g->tick >= g->trig_tick[o] + (uint32_t)t->cdelay * TICK_RATE;
+    }
+    }
+    return 0;
+}
+
+static void blast_structure(Game *g, int idx)              /* a building goes up, as when shot to pieces */
+{
+    Structure *st = &g->map.st[idx];
+    int out = -1;
+    fx cx, cy;
+    if (st->type == ST_NONE || st->hp == 0 || (struct_info[st->type].flags & SF_INDESTRUCTIBLE)) return;
+    if (map_damage(&g->map, st->x, st->y, st->hp, &out) == DMG_STRUCT && out == idx) {
+        struct_centre(&g->map, idx, &cx, &cy);
+        structure_explosion(g, st);
+        structure_fell(g, idx, cx, cy, -1);
+    }
+}
+
+static void blast_tile(Game *g, int tx, int ty)
+{
+    int guard = 0;
+    if (tx < 1 || ty < 1 || tx >= g->map.w - 1 || ty >= g->map.h - 1) return;   /* (never the border) */
+    if (g->map.sid[ty][tx]) { blast_structure(g, g->map.sid[ty][tx] - 1); return; }
+    while (guard++ < 8 && tile_info[g->map.type[ty][tx]].hp) {
+        TileType before = map_get(&g->map, tx, ty);
+        if (map_damage(&g->map, tx, ty, 255, NULL) == DMG_TILE) {
+            if (before == TILE_BRIDGE) bridge_fell(g, tx, ty);
+            spawn_effect_ex(g, EFF_EXPLOSION, FX(tx * TILE_SIZE + TILE_SIZE / 2), FX(ty * TILE_SIZE + TILE_SIZE / 2), 0, 90, 0);
+            break;
+        }
+    }
+}
+
+static int trigger_build(Game *g, const MapTrigger *t)    /* 1: built; 0: in the way for now (tried again later) */
+{
+    const StructInfo *si;
+    int x, y, k, team;
+    if (!trigger_buildable(t->aval)) return 1;                   /* (nothing to build: done) */
+    si = &struct_info[t->aval];
+    if (t->ax < 1 || t->ay < 1 || t->ax + si->w >= g->map.w || t->ay + si->h >= g->map.h) return 1;
+    for (y = t->ay; y < t->ay + si->h; y++)
+        for (x = t->ax; x < t->ax + si->w; x++)
+            if (g->map.sid[y][x] || (tile_info[g->map.type[y][x]].flags & TF_SOLID)) return 0;
+    for (k = 0; k < g->num_tanks; k++) {                        /* never on top of a tank */
+        const Tank *tk = &g->tanks[k];
+        int tx = fx_to_int(tk->x) >> TILE_SHIFT, ty = fx_to_int(tk->y) >> TILE_SHIFT;
+        if (tk->active && !tk->respawn && tx >= t->ax - 1 && ty >= t->ay - 1 && tx <= t->ax + si->w && ty <= t->ay + si->h)
+            return 0;
+    }
+    team = t->act_side == TRIG_SIDE_ANY ? TEAM_INDEPENDENT : t->act_side;
+    if (map_place_structure(&g->map, (StructType)t->aval, t->ax, t->ay, team) < 0) return 1;
+    spawn_effect_ex(g, EFF_PUFF, FX(t->ax * TILE_SIZE + si->w * TILE_SIZE / 2), FX(t->ay * TILE_SIZE + si->h * TILE_SIZE / 2), 0, 80, 0);
+    return 1;
+}
+
+static int trigger_act(Game *g, int i)                         /* 1: done; 0: not possible yet */
+{
+    const MapTrigger *t = &g->map.triggers[i];
+    switch (t->act) {
+    case TRIGA_MESSAGE:
+        g->trig_msg = (uint8_t)(i + 1);
+        g->trig_msg_side = t->act_side;
+        g->trig_msg_tick = g->tick;
+        return 1;
+    case TRIGA_DESTROY:
+        blast_tile(g, t->ax, t->ay);
+        return 1;
+    case TRIGA_DESTROY_ZONE: {
+        const MapZone *z;
+        int x, y;
+        if (t->aval < 1 || t->aval > MAP_ZONES || !(z = &g->map.zones[t->aval - 1])->used) return 1;
+        for (y = z->y; y < z->y + z->h; y++)
+            for (x = z->x; x < z->x + z->w; x++) blast_tile(g, x, y);
+        return 1;
+    }
+    case TRIGA_BUILD:
+        return trigger_build(g, t);
+    case TRIGA_WEATHER:
+        if (g->biome != BIOME_CLASSIC && t->aval < WEATHER_COUNT && weather_allowed((Biome)g->biome, t->aval)) {
+            g->weather_changing = t->aval == WEATHER_CHANGING;
+            g->weather = t->aval == WEATHER_CHANGING ? WEATHER_CLEAR : t->aval;
+        }
+        return 1;
+    case TRIGA_WIN:
+        g->winner = (int8_t)(t->act_side & 1);
+        g->trig_ended = 1;
+        return 1;
+    case TRIGA_DRAW:
+        g->time_up = 1;
+        g->trig_ended = 1;
+        return 1;
+    }
+    return 1;
+}
+
+static void triggers_update(Game *g)
+{
+    int i, n = g->map.num_triggers < MAP_TRIGGERS ? g->map.num_triggers : MAP_TRIGGERS;
+    if (!g->trig_ready) {                                        /* the first tick: what stood where */
+        g->trig_ready = 1;
+        for (i = 0; i < n; i++) {
+            const MapTrigger *t = &g->map.triggers[i];
+            g->trig_armed[i] = 1;
+            g->trig_target[i] = -1;
+            if (t->cond == TRIG_DESTROYED && t->cx < g->map.w && t->cy < g->map.h && g->map.sid[t->cy][t->cx])
+                g->trig_target[i] = (int16_t)(g->map.sid[t->cy][t->cx] - 1);
+        }
+    }
+    for (i = 0; i < n && g->winner < 0 && !g->time_up; i++) {   /* in order: a later one sees an earlier one's firing */
+        const MapTrigger *t = &g->map.triggers[i];
+        int now = trigger_true(g, i);
+        if (!now) {
+            if (t->repeat) g->trig_armed[i] = 1;                 /* false again: "repeat" may fire next time */
+            continue;
+        }
+        if (!g->trig_armed[i] || !trigger_act(g, i)) continue;  /* (a build in the way: tried again next tick) */
+        if (t->cond == TRIG_AFTER) g->trig_seen[i] = g->trig_count[t->cval - 1];
+        if (g->trig_count[i] < 255) g->trig_count[i]++;
+        g->trig_tick[i] = g->tick;
+        g->trig_armed[i] = (uint8_t)(t->repeat && t->cond == TRIG_AFTER);   /* (after: once per firing of the other) */
+    }
+}
+
+const char *game_trigger_message(const Game *g, int team)
+{
+    const MapTrigger *t;
+    if (!g || !g->trig_msg || g->trig_msg > g->map.num_triggers || g->tick - g->trig_msg_tick > TRIGGER_MESSAGE_TICKS) return NULL;
+    t = &g->map.triggers[g->trig_msg - 1];
+    return side_has(g->trig_msg_side, team) && t->text[0] ? t->text : NULL;
+}
+
+static void step_game(Game *g, const InputBits inputs[MAX_TANKS], InputBits *resolved, GameBotController controller, void *ctx)
 {
     PropIndex props;
     int i;
@@ -2192,7 +2569,7 @@ static void step_game(Game *g, const InputBits inputs[MAX_TANKS], InputBits *res
         if (in & IN_TAKEOVER) t->ai = 0;
         if (!t->active) continue;
         if (t->ai && (!g->bot_commands || resolved)) {
-            in = ai_think(g, i);
+            in = controller ? controller(ctx, g, i) : ai_think(g, i);
             if (resolved) resolved[i] = in;
         }
         tank_update(g, &props, i, (InputBits)(in & ~IN_TAKEOVER));
@@ -2209,6 +2586,7 @@ static void step_game(Game *g, const InputBits inputs[MAX_TANKS], InputBits *res
     mines_update(g);
     shots_update(g, &props);
     if (g->extras) extras_update(g);
+    if (g->map.num_triggers && g->winner < 0 && !g->time_up) triggers_update(g);
     for (i = 0; i < MAX_EFFECTS; i++) {
         Effect *e = &g->effects[i];
         if (!e->active) continue;
@@ -2277,12 +2655,17 @@ static void step_game(Game *g, const InputBits inputs[MAX_TANKS], InputBits *res
 
 void game_tick(Game *g, const InputBits inputs[MAX_TANKS])
 {
-    step_game(g, inputs, NULL);
+    step_game(g, inputs, NULL, NULL, NULL);
 }
 
 void game_tick_server(Game *g, InputBits inputs[MAX_TANKS])
 {
-    step_game(g, inputs, inputs);
+    step_game(g, inputs, inputs, NULL, NULL);
+}
+
+void game_tick_controlled(Game *g, InputBits inputs[MAX_TANKS], GameBotController controller, void *ctx)
+{
+    step_game(g, inputs, inputs, controller, ctx);
 }
 
 static uint32_t fnv(uint32_t h, const void *p, unsigned n)
@@ -2309,6 +2692,7 @@ uint32_t game_checksum(const Game *g)
     if (g->life_limit) h = fnv_u32(h, 0x4c490000u | (uint32_t)g->life_limit << 8 | g->vehicle_world);
     if (g->relaxed_pace) h = fnv_u32(h, 0x50414345u);
     if (g->bot_commands) h = fnv_u32(h, 0x424f5453u);
+    if (g->water_sinks) h = fnv_u32(h, 0x53494e4bu);    /* (deep water sinks tanks) */
     {   /* the map's own area only (not the grid's rock past it): the same on any grid, and less to read */
         int y, w = g->map.w < MAP_W ? g->map.w : MAP_W;
         for (y = 0; y < g->map.h && y < MAP_H; y++) {
@@ -2328,6 +2712,7 @@ uint32_t game_checksum(const Game *g)
             h = fnv_u32(h, (uint32_t)t->boost_ticks << 16 | t->rapid_ticks);
         }
         if (t->rocket_launcher) h = fnv_u32(h, 0x524f434bu);
+        if (t->repair) h = fnv_u32(h, 0x52500000u | t->repair);
         if (g->bot_commands) h = fnv_u32(h, t->ai);
         h = fnv_u32(h, (uint32_t)t->x);
         h = fnv_u32(h, (uint32_t)t->y);
@@ -2379,6 +2764,12 @@ uint32_t game_checksum(const Game *g)
             if (g->enhanced_rules) h = fnv_u32(h, g->pickups[k].kind);
         }
         h = fnv_u32(h, g->hill[0]); h = fnv_u32(h, g->hill[1]);
+    }
+    if (g->map.num_triggers) {                           /* (scripted events: only maps that have them) */
+        int k;
+        for (k = 0; k < g->map.num_triggers && k < MAP_TRIGGERS; k++)
+            h = fnv_u32(h, (uint32_t)g->trig_count[k] << 16 | (uint32_t)g->trig_armed[k] << 8 | g->trig_seen[k]);
+        h = fnv_u32(h, (uint32_t)g->num_tanks << 24 | (uint32_t)g->map.num_st << 8 | g->weather);
     }
     h = fnv_u32(h, g->rng);
     h = fnv_u32(h, g->biome);

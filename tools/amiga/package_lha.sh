@@ -39,7 +39,7 @@ sh "$HERE/stage_maps.sh" "$TOP"
 sh "$HERE/stage_music.sh" "$TOP"
 cp "$ROOT/LICENSE" "$TOP/LICENSE"
 cp "$ROOT/THIRD-PARTY-NOTICES.md" "$TOP/ThirdPartyNotices"
-cp "$ROOT/packaging/amiga/Install" "$TOP/Install"; cp "$STAGE/icons/Install.info" "$TOP/Install.info"
+"$PYTHON" "$ROOT/scripts/amiga_installer.py" --output "$TOP/Install"; cp "$STAGE/icons/Install.info" "$TOP/Install.info"
 cp "$STAGE/icons/ReadMe.info" "$TOP/ReadMe.info"; cp "$STAGE/icons/OpenFirePower.drawer.info" "$STAGE/OpenFirePower.info"
 cat > "$TOP/ReadMe" <<TXT
 OpenFP $VERSION for the Amiga
@@ -50,6 +50,11 @@ to rescue, for two players at one Amiga or on the network.
 
 Requires AmigaOS 3.0 or newer and a 68040 or 68060 CPU.
 Double-click Install to install the 16-colour game on OCS, ECS or AGA.
+Choose the complete application drawer. Updating an existing installation
+requires confirmation before changing game files. Settings, replays, custom
+maps, existing music/maps and existing Workbench icons are preserved. Missing
+bundled assets are added. To restore a modified bundled asset, remove that
+individual file before reinstalling. Credits and ThirdPartyNotices are updated.
 For a manual install, copy the contents of bin/ECS alongside maps/ and music/.
 
 Playing: Player 1 uses the arrow keys, Amiga to fire and Alt to lay mines.
@@ -74,11 +79,20 @@ Only enhanced team games offer Attack, Defend, Escort and Regroup orders to
 the human team leader. Classic never offers or accepts these commands.
 At sign-in, select a name to sign in, or choose Edit or Delete to its right.
 Use the two player cards in the main menu to sign in or out.
+Tools > Replays scans in the background. F5 opens search, favourites, map
+and mode filters across all recordings. F6/F7 (or Previous/Next in Filters)
+browse pages of 64. Derived replay details are cached in disposable .ofpinfo
+files; playback still validates the original recording.
+Back/Escape cancels loading without waiting for the helper.
+The list shows map, mode, duration and recorded results. Name/Star
+(or F3/F4) keep recordings safe from automatic replacement. Editing the last
+match makes a separate kept copy. Older recordings may have no result summary.
 OpenFirePowerOnline also has the map editor, replays and network games (it needs a TCP/IP
 stack: bsdsocket.library). A CD32 pad: PLAY pauses, green lays a mine, yellow
 switches the radar.
 The Public server list also needs AmiSSL 4.10 or later in the 4.x series.
-Install the library for your CPU. Private servers can be joined by address.
+Install the library for your CPU, current AmiSSL:Certs, and set the clock.
+Private servers can be joined by address.
 Select Chat in the lobby to type, or Keyboard for the on-screen keyboard.
 Tab and the CD32 shoulder buttons move focus. Use Player 1's directions and
 Fire on the on-screen keyboard for chat and team renaming. T opens chat in
@@ -97,19 +111,26 @@ OUTPUT_DIR=${OFP_PACKAGE_DIR:-"$HOME/Development/packages/OpenFirePower/AmigaOS"
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR=$(cd "$OUTPUT_DIR" && pwd)
 BASE=$("$PYTHON" "$ROOT/scripts/release_assets.py" name client amigaos m68k "$VERSION" lha)
-OUT="$OUTPUT_DIR/$BASE"; rm -f "$OUT"
-( cd "$STAGE" && rm -rf icons && "$LHA" aq "$OUT" OpenFirePower.info OpenFirePower )
+OUT="$OUTPUT_DIR/$BASE"
+ARCHIVE="$STAGE/$BASE"
+# Generic level 0 omits Unix extensions that OLHa 0.4.4 does not skip.
+# Put the header level before q: q0 means quiet mode, not header level zero.
+( cd "$STAGE" && rm -rf icons && "$LHA" a0go5q "$ARCHIVE" OpenFirePower.info OpenFirePower )
+# Some writers use 0xFF in level-0 names. OLHa 0.4.4 needs literal slashes.
+# Change only pathname bytes/header checksums, before any sidecars or staging.
+"$PYTHON" "$ROOT/scripts/amiga_archive.py" normalize "$ARCHIVE"
+mv -f "$ARCHIVE" "$OUT"
 SIZE=$(du -k "$OUT" | cut -f1)
 {
-    printf '%s\n' 'Short:        OpenFP classic and enhanced tank combat' 'Author:       OpenFP contributors'
+    printf '%s\n' 'Short:        Overhead tank combat and rescue missions' 'Author:       OpenFP contributors'
     if [ -n "${UPLOADER:-}" ]; then printf 'Uploader:     %s\n' "$UPLOADER"; fi
     cat <<TXT
 Type:         game/actio
 Version:      $VERSION
 Architecture: m68k-amigaos >= 3.0.0
-Requires:     68040 or 68060, bsdsocket.library for network play
+Requires:     AmigaOS 3.0+, 68040/68060, ECS, 2 MB Chip + 8 MB Fast RAM
 Distribution: Aminet
-Kurz:         Freier Nachbau von Fire Power (1987), Panzer
+Kurz:         Panzerkaempfe und Rettungsmissionen
 
 OpenFP is an open-source tank combat game (MIT code):
 Capture the enemy's flag, rescue prisoners, two players at one Amiga or online
@@ -123,5 +144,11 @@ against players on Linux, macOS and Windows.
 Source and more: https://openfp.retrocs.org/  ($SIZE KB)
 TXT
 } > "$OUTPUT_DIR/${BASE%.lha}.readme"
+"$PYTHON" "$ROOT/scripts/release_policy.py" --local-package "$OUTPUT_DIR/${BASE%.lha}.readme"
+# Verify file CRCs with Unix LhA, as required for Aminet submissions.
+"$LHA" t "$OUT" >/dev/null
 "$PYTHON" "$ROOT/scripts/release_assets.py" checksum "$OUT"
+# Also expose the exact installer payload and archive on the emulator's builds volume.
+INSTALLER_DIR=${OFP_INSTALLER_DIR:-"$HOME/Development/builds"}
+"$PYTHON" "$ROOT/scripts/release_amiga.py" "$STAGE" "$INSTALLER_DIR" "$OUT"
 echo "$OUT"

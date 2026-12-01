@@ -35,6 +35,14 @@ class AssetTests(unittest.TestCase):
             with self.assertRaises(ValueError): package_name('client', 'macos', 'universal', version, 'zip')
         with self.assertRaises(ValueError): package_name('server', 'windows', 'x86_64', '0.1', 'zip')
 
+    def test_amiga_installer_is_directly_under_builds(self):
+        cfg = config(ROOT, ROOT / 'examples/release-config.json')
+        cfg['builds'] = '/tmp/builds/OpenFirePower'
+        target = catalog(ROOT, cfg, '0.1')['amiga']
+        self.assertEqual(target['installer_dest'], Path('/tmp/builds'))
+        self.assertEqual(target['dest'], Path('/tmp/builds/OpenFirePower/AmigaOS/ECS'))
+        self.assertEqual(target['installer_dest'] / 'OpenFirePower/Install', Path('/tmp/builds/OpenFirePower/Install'))
+
     def test_checksums_work_after_moving_downloads(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory) / 'package files'; folder.mkdir()
@@ -59,7 +67,7 @@ class LinuxPackageTests(unittest.TestCase):
             shutil.copyfile(ROOT / rel, target)
         self.write('src/common/net.h', '#define OFP_VERSION "0.1"\n')
         for rel in ('LICENSE', 'CREDITS.md', 'THIRD-PARTY-NOTICES.md', 'server.cfg.example',
-                    'docs/BUILDING.md', 'docs/NETWORK.md', 'packaging/linux/README.txt',
+                    'docs/BUILDING.md', 'docs/NETWORK.md', 'docs/ACCOUNTS.md', 'packaging/linux/README.txt',
                     'data/maps/test.ofpmap', 'data/styles/test.txt', 'data/themes/test.txt',
                     'data/sounds/test.txt', 'data/music/test.txt', 'data/gamecontrollerdb.txt', 'data/avatars.png'):
             self.write(rel, 'fixture ' + rel)
@@ -105,6 +113,8 @@ else:
         self.assertNotIn('OpenFirePower/Tools/ofp_server', client)
         self.assertIn('OpenFirePowerServer/ofp_server', server)
         self.assertIn('OpenFirePowerServer/server.cfg.example', server)
+        self.assertIn('OpenFirePowerServer/docs/ACCOUNTS.md', server)
+        self.assertIn(b'--pair',server['OpenFirePowerServer/README.txt'])
         self.assertIn('OpenFirePowerServer/data/maps/test.ofpmap', server)
         self.assertFalse(any('styles/' in name or name.endswith('/openfirepower') for name in server))
         self.assertEqual(len(list(self.packages.iterdir())), 4)

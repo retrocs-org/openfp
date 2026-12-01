@@ -27,6 +27,8 @@ void server_default_config(ServerConfig *cfg)
     cfg->allow_bots = 1;
     cfg->max_per_address = 4;
     cfg->allow_watching = 1;
+    cfg->afk_lobby_ms = 180000;
+    cfg->afk_warning_ms = 30000;
 }
 
 /* how many computer players the next match gets, with this many people */
@@ -111,7 +113,7 @@ static void rematch_count(const Server *s, int *yes, int *of)
     if (!s->rematch_open) return;
     for (i = 0; i < NET_LOBBY_MAX; i++) {
         const SrvClient *c = &s->c[i];
-        if (!c->used || !c->authed || c->gone || !c->last_team1) continue;
+        if (!c->used || !c->authed || c->gone || c->afk || !c->last_team1) continue;
         (*of)++;
         *yes += c->rematch;
     }
@@ -178,6 +180,13 @@ static Biome server_world(const Server *s)
     return s->map ? mapfile_biome(s->map) : (Biome)s->cfg.base.biome;
 }
 
+void server_set_maintenance(Server *s,int enabled)
+{
+    enabled=!!enabled;if(s->maintenance==enabled)return;s->maintenance=enabled;
+    if(enabled && s->state==SRV_COUNTDOWN){s->state=SRV_LOBBY;s->start_host=0;}
+    server_say(s,enabled?"Server maintenance: this round may finish; no new round will start.":"Server maintenance cancelled; normal starts are enabled.");
+}
+
 void server_info(const Server *s, ServerInfo *o)
 {
     memset(o, 0, sizeof *o);
@@ -239,12 +248,25 @@ int server_open(Server *s, uint16_t port, const ServerConfig *cfg, const ServerH
         s->map = NULL;
         return -1;
     }
+    s->sock_open = 1;
     s->state = SRV_LOBBY;
     s->next_id = 1;
     if (s->cfg.max_per_address < 1) s->cfg.max_per_address = 4;
     if (!s->hooks.server_key || !s->hooks.server_key(s->hooks.ctx, s->server_id, s->secret)) {
-        net_random(s->server_id, sizeof s->server_id);  /* (players' keys are then good for this run only) */
-        net_random(s->secret, sizeof s->secret);
+        /* (players' keys are then good for this run only). The secret signs every address cookie:
+         * never from the fallback pool, which a system without a random generator falls back to */
+        if (net_random(s->server_id, sizeof s->server_id) != 0 || net_random(s->secret, sizeof s->secret) != 0) {
+            int i;
+            slog(s, LOG_ERROR, "no system random generator (/dev/urandom): refusing to make the server secret");
+            net_close(s->sock);
+            for (i = 0; i < s->nmaps; i++) free(s->maps[i]);
+            s->nmaps = 0;
+            s->map = NULL;
+            s->sock = -1;
+            s->sock_open = 0;
+            s->state = SRV_CLOSED;
+            return -1;
+        }
     }
     if (s->hooks.leaders) s->nleaders = s->hooks.leaders(s->hooks.ctx, s->leaders, NET_LEADERS);
     snprintf(s->status, sizeof s->status, "lobby open: 0 of %d", s->cfg.max_players);
@@ -256,15 +278,16 @@ int server_open(Server *s, uint16_t port, const ServerConfig *cfg, const ServerH
 void server_close(Server *s)
 {
     int i;
-    if (s->sock > 0) {
+    if (s->sock_open) {                                 /* (a socket can be descriptor 0 when stdin is closed) */
         for (i = 0; i < NET_LOBBY_MAX; i++) if (s->c[i].used && !s->c[i].gone) send_bye(s, &s->c[i].addr, NR_SHUTDOWN);
         net_close(s->sock);
+        s->sock_open = 0;
     }
     replay_free(&s->replay);
     for (i = 0; i < s->nmaps; i++) free(s->maps[i]);
     s->nmaps = 0;
     s->map = NULL;
-    s->sock = 0;
+    s->sock = -1;
     s->state = SRV_CLOSED;
 }
 
@@ -342,10 +365,17 @@ static const SrvClient *lobby_team_leader(const Server *s, int side)
     int i;
     for (i = 0; i < NET_LOBBY_MAX; i++) {
         const SrvClient *p = &s->c[i];
-        if (!p->used || !p->authed || p->gone || p->side != side) continue;
+        if (!p->used || !p->authed || p->gone || p->afk || p->side != side) continue;
         if (!leader || p->side_order < leader->side_order) leader = p;
     }
     return leader;
+}
+
+/* Only meaningful user actions reset this clock, never keepalives/checksums. */
+static void player_activity(SrvClient *c, uint32_t now)
+{
+    c->activity_at = now;
+    c->afk = c->afk_warned = 0;
 }
 
 static SrvClient *lobby_host(Server *s)
@@ -354,7 +384,7 @@ static SrvClient *lobby_host(Server *s)
     int i;
     for (i = 0; i < NET_LOBBY_MAX; i++) {
         SrvClient *p = &s->c[i];
-        if (!p->used || !p->authed || p->gone) continue;
+        if (!p->used || !p->authed || p->gone || p->afk) continue;
         if (!host || p->join_order < host->join_order) host = p;
     }
     return host;
@@ -365,7 +395,7 @@ static int host_can_start(const Server *s, const SrvClient *host)
     int i, count = 0;
     for (i = 0; i < NET_LOBBY_MAX; i++) {
         const SrvClient *p = &s->c[i];
-        if (!p->used || !p->authed || p->gone) continue;
+        if (!p->used || !p->authed || p->gone || p->afk) continue;
         if (p != host && !p->ready) return 0;
         count++;
     }
@@ -377,6 +407,14 @@ static void lobby_set_side(Server *s, SrvClient *c, int side)
     if (c->side == side && !c->gone) return;
     if (side != SIDE_ANY) c->side_order = ++s->lobby_order;
     c->side = side;
+}
+
+/* a fresh session token for a player who just proved its key (protocol 41 on; older games go without) */
+static void new_session(SrvClient *c, uint32_t build)
+{
+    c->session_on = (int)(build >> 16) >= NET_SESSION_PROTOCOL;
+    if (!c->session_on) { memset(c->session, 0, sizeof c->session); return; }
+    net_random(c->session, sizeof c->session);
 }
 
 static void send_welcome(Server *s, SrvClient *c)
@@ -394,7 +432,39 @@ static void send_welcome(Server *s, SrvClient *c)
     pk_u8(&k, (uint32_t)server_world(s));
     pk_str(&k, s->map_name, 31);
     pk_u32(&k, s->chat_seq - c->chat_seen > 32 ? s->chat_seq - 32 : c->chat_seen);
+    if (c->session_on) pk_bytes(&k, c->session, NET_SESSION);   /* (older games read up to here) */
     send_to(s, &c->addr, &k);
+}
+
+/* Cache only the public tactical sketch. Reserve the seed so random previews
+ * and the actual battlefield agree; mode/map/rematch changes invalidate it. */
+static int prepare_briefing(Server *s,uint32_t now)
+{
+    MatchSetup setup=s->cfg.base;
+    const char *map;
+    uint32_t key;
+    pick_next_map(s);
+    map=s->nmaps?s->maps[next_map_index(s)]:NULL;
+    setup.extras=next_extras(s);setup.players=2;setup.team[0]=TEAM_PLAYER;setup.team[1]=TEAM_ENEMY;
+    setup.cls[0]=setup.cls[1]=TANK_MEDIUM;
+    if(rematch_wanted(s))setup.seed=s->last_seed;
+    key=match_hash(&setup,map)^((uint32_t)s->matches_played*40503u);if(!key)key=1;
+    if(s->briefing.key==key)return 0;
+    if(!setup.seed)setup.seed=(now*2654435761u)^((uint32_t)s->matches_played*40503u)^0x9E3779B9u;
+    if(!setup.seed)setup.seed=1;
+    if(briefing_build(&s->briefing,&setup,map,s->map_name)){memset(&s->briefing,0,sizeof s->briefing);return -1;}
+    s->briefing.key=key;return 0;
+}
+static void send_briefing(Server *s,SrvClient *c,uint32_t seq,uint32_t now)
+{
+    uint8_t bytes[NET_MAX_PACKET];Pack out;MatchBriefing *b=&s->briefing;
+    if(prepare_briefing(s,now))return;
+    pk_init(&out,bytes,sizeof bytes);pk_header(&out,NM_BRIEF);pk_u32(&out,seq);pk_u32(&out,b->key);pk_u32(&out,b->seed);
+    pk_str(&out,b->name,31);pk_u16(&out,b->width);pk_u16(&out,b->height);pk_u16(&out,b->seconds);
+    pk_u8(&out,b->biome);pk_u8(&out,b->extras);pk_u8(&out,b->lives);pk_u8(&out,b->time_rule);pk_u8(&out,b->versus);pk_u8(&out,b->arena);
+    pk_bytes(&out,b->tiles,sizeof b->tiles);pk_u8(&out,b->count);
+    for(int i=0;i<b->count;i++){pk_u8(&out,b->marker[i].x);pk_u8(&out,b->marker[i].y);pk_u8(&out,b->marker[i].kind);}
+    send_to(s,&c->addr,&out);
 }
 
 static void send_lobby(Server *s, SrvClient *to)
@@ -429,7 +499,9 @@ static void send_lobby(Server *s, SrvClient *to)
         for (i = 0; i < NET_LOBBY_MAX; i++) ready += s->c[i].used && s->c[i].authed && !s->c[i].gone && s->c[i].ready;
         (void)ready;
         pick_next_map(s);
-        pk_u8(&k, (uint32_t)bots_for(s, n > MATCH_PLAYERS ? MATCH_PLAYERS : n));
+        int active = 0;
+        for (i = 0; i < NET_LOBBY_MAX; i++) active += s->c[i].used && s->c[i].authed && !s->c[i].gone && !s->c[i].afk;
+        pk_u8(&k, (uint32_t)bots_for(s, active > MATCH_PLAYERS ? MATCH_PLAYERS : active));
         pk_u8(&k, (uint32_t)s->cfg.bot_level);
     }
     {   /* the next map, how it's chosen, and the start_after clock */
@@ -485,6 +557,18 @@ static void send_lobby(Server *s, SrvClient *to)
             pk_u8(&k, (uint32_t)eliminated(s, to));
             pk_u8(&k, LOBBY_HOST_RENAME | (to->admin ? LOBBY_ADMIN : 0));
             pk_u16(&k, admins);
+        }
+        {
+            unsigned away = 0;
+            int row = 0;
+            for (i = 0; i < NET_LOBBY_MAX; i++) {
+                const SrvClient *c = &s->c[i];
+                if (!c->used || !c->authed || c->gone) continue;
+                if (c->afk) away |= 1u << row;
+                row++;
+            }
+            pk_u16(&k, away);
+            pk_u32(&k, to->afk_leave_assignment); /* repeated until acknowledged; bound to this match assignment */
         }
     }
     send_to(s, &to->addr, &k);
@@ -577,11 +661,14 @@ static void send_ticks(Server *s, SrvClient *c, uint32_t now)
 
 static void send_end(Server *s, SrvClient *c)
 {
-    uint8_t b[16];
+    uint8_t b[24];
     Pack k;
     pk_init(&k, b, sizeof b);
     pk_header(&k, NM_END);
     pk_u8(&k, (uint32_t)(s->game.winner < 0 ? 255 : s->game.winner));
+    /* Optional tail: older clients read the winner; current ones drain official inputs. */
+    pk_u32(&k, s->tick);
+    pk_u32(&k, c->assignment);
     send_to(s, &c->addr, &k);
 }
 
@@ -718,7 +805,7 @@ static void hello(Server *s, SrvClient *c, const NetAddr *from, Pack *k, uint32_
         return;
     }
     if (c && c->authed) { send_welcome(s, c); return; }  /* (it didn't get the first one) */
-    if (is_banned(s, id, from->ip)) {
+    if (!s->cfg.cloud_server[0] && is_banned(s, id, from->ip)) {
         char where[64];
         net_addr_str(from, where, sizeof where);
         slog(s, LOG_INFO, "refused a banned player from %s", where);
@@ -771,6 +858,12 @@ static void hello(Server *s, SrvClient *c, const NetAddr *from, Pack *k, uint32_
                 send_bye(s, from, NR_CLOUD); return; /* one active connection per cloud account */
             }
         }
+        /* Cloud bans follow the profile, not everyone sharing its address.
+         * Authenticate before exempting the current owner, including after a
+         * transfer to an account that was previously banned. */
+        if ((!s->hooks.cloud_role || s->hooks.cloud_role(s->hooks.ctx,account)!=2) && is_banned(s,id,0)) {
+            send_bye(s,from,NR_KICKED); return;
+        }
         if (has_verifier) key_put(s, id, verifier);
 
     }
@@ -788,10 +881,13 @@ static void hello(Server *s, SrvClient *c, const NetAddr *from, Pack *k, uint32_
             }
             if (c && c != o) c->used = 0;
             o->addr = *from;
+            o->build = build;
+            new_session(o, build);                       /* (a new address: a new session) */
             lobby_set_side(s, o, o->side);
             o->join_order = ++s->lobby_order;
             o->gone = 0;
             o->heard = now;
+            player_activity(o, now);
             o->acked = 0;
             o->catching = 1;
             o->ready = 2;
@@ -847,6 +943,7 @@ static void hello(Server *s, SrvClient *c, const NetAddr *from, Pack *k, uint32_
     }
     memcpy(c->key_id, id, 16);
     memcpy(c->account_id, account, sizeof c->account_id);
+    if(account[0]&&s->hooks.cloud_role)c->admin=s->hooks.cloud_role(s->hooks.ctx,account)>0;
     if (account[0]) {
         snprintf(c->name, sizeof c->name, "%s", name); /* central, unique account name */
     } else {   /* a name: yours if it's free or already yours; otherwise Name2, Name3, ... */
@@ -864,7 +961,9 @@ static void hello(Server *s, SrvClient *c, const NetAddr *from, Pack *k, uint32_
         } while (!ok && n < 99);
         if (!name_get(s, c->name, owner)) name_put(s, c->name, id);
     }
+    new_session(c, build);
     c->authed = 1;
+    player_activity(c, now);
     c->join_order = ++s->lobby_order;
     c->build = build;
     c->chat_seen = s->chat_seq > 8 ? s->chat_seq - 8 : 0;   /* the last few lines, and on from there */
@@ -971,11 +1070,19 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
     c = find(s, from);
     if (type == NM_HELLO) { hello(s, c, from, &k, now); return; }
     if (!c || !c->authed) return;
+    if (c->session_on) {                                 /* the session token ends the packet: else not from them */
+        int i, diff = 0;
+        if (n < 4 + NET_SESSION) return;
+        for (i = 0; i < NET_SESSION; i++) diff |= buf[n - NET_SESSION + i] ^ c->session[i];
+        if (diff) return;
+        k.cap = n - NET_SESSION;                         /* (the message itself: what's before it) */
+    }
     c->heard = now;
     if (type == NM_REMATCH) {                            /* a rematch: yes or no (if they played the last one) */
         int yes = uk_u8(&k) ? 1 : 0;
         if (!k.bad && s->rematch_open && c->last_team1 && c->rematch != yes) {
             char out[96];
+            player_activity(c, now);
             c->rematch = (uint8_t)yes;
             snprintf(out, sizeof out, yes ? "%s wants a rematch" : "%s doesn't want a rematch", c->name);
             add_chat(s, -1, "", out, 0);
@@ -986,15 +1093,31 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
         lobby_set_side(s, c, c->side);
         c->join_order = ++s->lobby_order;
         c->gone = 0;
+        player_activity(c, now);
     }
     switch (type) {
+    case NM_BRIEFREQ: {
+        uint32_t seq=uk_u32(&k);
+        if(k.bad || !seq || (s->state!=SRV_LOBBY && s->state!=SRV_COUNTDOWN))return;
+        if(c->brief_at && now-c->brief_at<500)return;
+        c->brief_at=now?now:1;
+        send_briefing(s,c,seq,now);return;
+    }
     case NM_PING: {
         uint32_t flags = uk_u8(&k), cls = uk_u8(&k), steer = uk_u8(&k), seen = uk_u32(&k);
         uint32_t side = uk_u8(&k), sent_ms = uk_u32(&k), rtt = uk_u16(&k), have = uk_u32(&k), ready = flags & PING_READY;
         if (k.bad) return;
-        if (k.n < k.cap) {
-            uint32_t portrait = uk_u8(&k);
-            c->portrait = portrait <= NET_AVATARS ? (uint8_t)portrait : 0;
+        {
+            uint8_t portrait = c->portrait;
+            if (k.n < k.cap) {
+                uint32_t value = uk_u8(&k);
+                portrait = value <= NET_AVATARS ? (uint8_t)value : 0;
+            }
+            if (c->intent_flags != (flags & 7) || c->cls != cls % TANK_CLASS_COUNT ||
+                c->steer != (steer & 1) || c->side != (side <= SIDE_FORTRESS ? (int)side : SIDE_ANY) ||
+                c->portrait != portrait) player_activity(c, now);
+            c->intent_flags = (uint8_t)(flags & 7);
+            c->portrait = portrait;
         }
         {   /* the round trip: answer at once */
             uint8_t b[16];
@@ -1030,7 +1153,7 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
             int was = c->ready;
             if ((int)ready != c->ready && (s->state == SRV_LOBBY || s->state == SRV_COUNTDOWN))
                 slog(s, LOG_DEBUG, "%s is %sready", c->name, ready ? "" : "not ");
-            c->ready = (int)(ready & 1);
+            c->ready = c->afk ? 0 : (int)(ready & 1);
             c->cls = (uint8_t)(cls % TANK_CLASS_COUNT);
             c->steer = (uint8_t)(steer & 1);
             /* someone who was ready isn't any more: the countdown stops (the lobby's rules decide again). Not
@@ -1047,8 +1170,10 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
         if (k.bad || cseq <= c->cseq_done || !text[0]) return;   /* (a repeat of one we have) */
         c->cseq_done = cseq;
         {   /* no flooding: 5 lines at once, then one every 1.5 s; keep at it and it's 30 s of quiet */
-            int refill = (int)((now - c->chat_refill) / 1500);
+            /* Initialize before computing elapsed time: a high system uptime
+             * must not refill from zero and push the refill clock into the future. */
             if (!c->chat_refill) { c->chat_refill = now; c->chat_tokens = 5; }
+            int refill = (int)((now - c->chat_refill) / 1500);
             if (refill > 0) {
                 c->chat_tokens = c->chat_tokens + refill > 5 ? 5 : c->chat_tokens + refill;
                 c->chat_refill += (uint32_t)refill * 1500;
@@ -1056,7 +1181,8 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
             }
             /* (muted_until 0: never muted. The clock wraps every 49.7 days, and past day 24.8 a
              * bare comparison would take 0 for a time still to come: everyone muted on joining) */
-            int muted = c->muted_until && (int32_t)(c->muted_until - now) > 0;
+            int owner=s->cfg.cloud_server[0]&&s->hooks.cloud_role&&s->hooks.cloud_role(s->hooks.ctx,c->account_id)==2;
+            int muted = (c->muted_until && (int32_t)(c->muted_until - now) > 0) || (!owner && server_moderation_active(s,"mute",c->key_id,0));
             if (muted || c->chat_tokens <= 0) {
                 /* not passed on: the sender gets it back as its own line (so its game stops resending) */
                 add_chat_to(s, c->id, c->name, muted ? "(muted for a while: not sent)" : "(too fast: not sent)", cseq, c->id);
@@ -1070,6 +1196,7 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
             }
             c->chat_tokens--;
         }
+        player_activity(c, now);
         if (text[0] == '/') {
             /* a command goes back to its sender alone, as its own line (a password masked): that's
              * what tells the game it arrived; otherwise it sends it again and again (/login's too) */
@@ -1118,6 +1245,7 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
         if (have > c->acked && have <= s->tick) c->acked = have;
         if (c->catching && have_caught_up(s, c)) {
             c->catching = 0;
+            player_activity(c, now);
             slog(s, LOG_INFO, "%s has caught up", c->name);
         }
         for (i = 0; i < cnt; i++) {
@@ -1127,6 +1255,10 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
             if (t >= s->tick && t < s->tick + 200) {
                 s->in[slot][t & 255] = b & (IN_UP | IN_DOWN | IN_LEFT | IN_RIGHT | IN_FIRE | IN_MINE);
                 s->in_tick[slot][t & 255] = t + 1;
+                if (t + 1 > c->activity_input) {
+                    c->activity_input = t + 1;
+                    if (s->in[slot][t & 255]) player_activity(c, now);
+                }
             }
         }
         break;
@@ -1200,6 +1332,7 @@ static void handle(Server *s, const NetAddr *from, uint8_t *buf, int n, uint32_t
         Pack out;
         int slot = c->slot;
         if (k.bad || !assignment) return;
+        if (assignment == c->afk_leave_assignment) c->afk_leave_assignment = 0;
         if (assignment == c->assignment && slot >= 0) {
             char line[NET_CHAT];
             leave_match(s, c);
@@ -1278,6 +1411,8 @@ static void join_running(Server *s, SrvClient *c)
     if (ci >= 0) { s->c[ci].used = 0; s->c[ci].slot = -1; }   /* the one who left gives up the place */
     c->slot = p;
     c->assignment = ++s->next_assignment;
+    c->activity_input = c->afk_leave_assignment = 0;
+    player_activity(c, net_ms());
     c->spectating = 0;
     c->acked = 0;
     c->ready = 2;
@@ -1304,6 +1439,7 @@ static void start_loading(Server *s, uint32_t now)
 {
     int i, n = 0, side[2] = { 0, 0 }, room[2], max_rtt = 0, pass, rematch_on = rematch_wanted(s);
     MatchSetup ms = s->cfg.base;
+    if(s->briefing.key)prepare_briefing(s,now);
     pick_next_map(s);                                    /* the map: from the rotation (or the vote; a rematch: the same) */
     if (rematch_on) slog(s, 1, "* a rematch: the same %s, the same sides", s->nmaps ? "map" : "battlefield");
     ms.extras = next_extras(s);
@@ -1331,7 +1467,7 @@ static void start_loading(Server *s, uint32_t now)
             nord = 0;
             for (i = 0; i < NET_LOBBY_MAX && take < room_left; i++) {
                 SrvClient *c = &s->c[i];
-                if (!c->used || !c->authed || c->gone || !c->ready || c->slot >= 0 || c->side != SIDE_ANY) continue;
+                if (!c->used || !c->authed || c->gone || c->afk || !c->ready || c->slot >= 0 || c->side != SIDE_ANY) continue;
                 order[nord++] = i;
                 take++;
             }
@@ -1348,7 +1484,7 @@ static void start_loading(Server *s, uint32_t now)
             int team;
             i = order[o];
             c = &s->c[i];
-            if (!c->used || !c->authed || c->gone || !c->ready || c->slot >= 0) continue;
+            if (!c->used || !c->authed || c->gone || c->afk || !c->ready || c->slot >= 0) continue;
             int wish = rematch_on && c->last_team1 ? (c->last_team1 == TEAM_ENEMY + 1 ? SIDE_FORTRESS : SIDE_CAMP) : c->side;   /* (a rematch: the same sides) */
             if (ms.versus && pass == 0 && wish == SIDE_ANY) continue;   /* wishes first */
             if (!ms.versus) team = TEAM_PLAYER;
@@ -1364,6 +1500,8 @@ static void start_loading(Server *s, uint32_t now)
             rtt_sum[team] += c->rtt;
             c->slot = n;
             c->assignment = ++s->next_assignment;
+            c->activity_input = c->afk_leave_assignment = 0;
+            player_activity(c, now);
             c->acked = 0;
             c->ready = 1;
             c->catching = 0;
@@ -1416,6 +1554,7 @@ static void start_loading(Server *s, uint32_t now)
     ms.players = (uint8_t)n;
     ms.bot_commands = 1;
     if (rematch_on) ms.seed = s->last_seed;   /* (a rematch: the same battlefield) */
+    if (!ms.seed && s->briefing.seed) ms.seed=s->briefing.seed;
     if (!ms.seed) ms.seed = (now * 2654435761u) ^ ((uint32_t)s->matches_played * 40503u) ^ 0x9E3779B9u;
     s->ms = ms;
     s->map_len = s->map ? (uint32_t)strlen(s->map) : 0;
@@ -1507,7 +1646,9 @@ static void finish_match(Server *s)
         r.lost[p] = t->lost;
         r.soldiers[p] = t->kills;
         r.helis[p] = t->helis_down;
-        r.cls[p] = t->cls;
+        r.cls[p] = t->rocket_launcher?TANK_RHINO:t->cls;
+        r.damage[p]=t->damage_dealt;r.shots[p]=t->shots_fired;r.hits[p]=t->shots_hit;
+        r.flags[p]=t->flags_captured;r.checkpoints[p]=t->cp_captures;r.objectives[p]=t->objective_ticks/TICK_RATE;
     }
     s->matches_played++;
     slog(s, LOG_INFO, "match %d over after %u s: %s", s->matches_played, (unsigned)(s->tick / TICK_RATE),
@@ -1549,6 +1690,8 @@ static void finish_match(Server *s)
         if (s->c[p].slot >= 0 && s->c[p].gone) s->c[p].used = 0;
         s->c[p].slot = -1;
         s->c[p].ready = 0;
+        s->c[p].activity_at = net_ms();
+        s->c[p].afk_warned = 0;
     }
     for (p = 0; p < MATCH_PLAYERS; p++) s->in_match[p] = -1;
     for (p = 0; p < NET_LOBBY_MAX; p++) { s->c[p].vote = 0; s->c[p].spectating = 0; }
@@ -1574,6 +1717,68 @@ static void finish_match(Server *s)
     snprintf(s->status, sizeof s->status, "lobby: %d of %d", server_people(s), s->cfg.max_players);
 }
 
+void server_refresh_cloud_roles(Server *s) {
+    if(!s->cfg.cloud_server[0]||!s->hooks.cloud_role)return;
+    for(int i=0;i<NET_LOBBY_MAX;i++) {
+        SrvClient *c=&s->c[i];if(!c->used||!c->authed||c->gone)continue;
+        int role=c->account_id[0]?s->hooks.cloud_role(s->hooks.ctx,c->account_id):0;
+        c->admin=role>0;
+    }
+}
+static void check_inactivity(Server *s, uint32_t now)
+{
+    int i;
+    for (i = 0; i < NET_LOBBY_MAX; i++) {
+        SrvClient *c = &s->c[i];
+        uint32_t idle, timeout, warning;
+        int playing = c->slot >= 0 && s->state == SRV_RUNNING;
+        if (!c->used || !c->authed || c->gone) continue;
+        /* Loading, reconnect catch-up, spectating and waiting for a match to end
+         * are not user inactivity. Begin a fresh grace period afterwards. */
+        if (s->state == SRV_LOADING || c->catching || c->spectating ||
+            (s->state == SRV_RUNNING && (!playing || s->ended_at || eliminated(s, c)))) {
+            c->activity_at = now;
+            c->afk_warned = 0;
+            continue;
+        }
+        timeout = (uint32_t)(playing ? s->cfg.afk_match_ms : s->cfg.afk_lobby_ms);
+        if (!timeout) {
+            c->activity_at = now;
+            c->afk_warned = 0;
+            if (!playing) c->afk = 0;
+            continue;
+        }
+        if (c->afk) continue;
+        idle = now - c->activity_at; /* unsigned elapsed time also works across clock wrap */
+        warning = s->cfg.afk_warning_ms > 0 ? (uint32_t)s->cfg.afk_warning_ms : 0;
+        if (warning > timeout / 2) warning = timeout / 2;
+        if (warning && !c->afk_warned && idle >= timeout - warning) {
+            char line[NET_CHAT];
+            unsigned seconds = idle < timeout ? (unsigned)((timeout - idle + 999) / 1000) : 0;
+            snprintf(line, sizeof line, playing ? "AFK: %u s left. Use controls or chat."
+                     : "AFK: %u s left. Change Ready or chat.", seconds);
+            say_to(s, c, line);
+            c->afk_warned = 1;
+        }
+        if (idle >= timeout) {
+            char line[NET_CHAT];
+            c->afk = 1;
+            c->ready = 0;
+            if (playing) {
+                c->afk_leave_assignment = c->assignment;
+                c->intent_flags = 0; /* automatic lobby acknowledgement is not user activity */
+                leave_match(s, c);
+            }
+            snprintf(line, sizeof line, playing ? "%s returned to lobby (AFK); use Join or Watch to return."
+                     : "%s is away (AFK) and will not hold up the next match.", c->name);
+            server_say(s, line);
+            say_to(s, c, playing ? "AFK: choose Join or Watch to return."
+                   : "AFK: change Ready, tank/team or chat.");
+            slog(s, LOG_INFO, "%s marked AFK%s", c->name, playing ? "; returned to lobby" : "");
+        }
+    }
+}
+
 int server_step(Server *s)
 {
     uint8_t buf[NET_MAX_PACKET];
@@ -1581,6 +1786,7 @@ int server_step(Server *s)
     uint32_t now = net_ms();
     int n, i;
     if (s->state == SRV_CLOSED) return SRV_CLOSED;
+    server_refresh_cloud_roles(s);
     while ((n = net_recv(s->sock, &from, buf, sizeof buf)) > 0) {
         s->pkts_in++;
         s->bytes_in += (uint32_t)n;
@@ -1600,14 +1806,16 @@ int server_step(Server *s)
         }
     }
 
+    check_inactivity(s, now);
     if (s->state == SRV_LOBBY || s->state == SRV_COUNTDOWN) {
         int here = 0, ready = 0;
         for (i = 0; i < NET_LOBBY_MAX; i++)
-            if (s->c[i].used && s->c[i].authed && !s->c[i].gone) { here++; ready += s->c[i].ready != 0; }
-        if (s->state == SRV_COUNTDOWN && s->start_host) {
+            if (s->c[i].used && s->c[i].authed && !s->c[i].gone && !s->c[i].afk) { here++; ready += s->c[i].ready != 0; }
+        if (s->maintenance) {s->state=SRV_LOBBY;s->start_host=0;}
+        else if (s->state == SRV_COUNTDOWN && s->start_host) {
             SrvClient *starter = NULL;
             for (i = 0; i < NET_LOBBY_MAX; i++)
-                if (s->c[i].used && s->c[i].authed && !s->c[i].gone && s->c[i].join_order == s->start_host)
+                if (s->c[i].used && s->c[i].authed && !s->c[i].gone && !s->c[i].afk && s->c[i].join_order == s->start_host)
                     starter = &s->c[i];
             if (!starter || (!starter->admin && starter != lobby_host(s)) || !host_can_start(s, starter)) {
                 s->state = SRV_LOBBY;
@@ -1637,7 +1845,7 @@ int server_step(Server *s)
                 start_loading(s, now);
         }
         if (s->state == SRV_LOBBY) s->start_host = 0;
-        if (s->state == SRV_LOBBY) snprintf(s->status, sizeof s->status, "lobby: %d of %d here, %d ready", here, s->cfg.max_players, ready);
+        if (s->state == SRV_LOBBY) snprintf(s->status, sizeof s->status, s->maintenance?"maintenance: no new rounds (%d of %d here, %d ready)":"lobby: %d of %d here, %d ready", here, s->cfg.max_players, ready);
     }
 
     if (s->state == SRV_LOADING) {
@@ -1668,6 +1876,7 @@ int server_step(Server *s)
                 }
                 s->state = SRV_RUNNING;
                 s->last_final = s->started = now;
+                for (i = 0; i < NET_LOBBY_MAX; i++) if (s->c[i].slot >= 0) player_activity(&s->c[i], now);
                 snprintf(s->status, sizeof s->status, "playing: %d players", s->ms.players);
             }
         }
@@ -1827,18 +2036,9 @@ static void pick_next_map(Server *s)
     work_out_room(s);
 }
 
-static int is_banned(Server *s, const uint8_t id[16], uint32_t ip)
-{
-    int i;
-    static const uint8_t zero[16];
-    if (s->hooks.ban_check) return s->hooks.ban_check(s->hooks.ctx, id, ip);
-    for (i = 0; i < s->nmem_bans; i++)
-        if ((memcmp(s->mem_bans[i].id, zero, 16) && !memcmp(s->mem_bans[i].id, id, 16)) || (s->mem_bans[i].ip && s->mem_bans[i].ip == ip))
-            return 1;
-    return 0;
-}
+static int is_banned(Server *s,const uint8_t id[16],uint32_t ip) {return server_moderation_active(s,"ban",id,ip);}
 
-static SrvClient *by_name(Server *s, const char *name)
+SrvClient *server_player_by_name(Server *s, const char *name)
 {
     int i;
     for (i = 0; i < NET_LOBBY_MAX; i++)
@@ -1852,7 +2052,7 @@ static SrvClient *by_name(Server *s, const char *name)
     return NULL;
 }
 
-static void drop_player(Server *s, SrvClient *c, int reason, const char *why)
+void server_drop_player(Server *s, SrvClient *c, int reason, const char *why)
 {
     char line[NET_CHAT];
     send_bye(s, &c->addr, reason);
@@ -1862,7 +2062,7 @@ static void drop_player(Server *s, SrvClient *c, int reason, const char *why)
     add_chat(s, -1, "", line, 0);
 }
 
-void server_command(Server *s, const char *line, char *out, size_t cap)
+void server_command_as(Server *s, SrvClient *actor, const char *line, char *out, size_t cap)
 {
     char cmd[32] = "", arg[NET_CHAT] = "", rest[NET_CHAT] = "";
     const char *p = line;
@@ -1877,15 +2077,26 @@ void server_command(Server *s, const char *line, char *out, size_t cap)
     arg[n] = 0;
     out[0] = 0;
 
+    if (actor) {
+        server_refresh_cloud_roles(s);
+        if (!actor->admin && strcmp(cmd,"help") && strcmp(cmd,"maps")) {
+            snprintf(out,cap,"that's for cloud admins (ask the server owner)"); return;
+        }
+    }
+
+    if(server_moderation_command(s,actor,cmd,arg,rest,out,cap))return;
     if (!strcmp(cmd, "help") || !cmd[0]) {
-        snprintf(out, cap, "commands: backup [FILE] (console), status, players, say TEXT, kick NAME, ban NAME [REASON], unban NAME, "
+        snprintf(out, cap, "commands: backup [FILE], diagnostics [FILE] (console), health, status, players, say TEXT, kick NAME, ban NAME [REASON], tempban NAME 10m REASON, mute NAME 10m REASON, unban NAME, unmute NAME, bans [PAGE], mutes [PAGE], "
                            "bots N, start, restart, win camp|fortress, maps, map N|next");
+    } else if (!strcmp(cmd,"health")) {
+        if(s->hooks.health)s->hooks.health(s->hooks.ctx,out,cap);else snprintf(out,cap,"Health diagnostics unavailable in this host.");
     } else if (!strcmp(cmd, "status")) {
         static const char *st[] = { "lobby", "countdown", "loading", "playing", "closed" };
         snprintf(out, cap, "%s: %d of %d here, %s, match %d%s, map %s, bots %s%d, delay %d ticks", s->cfg.name,
                  server_people(s), s->cfg.max_players, st[s->state < 5 ? s->state : 4], s->matches_played + 1,
                  s->state == SRV_RUNNING ? " on" : "", s->map_name, s->cfg.allow_bots ? "" : "off/",
                  s->cfg.fill_bots ? 9 : s->cfg.bots, s->delay);
+        if(cap>300&&s->hooks.health){size_t used=strlen(out);if(used+10<cap){snprintf(out+used,cap-used,"; ");used=strlen(out);s->hooks.health(s->hooks.ctx,out+used,cap-used);}}
     } else if (!strcmp(cmd, "players") || !strcmp(cmd, "list")) {
         size_t len = 0;
         len += (size_t)snprintf(out + len, cap - len, "%d here:", server_people(s));
@@ -1893,30 +2104,11 @@ void server_command(Server *s, const char *line, char *out, size_t cap)
             const SrvClient *c = &s->c[i];
             if (!c->used || !c->authed || c->gone) continue;
             len += (size_t)snprintf(out + len, cap - len, " %s(%s%s, %d ms)", c->name,
-                                    c->slot >= 0 ? "playing" : c->spectating ? "watching" : c->ready ? "ready" : "lobby",
+                                    c->afk ? "AFK" : c->slot >= 0 ? "playing" : c->spectating ? "watching" : c->ready ? "ready" : "lobby",
                                     c->admin ? ", admin" : "", c->rtt);
         }
     } else if (!strcmp(cmd, "say")) {
         if (rest[0]) { server_say(s, rest); snprintf(out, cap, "said"); }
-    } else if (!strcmp(cmd, "kick") || !strcmp(cmd, "ban")) {
-        SrvClient *c = by_name(s, arg);
-        int ban = !strcmp(cmd, "ban");
-        const char *reason = rest[strlen(arg)] ? rest + strlen(arg) + 1 : "";
-        if (!c) { snprintf(out, cap, "nobody called %s here", arg); return; }
-        if (ban) {
-            if (s->hooks.ban_add) s->hooks.ban_add(s->hooks.ctx, c->key_id, c->addr.ip, c->name, reason);
-            else if (s->nmem_bans < 64) {
-                memcpy(s->mem_bans[s->nmem_bans].id, c->key_id, 16);
-                s->mem_bans[s->nmem_bans].ip = c->addr.ip;
-                s->nmem_bans++;
-            }
-        }
-        slog(s, LOG_INFO, "%s %s%s%s", c->name, ban ? "banned" : "kicked", reason[0] ? ": " : "", reason);
-        snprintf(out, cap, "%s %s", c->name, ban ? "banned" : "kicked");
-        drop_player(s, c, NR_KICKED, ban ? "was banned" : "was kicked");
-    } else if (!strcmp(cmd, "unban")) {
-        int done = s->hooks.ban_remove ? s->hooks.ban_remove(s->hooks.ctx, arg) : (s->nmem_bans = 0, 1);
-        snprintf(out, cap, done ? "unbanned %s" : "no ban for %s", arg);
     } else if (!strcmp(cmd, "bots")) {
         int b = atoi(arg);
         if (b < 0 || b > 3) { snprintf(out, cap, "bots 0 to 3"); return; }
@@ -1925,6 +2117,7 @@ void server_command(Server *s, const char *line, char *out, size_t cap)
         s->cfg.allow_bots = 1;
         snprintf(out, cap, "%d computer player%s from the next match", b, b == 1 ? "" : "s");
     } else if (!strcmp(cmd, "start")) {
+        if(s->maintenance){snprintf(out,cap,"server maintenance: new rounds paused");return;}
         if (s->state != SRV_LOBBY) { snprintf(out, cap, "not in the lobby"); return; }
         for (i = n = 0; i < NET_LOBBY_MAX; i++) n += s->c[i].used && s->c[i].authed && !s->c[i].gone && s->c[i].ready;
         if (!n) { snprintf(out, cap, "nobody is ready"); return; }
@@ -1935,6 +2128,7 @@ void server_command(Server *s, const char *line, char *out, size_t cap)
         s->cfg.start_after_ms = s->cfg.start_after_ms ? s->cfg.start_after_ms : 1;
         snprintf(out, cap, "starting with the %d who are ready", n);
     } else if (!strcmp(cmd, "restart") || !strcmp(cmd, "end")) {
+        if(s->maintenance){snprintf(out,cap,"maintenance: let the current round finish");return;}
         if (s->state != SRV_RUNNING && s->state != SRV_LOADING) { snprintf(out, cap, "no match on"); return; }
         s->game.winner = -1;
         s->reason = NR_ENDED;
@@ -2001,6 +2195,11 @@ static void send_team_order(Server *s, SrvClient *c)
 }
 
 /* /commands in the chat: everyone may vote and list maps; the rest after /login */
+void server_command(Server *s,const char *line,char *out,size_t cap)
+{
+    server_command_as(s,NULL,line,out,cap);
+}
+
 static void chat_command(Server *s, SrvClient *c, const char *cmd, uint32_t cseq)
 {
     char out[NET_CHAT * 3];
@@ -2019,7 +2218,8 @@ static void chat_command(Server *s, SrvClient *c, const char *cmd, uint32_t cseq
         return;
     }
     if (!strcmp(cmd, "start") && (s->cfg.manual_start || !c->admin)) {
-        if (!s->cfg.manual_start) say_to(s, c, "this server starts automatically");
+        if (s->maintenance) say_to(s,c,"server maintenance: new rounds paused");
+        else if (!s->cfg.manual_start) say_to(s, c, "this server starts automatically");
         else if (c != lobby_host(s) && !c->admin) say_to(s, c, "only the lobby host or an admin can start the match");
         else if (s->state != SRV_LOBBY) say_to(s, c, "the lobby is already starting or playing");
         else if (!host_can_start(s, c)) say_to(s, c, "waiting for the other humans to ready up and for enough players");
@@ -2073,7 +2273,7 @@ static void chat_command(Server *s, SrvClient *c, const char *cmd, uint32_t cseq
         while (n && name[n - 1] == ' ') n--;
         if (!n || n >= sizeof target_name) { say_to(s, c, "use /slap PLAYER"); return; }
         snprintf(target_name, sizeof target_name, "%.*s", (int)n, name);
-        target = by_name(s, target_name);
+        target = server_player_by_name(s, target_name);
         if (!target || target == c) { say_to(s, c, "pick another player who is online"); return; }
         if ((c->slap_sent && now - c->slap_sent < 6000) ||
             (target->slap_received && now - target->slap_received < 6000)) {
@@ -2084,6 +2284,9 @@ static void chat_command(Server *s, SrvClient *c, const char *cmd, uint32_t cseq
         snprintf(out, sizeof out, "%s slaps @%s with a rubber tank", c->name, target->name);
         add_chat(s, -1, "", out, 0);
         return;
+    }
+    if(s->cfg.cloud_server[0]&&!strncmp(cmd,"login",5)) {
+        say_to(s,c,"Public server admins are assigned by its cloud owner on the website.");return;
     }
     if (!strcmp(cmd, "login")) {                         /* /login: a challenge; the game answers with a proof */
         uint8_t r[16];
@@ -2157,8 +2360,8 @@ static void chat_command(Server *s, SrvClient *c, const char *cmd, uint32_t cseq
         return;
     }
     if (!strcmp(cmd, "maps") || !strcmp(cmd, "help") || c->admin) {
-        if (!strcmp(cmd, "help") && !c->admin) snprintf(out, sizeof out, "/maps, /vote N, /start, /teamname NAME, /slap PLAYER, /login PASSWORD");
-        else server_command(s, cmd, out, sizeof out);
+        if (!strcmp(cmd, "help") && !c->admin) snprintf(out, sizeof out, "%s",s->cfg.cloud_server[0]?"/maps, /vote N, /start, /teamname NAME, /slap PLAYER; ask the owner for cloud admin":"/maps, /vote N, /start, /teamname NAME, /slap PLAYER, /login PASSWORD");
+        else server_command_as(s, c, cmd, out, sizeof out);
         {   /* the reply, in chat-sized pieces */
             const char *p = out;
             while (*p) {
@@ -2174,7 +2377,7 @@ static void chat_command(Server *s, SrvClient *c, const char *cmd, uint32_t cseq
         if (c->admin && strcmp(cmd, "help")) slog(s, LOG_INFO, "%s (admin): /%s", c->name, cmd);
         return;
     }
-    say_to(s, c, "that's for admins (/login PASSWORD)");
+    say_to(s,c,s->cfg.cloud_server[0]?"that's for cloud admins (ask the server owner)":"that's for admins (/login PASSWORD)");
 }
 
 void server_reconfigure(Server *s, const ServerConfig *cfg)
@@ -2193,6 +2396,14 @@ void server_reconfigure(Server *s, const ServerConfig *cfg)
     s->cfg.countdown_ms = cfg->countdown_ms;
     s->cfg.start_after_ms = cfg->start_after_ms;
     s->cfg.manual_start = cfg->manual_start;
+    s->cfg.afk_lobby_ms = cfg->afk_lobby_ms;
+    s->cfg.afk_match_ms = cfg->afk_match_ms;
+    s->cfg.afk_warning_ms = cfg->afk_warning_ms;
+    for (i = 0; i < NET_LOBBY_MAX; i++) {
+        s->c[i].activity_at = net_ms();
+        s->c[i].afk_warned = 0;
+        if (!cfg->afk_lobby_ms) s->c[i].afk = 0;
+    }
     s->cfg.allow_watching = cfg->allow_watching;
     s->cfg.weather_mode = cfg->weather_mode;
     s->cfg.spectator_delay_s = cfg->spectator_delay_s;
@@ -2200,6 +2411,7 @@ void server_reconfigure(Server *s, const ServerConfig *cfg)
     s->cfg.bot_level = cfg->bot_level;
     s->cfg.max_per_address = cfg->max_per_address;
     s->cfg.base = cfg->base;
+    memset(&s->briefing,0,sizeof s->briefing);
     s->cfg.rotation = cfg->rotation;
     if (s->state != SRV_RUNNING && s->state != SRV_LOADING) {   /* new maps (not in the middle of a match) */
         const char *one = cfg->map;
@@ -2227,13 +2439,21 @@ void server_reconfigure(Server *s, const ServerConfig *cfg)
 
 void server_fuzz_packet(Server *s, const uint8_t *buf, int n, uint32_t ip, uint16_t port)
 {
-    uint8_t copy[NET_MAX_PACKET];
+    uint8_t copy[NET_MAX_PACKET + NET_SESSION];
     NetAddr from;
+    SrvClient *c;
     if (n < 0 || n > NET_MAX_PACKET) return;
     memcpy(copy, buf, (size_t)n);
     memset(&from, 0, sizeof from);
     from.ip = ip;
     from.port = port;
+    {   /* (from a player who's in: with its session, as its game would send it, so the handlers get to look) */
+        c = find(s, &from);
+        if (c && c->authed && c->session_on && n >= 4 && copy[3] != NM_HELLO) {
+            memcpy(copy + n, c->session, NET_SESSION);
+            n += NET_SESSION;
+        }
+    }
     handle(s, &from, copy, n, net_ms());
 }
 

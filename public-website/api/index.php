@@ -67,6 +67,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && !isset($_GET['action']) &
 $cfg = ofp_config();
 $post = $_SERVER['REQUEST_METHOD'] === 'POST';
 $action = $_REQUEST['action'] ?? ($post ? '' : 'list');
+$delivery = $post && $action === 'match_delivery';
+if ($delivery) $action = 'match';
 // Release discovery does not need the listing database.
 if (!$post && $action === 'version') {
     require_once __DIR__ . '/../inc/releases.php';
@@ -147,15 +149,30 @@ if (!$post) {
         if (!is_string($w) || !is_string($mode)) reply(400, 'invalid map filter');
         $w = preg_replace('/[^a-z]/', '', strtolower($w));
         if ($mode !== '' && !isset(OFP_MAP_MODES[$mode])) reply(400, 'unknown map mode');
-        $rows = ofp_gallery_maps($w, $mode, 300);
-        if (($_GET['format'] ?? '') === 'text') {        // (the game: id, name, author, world, time, size, downloads)
+        $paged = ($_GET['paged'] ?? '') === '1';
+        $search = $_GET['q'] ?? ''; $rawIds = $_GET['ids'] ?? '';
+        if (!is_string($search) || !is_string($rawIds) || strlen($search) > 80 || strlen($rawIds) > 800) reply(400, 'invalid gallery search');
+        $ids = $rawIds === '' ? [] : explode(',', $rawIds);
+        if (count($ids) > 64 || ($rawIds !== '' && !preg_match('/^[1-9][0-9]*(,[1-9][0-9]*)*$/D', $rawIds))) reply(400, 'invalid map ids');
+        $offset = $paged ? filter_var($_GET['offset'] ?? '0', FILTER_VALIDATE_INT, ['options'=>['min_range'=>0,'max_range'=>1000000]]) : 0;
+        $limit = $paged ? filter_var($_GET['limit'] ?? '120', FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>120]]) : 300;
+        if ($offset === false || $limit === false) reply(400, 'invalid gallery page');
+        $rows = ofp_gallery_maps($w, $mode, $paged ? $limit + 1 : $limit, null, $offset, $search, $ids);
+        $more = $paged && count($rows) > $limit;
+        if ($more) array_pop($rows);
+        if (($_GET['format'] ?? '') === 'text') {
             header('Content-Type: text/plain; charset=utf-8');
-            foreach ($rows as $m)
-                echo implode("\t", [(int)$m['id'], str_replace("\t", ' ', $m['name']), str_replace("\t", ' ', (string)$m['author']),
-                                    $m['world'], $m['time'], (int)$m['size'], (int)$m['downloads']]), "\n";
+            if ($paged) echo "# OFP_GALLERY 2\t", $more ? '1' : '0', "\n";
+            $clean = fn($value) => str_replace(["\t", "\r", "\n"], ' ', (string)$value);
+            foreach ($rows as $m) {
+                $fields = [(int)$m['id'], $clean($m['name']), $clean($m['author']), $m['world'], $m['time'], (int)$m['size'], (int)$m['downloads']];
+                if ($paged) $fields[] = implode(',', $m['modes']);
+                if($paged&&($_GET['details']??'')==='1')foreach(['series_id','revision','latest_id','verified_creator','latest_revision'] as $key)$fields[]=(int)$m[$key];
+                echo implode("\t", $fields), "\n";
+            }
             exit;
         }
-        json_out(['maps' => $rows, 'generated' => time()]);
+        json_out(['maps' => $rows, 'generated' => time(), 'offset' => $offset, 'more' => $more]);
     }
     if ($action === 'join') {                            // a join code: where that server is ("host<TAB>port")
         header('Content-Type: text/plain; charset=utf-8');
@@ -255,11 +272,6 @@ if ($action === 'punch') {
     reply(200, 'ok');
 }
 if ($action === 'punches') {
-    require_once __DIR__.'/../inc/accounts.php';
-    if (!ofp_account_https() || !ofp_cloud_server((string)($_POST['cloud_server']??''),(string)($_POST['cloud_secret']??''))) reply(403,'registered cloud server required');
-    $q=$db->prepare('SELECT cloud_server FROM servers WHERE host = ? AND port = ?');
-    $q->execute([announced_host($ip,$cfg),(int)($_POST['port']??0)]);
-    if ($q->fetchColumn() !== (string)($_POST['cloud_server']??'')) reply(403,'server registration does not match');
     // a server: who wants in (their address and port, a line each)
     $sport = (int)($_POST['port'] ?? 0);
     if ($sport < 1 || $sport > 65535) reply(400, 'bad port');
@@ -347,10 +359,14 @@ if ($action === 'map_upload') {                          // a player shares a ma
     $q->execute([$hash]);
     if ($id = $q->fetchColumn()) reply(200, "ok map $id (it was here already)");
     $who = $details['author'] ?: ofp_clean((string)($_POST['author'] ?? ''), 15);
+    $db->beginTransaction();
+    try{
     $db->prepare('INSERT INTO gallery(name, author, world, time, hash, text, size, uploaded, ip) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)')
        ->execute([$name, substr($who, 0, 15), $world, $details['time'] ?: 'day',
                   $hash, $text, strlen($text), time(), $ip]);
-    $mid = $db->lastInsertId();
+    $mid = $db->lastInsertId();ofp_gallery_index($db,(int)$mid);
+    $db->commit();
+    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
     $site = ofp_settings()['site'] ?? [];
     ofp_webhook('map', ($who !== '' ? $who : 'Someone') . " shared a map: $name ($world). " . ($site['base_url'] ?? '') . '/maps/');
     reply(200, 'ok map ' . $mid);
@@ -358,15 +374,25 @@ if ($action === 'map_upload') {                          // a player shares a ma
 
 if (in_array($action, ['announce','match','live','remove','punches'], true)) {
     require_once __DIR__.'/../inc/accounts.php';
-    if (!ofp_account_https() || !ofp_cloud_server((string)($_POST['cloud_server']??''),(string)($_POST['cloud_secret']??'')))
-        reply(403,'registered cloud server required');
 }
 $port = (int)($_POST['port'] ?? 0);
 if ($port < 1 || $port > 65535) reply(400, 'bad port');
 $host = announced_host($ip, $cfg);
-$q=$db->prepare('SELECT cloud_server FROM servers WHERE host = ? AND port = ?');
-$q->execute([$host,$port]); $owner=$q->fetchColumn();
-if ($owner !== false && $owner !== null && $owner !== (string)($_POST['cloud_server']??'')) reply(403,'server registration does not match');
+$ownedId=null;
+if (in_array($action,['announce','match','live','remove'],true)) {
+    $q=$db->prepare('SELECT hidden,cloud_server FROM servers WHERE host=? AND port=?');$q->execute([$host,$port]);$existing=$q->fetch(PDO::FETCH_ASSOC);
+    $publicPost=($action==='announce' && empty($_POST['hidden'])) || ($existing && (!(int)$existing['hidden'] || !empty($existing['cloud_server']))) || in_array($action,['match','live'],true);
+    if ($publicPost) {
+        if(!ofp_account_https())reply(426,'public server credentials require HTTPS');
+        if(!ofp_account_config()['enabled'])reply(503,'cloud accounts are disabled');
+        $value=fn($k)=>is_string($_POST[$k]??null)?$_POST[$k]:'';
+        $owned=ofp_owned_server_auth($db,$value('owner_server'),$value('owner_token'),$value('server_id'));
+        if(!$owned)reply(403,'public servers require a valid paired owner credential (--pair)');
+        if(!empty($existing['cloud_server']) && $existing['cloud_server']!==$owned['id'])reply(403,'this endpoint belongs to another owned server');
+        $ownedId=$owned['id'];
+    }
+}
+
 
 if ($action === 'live') {                               // a listed server's match so far (or: it's over)
     $q = $db->prepare('SELECT 1 FROM servers WHERE host = ? AND port = ?');
@@ -391,6 +417,28 @@ if ($action === 'match') {                              // a listed server's fin
     $q->execute([$host, $port]);
     $server_name = $q->fetchColumn();
     if ($server_name === false) reply(403, 'only listed servers send matches (announce first)');
+    $event='';$deliveryHash='';$ended=time();
+    if ($delivery) {
+        $event=is_string($_POST['event_id']??null)?$_POST['event_id']:'';
+        $when=is_string($_POST['ended']??null)?$_POST['ended']:'';
+        if (!preg_match('/\A[a-f0-9]{32}\z/D',$event) || !ctype_digit($when) || strlen($when)>11 || (int)$when>time()+300 || (int)$when<time()-90*86400) reply(400,'invalid delivery identity/time');
+        $ended=(int)$when;$data=[];
+        foreach (['event_id','ended','seconds','mode','goal','world','map','winner','players','replay'] as $key) {
+            if (isset($_POST[$key]) && !is_string($_POST[$key])) reply(400,'invalid delivery payload');
+            $data[$key]=$_POST[$key]??null;
+        }
+        $hash=hash_init('sha256');
+        foreach ($data as $v) hash_update($hash,$v===null?'N':strlen($v).':'.$v);
+        $deliveryHash=hash_final($hash);
+        $db->beginTransaction();
+        $q=$db->prepare('SELECT token_hash,runtime_id,credential_expires FROM owned_servers WHERE id=? FOR UPDATE');$q->execute([$ownedId]);$current=$q->fetch(PDO::FETCH_ASSOC);
+        if (!$current || $current['token_hash']!==$owned['token_hash'] || $current['runtime_id']!==$owned['runtime_id'] || (int)$current['credential_expires']<=time()) reply(403,'server ownership changed; retry with current credentials');
+        $q=$db->prepare('SELECT payload_hash,match_id FROM match_receipts WHERE server_id=? AND event_id=?');$q->execute([$ownedId,$event]);$receipt=$q->fetch(PDO::FETCH_ASSOC);
+        if ($receipt) {
+            if (!hash_equals($receipt['payload_hash'],$deliveryHash)) reply(409,'delivery ID already has different data');
+            $db->commit();reply(200,'ok delivery '.$event.' '.$receipt['match_id']);
+        }
+    }
     $players = [];
     foreach (explode("\n", (string)($_POST['players'] ?? '')) as $line) {
         $f = explode("\t", trim($line, "\r"));
@@ -398,12 +446,13 @@ if ($action === 'match') {                              // a listed server's fin
         $players[] = ['name' => ofp_clean($f[0], 15), 'side' => $f[1] === 'fortress' ? 'fortress' : 'camp', 'won' => (int)!!$f[2],
                       'kills' => max(0, (int)$f[3]), 'score' => (int)$f[4], 'rating' => max(0, min(4000, (int)$f[5])),
                       'change' => max(-100, min(100, (int)$f[6])), 'bot' => (int)$f[7],
-                      'tank' => isset($f[8]) ? max(0, min(2, (int)$f[8])) : null,          // (0.4: the tank,
+                      'tank' => isset($f[8]) ? max(0, min(3, (int)$f[8])) : null,          // (0.4: the tank,
                       'account_id' => $f[10] ?? '',
+                      'contributions'=>count($f)>=18?array_combine(['damage','shots','hits','flags','checkpoints','objective_seconds','rescued'],array_map(static fn($v)=>max(0,min(10000000,(int)$v)),array_slice($f,11,7))):null,
                       'ach' => isset($f[9]) ? (int)$f[9] & 0xFFFF : 0];                    //  achievements just earned)
     }
     if (!$players) reply(400, 'no players');
-    $db->beginTransaction();
+    if (!$db->inTransaction()) $db->beginTransaction();
     $seenAccounts=[];
     foreach ($players as &$player) {
         if ($player['bot']) continue;
@@ -430,23 +479,29 @@ if ($action === 'match') {                              // a listed server's fin
     }
     $before = ofp_ladder_leaders($host, $port);
     $id = ofp_store_match([
-        'host' => $host, 'port' => $port, 'server_name' => $server_name, 'seconds' => max(0, min(86400, (int)($_POST['seconds'] ?? 0))),
+        'host' => $host, 'port' => $port, 'server_name' => $server_name, 'ended'=>$ended, 'seconds' => max(0, min(86400, (int)($_POST['seconds'] ?? 0))),
         'mode' => ($_POST['mode'] ?? '') === 'versus' ? 'versus' : 'together', 'world' => ofp_clean($_POST['world'] ?? '', 15),
         'map' => ofp_clean($_POST['map'] ?? '', 31), 'winner' => in_array($_POST['winner'] ?? '', ['camp', 'fortress', 'draw'], true) ? $_POST['winner'] : 'none',
         'goal' => isset(OFP_GOALS[$_POST['goal'] ?? '']) ? $_POST['goal'] : 'flag',
         'players' => $players,
     ], $replay);
-    foreach ($players as $player) if (!$player['bot'])
+    require_once __DIR__.'/../inc/career.php';
+    foreach ($players as $player) if (!$player['bot']) {
+        ofp_career_add($db,$player);
         $db->prepare('INSERT INTO account_results(match_id, account_id, won, kills, score) VALUES(?, ?, ?, ?, ?)')
            ->execute([$id,$player['account_id'],$player['won'],$player['kills'],$player['score']]);
+    }
+    if ($delivery) $db->prepare('INSERT INTO match_receipts(server_id,event_id,payload_hash,match_id,created) VALUES(?,?,?,?,?)')->execute([$ownedId,$event,$deliveryHash,$id,time()]);
     $db->commit();
+    $db->prepare('DELETE FROM match_receipts WHERE created<?')->execute([time()-180*86400]);
     foreach (ofp_ladder_leaders($host, $port) as $slug => [$lname, $leader])   // a new leader?
         if ($leader !== null && ($before[$slug][1] ?? null) !== $leader)
             ofp_webhook('ladder', "$leader now leads $lname. " . (ofp_settings()['site']['base_url'] ?? '') . "/statistics/?view=ladders&l=$slug");
-    reply(200, "ok match $id");
+    reply(200, $delivery ? "ok delivery $event $id" : "ok match $id");
 }
 
 if ($action === 'remove') {
+    if ($ownedId!==null) $db->prepare('UPDATE owned_servers SET reported_online=0 WHERE id=?')->execute([$ownedId]);
     $db->prepare('DELETE FROM servers WHERE host = ? AND port = ?')->execute([$host, $port]);
     reply(200, 'ok removed');
 }
@@ -479,7 +534,6 @@ $matches = max(0, min(1000000, (int)($_POST['matches'] ?? 0)));
 $uptime = max(0, min(10 * 365 * 86400, (int)($_POST['uptime'] ?? 0)));
 $db->beginTransaction();
 ofp_store_server([
-    'cloud_server' => (string)$_POST['cloud_server'],
     'host' => $host, 'port' => $port, 'name' => $info['name'], 'build' => $info['build'], 'players' => $info['players'],
     'max_players' => $info['max_players'], 'password' => $info['password'], 'running' => $info['running'],
     'match_players' => $info['match_players'], 'mode' => $info['versus'] ? 'versus' : 'together',
@@ -501,10 +555,18 @@ ofp_store_server([
     'score_fortress' => isset($_POST['score_fortress']) && is_numeric($_POST['score_fortress']) ? (int)$_POST['score_fortress'] : null,
     'people' => ofp_public_people($db, implode(',', array_slice(array_filter(array_map(fn($n) => ofp_clean($n, 15),
                     explode(',', (string)($_POST['people'] ?? '')))), 0, 16))),
+    'cloud_server' => $ownedId,
     'hidden' => (int)!empty($_POST['hidden']),           // (a join code only: not on the list)
     'stun' => $stun !== '' ? $stun : null,
 ]);
 
+if ($ownedId!==null) $db->prepare('UPDATE owned_servers SET name=?,updated=?,last_contact=?,reported_online=1,version=?,map=?,players=?,max_players=?,running=? WHERE id=?')->execute([$info['name'],$now,$now,ofp_clean((string)($_POST['version']??''),48),$info['map'],$info['players'],$info['max_players'],$info['running'],$ownedId]);
+
+if($ownedId!==null && isset($_POST['health'])){
+    $health=is_string($_POST['health'])?ofp_server_health($_POST['health']):null;
+    if(!$health)reply(400,'invalid operational health');
+    $db->prepare('UPDATE owned_servers SET health=?,health_updated=? WHERE id=?')->execute([json_encode($health),$now,$ownedId]);
+}
 // its leaderboard, for the web site
 if (empty($_POST['hidden']) && isset($_POST['leaders'])) ofp_store_leaders($host, $port, $info['name'], (string)$_POST['leaders']);
 // a sample for the charts, every few minutes

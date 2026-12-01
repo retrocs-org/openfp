@@ -11,12 +11,33 @@ typedef struct {
 } MapIssue;
 
 typedef struct {
+    char kind[16];
+    int16_t x, y;
+    int distance, breach, source;
+    int16_t from_x, from_y;
+} MapRouteMetric;
+enum { MAP_ROUTE_METRICS = 96 };
+typedef struct {
+    MapRouteMetric metrics[2][MAP_ROUTE_METRICS];
+    int metric_count[2];
     MapIssue issues[MAP_CHECK_MAX];    /* errors first */
     int count, errors;
     uint8_t route[MAP_H][MAP_W];       /* team bits 0–1, breach-required route bits 2–3 */
 } MapCheck;
 
+typedef struct MapCheckJob MapCheckJob;
+MapCheckJob *map_check_begin(const Game *g, MapCheck *out, int legacy_mode);
+int map_check_step(MapCheckJob *job, unsigned work_budget); /* 1 complete; bounds BFS/route work */
+unsigned map_check_visited(const MapCheckJob *job);
+void map_check_cancel(MapCheckJob *job);
 void map_check_playability(const Game *g, MapCheck *check, int legacy_mode);
 int map_issue_has_location(const Map *map, const MapIssue *issue);
+/* A scripted event (Map.triggers[index]) that can't work as written: 1 and a line (at most 39 characters,
+ * starting "TRIGGER N:"), and where (x, y; -1 when nowhere). Validation lists these as warnings. */
+int map_trigger_problem(const Map *map, int biome, int index, char text[40], int *x, int *y);
+/* Water that won't do what it seems to: shallow water or bridges this world turns to land, deep water
+ * (it sinks tanks) close to a garage exit, a flag base or an arena spawn, broken bridges on a map where
+ * they can't be rebuilt. Up to max. */
+int map_water_problems(const Map *map, int biome, MapIssue *issues, int max);
 
 #endif

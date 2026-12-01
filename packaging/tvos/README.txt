@@ -1,6 +1,10 @@
 OpenFP — Apple TV preview
 
 Requires tvOS 15 or later and an extended game controller (Xbox, PlayStation, etc.).
+A gamepad is required for every local player, including menu navigation. The
+Apple TV Remote is not supported. The title screen shows a warning until a
+gamepad is connected. Local matches wait when a player's gamepad disconnects;
+online matches continue on the server while that player's controls are neutral.
 This port shares the desktop game's worlds, networking, editor and replays.
 The on-screen keyboard lets you create profiles and enter server addresses.
 

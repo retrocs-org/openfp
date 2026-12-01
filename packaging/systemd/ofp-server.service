@@ -12,6 +12,9 @@ StateDirectory=ofp-server
 WorkingDirectory=/var/lib/ofp-server
 ExecStart=/usr/bin/ofp_server -c /etc/ofp-server/server.cfg --quiet
 ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGUSR1
+# Finish a maximum-length round before systemd considers a forced stop.
+TimeoutStopSec=35min
 Restart=on-failure
 RestartSec=5
 # it needs the network and its own folder, nothing else

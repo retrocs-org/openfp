@@ -8,12 +8,15 @@
 void config_defaults(ServerSettings *s)
 {
     memset(s, 0, sizeof *s);
+    snprintf(s->owner_file,sizeof s->owner_file,"server-owner.ini");
     snprintf(s->name, sizeof s->name, "OpenFP server");
     snprintf(s->motd, sizeof s->motd, "Welcome! Say hello, pick a tank, press READY.");
     s->port = NET_PORT;
     s->max_players = 8;
     s->min_players = 2;
     s->auto_start = 1;
+    s->afk_lobby_s = 180;
+    s->afk_warning_s = 30;
     s->time_limit_min = 20;
     s->lives = 5;
     s->powerups = 1;
@@ -40,6 +43,7 @@ void config_defaults(ServerSettings *s)
     snprintf(s->webhook_format, sizeof s->webhook_format, "text");
     snprintf(s->webhook_events, sizeof s->webhook_events, "matches, server");
     s->backup_keep = 7;
+    snprintf(s->diagnostics_file,sizeof s->diagnostics_file,"diagnostics.json");
 }
 
 /* a mode's name (the goal and modes settings): its extras bits; -1: not one */
@@ -79,9 +83,18 @@ static void strip_comment(char *v)
 
 static int yes(const char *v) { return !strcmp(v, "yes") || !strcmp(v, "true") || !strcmp(v, "1") || !strcmp(v, "on"); }
 
-int config_load(ServerSettings *s, const char *path)
+/* Bound millisecond conversions, including malformed and overflowing input. */
+static int afk_seconds(const char *v, int fallback)
 {
-    char line[1024];
+    char *end;
+    long seconds = strtol(v, &end, 10);
+    if (end == v || *end) return fallback;
+    return seconds < 0 ? 0 : seconds > 86400 ? 86400 : (int)seconds;
+}
+
+static int config_read(ServerSettings *s, const char *path,int quiet)
+{
+    char line[1024];int unknown=0;
     FILE *f = fopen(path, "r");
     config_defaults(s);
     if (!f) return -1;
@@ -101,9 +114,12 @@ int config_load(ServerSettings *s, const char *path)
         else if (!strcmp(k, "max_players")) s->max_players = atoi(v);
         else if (!strcmp(k, "min_players")) s->min_players = atoi(v);
         else if (!strcmp(k, "auto_start")) s->auto_start = yes(v);
+        else if (!strcmp(k, "afk_lobby")) s->afk_lobby_s = afk_seconds(v, s->afk_lobby_s);
+        else if (!strcmp(k, "afk_match")) s->afk_match_s = afk_seconds(v, s->afk_match_s);
+        else if (!strcmp(k, "afk_warning")) s->afk_warning_s = afk_seconds(v, s->afk_warning_s);
         else if (!strcmp(k, "public")) s->public_listed = !strcmp(v, "code") ? 2 : yes(v);   /* (code: a join code, not listed) */
-        else if (!strcmp(k, "cloud_server")) snprintf(s->cloud_server, sizeof s->cloud_server, "%s", v);
-        else if (!strcmp(k, "cloud_secret")) snprintf(s->cloud_secret, sizeof s->cloud_secret, "%s", v);
+        else if (!strcmp(k, "owner_file")) snprintf(s->owner_file,sizeof s->owner_file,"%s",v);
+        else if (!strcmp(k, "cloud_server") || !strcmp(k, "cloud_secret")) { /* obsolete registration settings */ }
         else if (!strcmp(k, "listing_url")) snprintf(s->listing_url, sizeof s->listing_url, "%s", v);
         else if (!strcmp(k, "public_host")) snprintf(s->public_host, sizeof s->public_host, "%s", v);
         else if (!strcmp(k, "announce_every")) s->announce_s = atoi(v) < 20 ? 20 : atoi(v);
@@ -167,6 +183,7 @@ int config_load(ServerSettings *s, const char *path)
         else if (!strcmp(k, "maps")) snprintf(s->maps, sizeof s->maps, "%s", v);
         else if (!strcmp(k, "rotation")) s->rotation = !strcmp(v, "random") ? ROT_RANDOM : !strcmp(v, "vote") ? ROT_VOTE : ROT_ORDER;
         else if (!strcmp(k, "status_file")) snprintf(s->status_file, sizeof s->status_file, "%s", v);
+        else if (!strcmp(k,"diagnostics_file"))snprintf(s->diagnostics_file,sizeof s->diagnostics_file,"%s",v);
         else if (!strcmp(k, "metrics_file")) snprintf(s->metrics_file, sizeof s->metrics_file, "%s", v);
         else if (!strcmp(k, "map_size")) {               /* a random battlefield's: small, medium, large, huge */
             int z;
@@ -190,16 +207,18 @@ int config_load(ServerSettings *s, const char *path)
         else if (!strcmp(k, "replays_keep")) s->replays_keep = atoi(v) < 0 ? 0 : atoi(v);
         else if (!strcmp(k, "replays_max_mb")) s->replays_max_mb = atoi(v) < 0 ? 0 : atoi(v);
         else if (!strcmp(k, "desyncs_keep")) s->desyncs_keep = atoi(v) < 0 ? 0 : atoi(v);
-        else fprintf(stderr, "%s: unknown setting \"%s\"\n", path, k);
+        else {unknown=1;if(!quiet)fprintf(stderr, "%s: unknown setting \"%s\"\n", path, k);}
     }
     fclose(f);
-    return 0;
+    return quiet&&unknown?-2:0;
 }
+int config_load(ServerSettings *s,const char *path){return config_read(s,path,0);}
+int config_load_quiet(ServerSettings *s,const char *path){return config_read(s,path,1);}
 
 void config_to_server(const ServerSettings *s, ServerConfig *o)
 {
     server_default_config(o);
-    if (s->public_listed == 1) snprintf(o->cloud_server, sizeof o->cloud_server, "%s", s->cloud_server[0] ? s->cloud_server : "unconfigured");
+    if (s->public_listed == 1) snprintf(o->cloud_server, sizeof o->cloud_server, "cloud");
     snprintf(o->name, sizeof o->name, "%s", s->name);
     snprintf(o->motd, sizeof o->motd, "%s", s->motd);
     snprintf(o->password, sizeof o->password, "%s", s->password);
@@ -212,6 +231,9 @@ void config_to_server(const ServerSettings *s, ServerConfig *o)
     o->base.map_size = (uint8_t)s->map_size;            /* (a random battlefield's size) */
     o->start_after_ms = s->start_after_s * 1000;
     o->manual_start = !s->auto_start;
+    o->afk_lobby_ms = s->afk_lobby_s * 1000;
+    o->afk_match_ms = s->afk_match_s * 1000;
+    o->afk_warning_ms = s->afk_warning_s * 1000;
     o->allow_watching = s->allow_watching;
     o->spectator_delay_s = s->spectator_delay_s;
     o->base.time_limit = (uint16_t)(s->time_limit_min * 60);
@@ -223,7 +245,7 @@ void config_to_server(const ServerSettings *s, ServerConfig *o)
     o->rotation = s->rotation;
     memcpy(o->modes, s->modes, sizeof o->modes);
     o->nmodes = s->nmodes;
-    snprintf(o->admin_password, sizeof o->admin_password, "%s", s->admin_password);
+    if(s->public_listed!=1)snprintf(o->admin_password, sizeof o->admin_password, "%s", s->admin_password);
     o->admin_plain_login = s->admin_plain_login;
     o->bots = s->bots;
     o->fill_bots = s->fill_bots;

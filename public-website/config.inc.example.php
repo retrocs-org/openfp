@@ -29,11 +29,6 @@ return [
         'session_days' => 30,
         'password_min_length' => 12, // characters; configurable from 4 to 72 (72-byte maximum)
         'require_email_verification' => true, // SMTP required; false allows immediate activation
-        // Register each public dedicated server. Generate its secret and hash with:
-        // php inc/cloud-server.php SERVER_NAME
-        'servers' => [
-            // 'retrocs-main' => 'SHA256_OF_SERVER_SECRET',
-        ],
     ],
     // An empty host or sender automatically disables password recovery.
     'smtp' => [
@@ -45,6 +40,9 @@ return [
         'bind' => '', // optional local sender IP:port, e.g. 192.0.2.10:0 or [2001:db8::10]:0
         'timeout' => 10,
     ],
+
+    // Admin sessions also expire when site.admin_token changes.
+    'admin' => ['session_seconds' => 3600, 'idle_seconds' => 1800],
 
     // php inc/migrate.php: who may change the tables (only what differs from 'db'; leave out to use 'db')
     // 'db_admin' => ['user' => 'root', 'password' => '...'],

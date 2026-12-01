@@ -17,10 +17,14 @@ void render_view(SDL_Renderer *r, const Theme *t, const Style *style, const Game
 /* Which tile types join up visually (0 = none); shared with previews. */
 int  render_connect_group(int type);
 /* night: the scene goes dark and only lights show it (N key, --night) */
+/* Editor-only magnification, using the normal world renderer and nearest pixels. */
+int render_editor_zoom(SDL_Renderer *r, const Theme *t, const Style *st, const Game *g, const SDL_Rect *view,
+                       int tile_pixels);
 void render_set_night(int on);
 void render_set_radar_zoom(int z);      /* 1 = nearby map, 2 = nearby tank dots (R key) */
 /* the sides' colours: 0 blue and red; 1 blue and orange, with a shape over every tank
  * (a ring ours, a triangle theirs) and crosses for enemies on the radar */
+void render_set_readability(int contrast, int reduced_flashes);
 void render_set_sides(int mode);
 int  render_sides(void);
 Rgb  render_side_rgb(int team);
@@ -48,4 +52,6 @@ void render_hud(SDL_Renderer *r, const Theme *t, const Game *g, int tank, int x,
 
 void render_weather(SDL_Renderer *r, const SDL_Rect *view, uint32_t tick, int weather, int time, int flashes);
 
+void render_editor_art(SDL_Renderer *r, const Style *style, int tile, int structure, const SDL_Rect *dst,
+                       Uint8 alpha);
 #endif

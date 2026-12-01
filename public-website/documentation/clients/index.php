@@ -14,7 +14,7 @@ documentation_start('clients');
   <li><strong>AmigaOS:</strong> extract the LHA and use its Workbench installer. The ECS client uses 16 colours and requires AmigaOS 3.x, a 68040 or 68060, 2 MB Chip RAM and at least 8 MB Fast RAM; 16 MB Fast RAM is recommended.</li>
 </ul>
 <pre class="code"><code>sudo zypper install libSDL2-2_0-0 libcurl4 ca-certificates</code></pre>
-<p>Other Linux distributions can use compatible packages or <a href="/source/#linux">build from source</a>. Apple TV remains an experimental build preview.</p>
+<p>Other Linux distributions can use compatible packages or <a href="/source/#linux">build from source</a>. Apple TV remains an experimental build preview. Each local player needs an Xbox, PlayStation or other supported gamepad; the Apple TV Remote is not supported.</p>
 <h2 id="profiles">Profiles and local players</h2>
 <p>Press Fire on the keyboard or controller you want to use, then select a profile or create one. A profile stores your name, avatar, favourite tank and steering choice. Additional players press Fire on their own unassigned controls to sign in. Use each player's sign-out control in the main menu to log out.</p>
 <h2 id="controls">Default controls</h2>

@@ -8,7 +8,7 @@ static const char TILE_CH[TILE_COUNT] = {
     [TILE_SAND] = '.', [TILE_ROAD] = '=', [TILE_WATER] = '~', [TILE_ROCK] = '^', [TILE_TREE] = 'T',
     [TILE_STUMP] = ',', [TILE_WALL] = '#', [TILE_RUBBLE] = ':', [TILE_BUILDING] = '.', [TILE_RUINS] = 'x',
     [TILE_FLOOR] = '.', [TILE_CANOPY] = 'P',
-    [TILE_ICE] = 'I', [TILE_OIL] = 'o', [TILE_CRATER] = 'O',
+    [TILE_ICE] = 'I', [TILE_OIL] = 'o', [TILE_CRATER] = 'O', [TILE_SHALLOW] = 'w', [TILE_BRIDGE] = 'H', [TILE_WRECK] = 'h',
 };
 
 static TileType tile_of_char(char c)
@@ -55,6 +55,136 @@ static void read_detail(char *out, unsigned cap, const char *value)
 }
 
 static int starts(const char *p, const char *word) { return !strncmp(p, word, strlen(word)); }
+
+/* ---- zone= and trigger= (scripted events; read by hand, no stdio: the web's core too) ---- */
+static int read_word(const char **q, char *out, int cap)
+{
+    int n = 0;
+    while (**q == ' ' || **q == '\t') (*q)++;
+    while (**q && **q != ' ' && **q != '\t' && **q != '\r' && **q != '\n') {
+        if (n + 1 < cap) out[n++] = **q;
+        (*q)++;
+    }
+    out[n] = 0;
+    return n;
+}
+static int word_index(const char *w, const char *const *names, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) if (!strcmp(w, names[i])) return i;
+    return -1;
+}
+static int read_number(const char **q, int lo, int hi, int *out)
+{
+    const char *start;
+    while (**q == ' ' || **q == '\t') (*q)++;
+    start = *q;
+    if (!((*start >= '0' && *start <= '9') || (*start == '-' && start[1] >= '0' && start[1] <= '9'))) return 0;   /* ("->" isn't a number) */
+    *out = read_int(q);
+    return *out >= lo && *out <= hi;
+}
+static int read_side(const char **q, int allow_any)
+{
+    char w[16];
+    int side;
+    read_word(q, w, sizeof w);
+    side = word_index(w, trigger_side_names, TRIG_SIDES);
+    return side < 0 || (!allow_any && side == TRIG_SIDE_ANY) ? -1 : side;
+}
+static int parse_zone(Map *m, const char *q)
+{
+    int id, x, y, w, h;
+    if (!read_number(&q, 1, MAP_ZONES, &id) || !read_number(&q, 0, MAP_W - 1, &x) || !read_number(&q, 0, MAP_H - 1, &y) ||
+        !read_number(&q, 1, MAP_W, &w) || !read_number(&q, 1, MAP_H, &h) || x + w > MAP_W || y + h > MAP_H) return -1;
+    m->zones[id - 1].used = 1;
+    m->zones[id - 1].x = (uint8_t)x; m->zones[id - 1].y = (uint8_t)y;
+    m->zones[id - 1].w = (uint8_t)w; m->zones[id - 1].h = (uint8_t)h;
+    return 0;
+}
+static int parse_trigger(MapTrigger *t, const char *q)
+{
+    char w[24];
+    int v, v2;
+    memset(t, 0, sizeof *t);
+    read_word(&q, w, sizeof w);
+    switch (t->cond = (uint8_t)word_index(w, trigger_condition_names, TRIG_CONDITIONS)) {
+    case TRIG_TIME: if (!read_number(&q, 0, 65535, &v)) return -1; t->cval = (uint16_t)v; break;
+    case TRIG_ENTER:
+        if (!read_number(&q, 1, MAP_ZONES, &v) || (v2 = read_side(&q, 1)) < 0) return -1;
+        t->cval = (uint16_t)v; t->cond_side = (uint8_t)v2;
+        break;
+    case TRIG_DESTROYED:
+        if (!read_number(&q, 0, MAP_W - 1, &v) || !read_number(&q, 0, MAP_H - 1, &v2)) return -1;
+        t->cx = (uint8_t)v; t->cy = (uint8_t)v2;
+        break;
+    case TRIG_RESCUED: case TRIG_KILLS:
+        if ((v2 = read_side(&q, 1)) < 0 || !read_number(&q, 1, 65535, &v)) return -1;
+        t->cond_side = (uint8_t)v2; t->cval = (uint16_t)v;
+        break;
+    case TRIG_AFTER: {
+        const char *before;
+        if (!read_number(&q, 1, MAP_TRIGGERS, &v)) return -1;
+        t->cval = (uint16_t)v;
+        before = q;
+        if (read_number(&q, 0, 65535, &v2)) t->cdelay = (uint16_t)v2; else q = before;
+        break;
+    }
+    default: return -1;
+    }
+    read_word(&q, w, sizeof w);
+    if (!strcmp(w, "repeat")) { t->repeat = 1; read_word(&q, w, sizeof w); }
+    if (strcmp(w, "->")) return -1;
+    read_word(&q, w, sizeof w);
+    if (!strcmp(w, "destroy")) {
+        const char *before = q;
+        read_word(&q, w, sizeof w);
+        if (!strcmp(w, "zone")) {
+            if (!read_number(&q, 1, MAP_ZONES, &v)) return -1;
+            t->act = TRIGA_DESTROY_ZONE; t->aval = (uint8_t)v;
+            return 0;
+        }
+        q = before;
+        if (!read_number(&q, 0, MAP_W - 1, &v) || !read_number(&q, 0, MAP_H - 1, &v2)) return -1;
+        t->act = TRIGA_DESTROY; t->ax = (uint8_t)v; t->ay = (uint8_t)v2;
+        return 0;
+    }
+    switch (t->act = (uint8_t)word_index(w, trigger_action_names, TRIG_ACTIONS)) {
+    case TRIGA_MESSAGE: {
+        unsigned n = 0;
+        if ((v = read_side(&q, 1)) < 0) return -1;
+        t->act_side = (uint8_t)v;
+        while (*q == ' ' || *q == '\t') q++;
+        while (*q && *q != '\r' && *q != '\n' && n + 1 < sizeof t->text) {
+            unsigned char ch = (unsigned char)*q++;
+            if (ch >= ' ' && ch <= '~' && (n || ch != ' ')) t->text[n++] = (char)ch;   /* (printable; no leading spaces) */
+        }
+        while (n && t->text[n - 1] == ' ') n--;
+        memset(t->text + n, 0, sizeof t->text - n);      /* (nothing left behind the end: maps compare clean) */
+        return n ? 0 : -1;
+    }
+    case TRIGA_BUILD: {
+        int type = 0, k;
+        read_word(&q, w, sizeof w);
+        for (k = 1; k < ST_TYPE_COUNT; k++) if (!strcmp(w, struct_info[k].name)) type = k;
+        if (!trigger_buildable(type) || (v = read_side(&q, 1)) < 0) return -1;
+        t->aval = (uint8_t)type; t->act_side = (uint8_t)v;
+        if (!read_number(&q, 1, MAP_W - 1, &v) || !read_number(&q, 1, MAP_H - 1, &v2)) return -1;
+        t->ax = (uint8_t)v; t->ay = (uint8_t)v2;
+        return 0;
+    }
+    case TRIGA_WEATHER:
+        read_word(&q, w, sizeof w);
+        if (!w[0]) return -1;
+        t->aval = (uint8_t)weather_from_name(w);
+        return 0;
+    case TRIGA_WIN:
+        if ((v = read_side(&q, 0)) < 0) return -1;
+        t->act_side = (uint8_t)v;
+        return 0;
+    case TRIGA_DRAW: return 0;
+    default: return -1;
+    }
+}
 
 Biome mapfile_biome(const char *text)
 {
@@ -405,6 +535,12 @@ static int mapfile_load_impl(Map *m, Base bases[2], Biome *biome, char *name, in
         } else if (starts(p, "ambient=")) {
             const char *value = p + 8;
             m->quiet = line_end(value) - value == 3 && starts(value, "off");
+        } else if (starts(p, "bridges=")) {              /* "fixed": broken bridges stay broken */
+            const char *value = p + 8;
+            m->bridges_fixed = line_end(value) - value == 5 && starts(value, "fixed");
+        } else if (starts(p, "water=")) {                /* deep water: "barrier" (the original's) or "sinks" */
+            const char *value = p + 6;
+            m->water = line_end(value) - value == 5 && starts(value, "sinks") ? MAP_WATER_SINKS : MAP_WATER_BARRIER;
         } else if (starts(p, "arena=")) {                /* an arena: no camps */
             m->arena = starts(p + 6, "yes");
         } else if (starts(p, "spawns=")) {               /* an arena's spawn points: "x,y x,y ..." (tiles, up to 8) */
@@ -442,6 +578,13 @@ static int mapfile_load_impl(Map *m, Base bases[2], Biome *biome, char *name, in
                 while (*q && *q != ',' && *q != '\n' && *q != '\r') q++;
                 if (*q == ',') q++;
                 while (*q == ' ') q++;
+            }
+        } else if (starts(p, "zone=")) {                 /* a scripted-event zone (a malformed one: left out) */
+            parse_zone(m, p + 5);
+        } else if (starts(p, "trigger=")) {              /* a scripted event (in order: "after N" counts from 1) */
+            if (m->num_triggers < MAP_TRIGGERS) {
+                if (parse_trigger(&m->triggers[m->num_triggers], p + 8) == 0) m->num_triggers++;
+                else memset(&m->triggers[m->num_triggers], 0, sizeof m->triggers[0]);   /* (no half-read leftovers) */
             }
         } else if (starts(p, "roads=preserve")) {
             m->preserve_roads = line_end(p) - p == (int)sizeof("roads=preserve") - 1;
@@ -599,6 +742,7 @@ static int inside_base(const Base *b, int x, int y)
     return x >= b->x0 && x <= b->x1 && y >= b->y0 && y <= b->y1 + 5;   /* and the road out */
 }
 
+static unsigned put_trigger(const MapTrigger *t, char *out, unsigned n, unsigned cap);
 static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome, const char *name, char *out, unsigned cap, int draft)
 {
     unsigned n = 0;
@@ -612,6 +756,7 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
 #define PUTI(v) do { char b_[12]; int k_ = 0, v_ = (v); if (v_ < 0) { PUT('-'); v_ = -v_; } \
                      do b_[k_++] = (char)('0' + v_ % 10); while ((v_ /= 10) > 0); \
                      while (k_) PUT(b_[--k_]); } while (0)
+
     PUTS("OFPMAP 1");
     PUT_FIELD("\nname=", name && name[0] ? name : "Untitled");
     if (m->details.description[0]) PUT_FIELD("\ndescription=", m->details.description);
@@ -629,6 +774,8 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
         PUTS("\nweather="); PUTS(weather_name(m->weather));
     }
     if (m->quiet) PUTS("\nambient=off");
+    if (m->water == MAP_WATER_SINKS) PUTS("\nwater=sinks");
+    if (m->bridges_fixed) PUTS("\nbridges=fixed");
     if (m->players) { PUTS("\nplayers="); PUTI(m->players); }   /* (made for so many) */
     if (m->size != SIZE_LARGE && m->size < MAP_SIZES) { PUTS("\nsize="); PUTS(map_size_name[m->size]); }   /* (LARGE: none, as before) */
     if (m->arena && m->num_spawns) {                     /* an arena, and its spawn points */
@@ -679,6 +826,17 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
             PUTI(base->x0); PUT(' '); PUTI(base->y0); PUT(' '); PUTI(base->x1); PUT(' '); PUTI(base->y1);
         }
     }
+    for (i = 0; i < MAP_ZONES; i++) {                    /* scripted events */
+        const MapZone *z = &m->zones[i];
+        if (!z->used) continue;
+        PUTS("\nzone="); PUTI(i + 1); PUT(' '); PUTI(z->x); PUT(' '); PUTI(z->y); PUT(' '); PUTI(z->w); PUT(' '); PUTI(z->h);
+    }
+    for (i = 0; i < m->num_triggers && i < MAP_TRIGGERS; i++) {
+        const MapTrigger *t = &m->triggers[i];
+        if (t->cond >= TRIG_CONDITIONS || t->act >= TRIG_ACTIONS) continue;
+        PUTS("\ntrigger=");
+        if (!(n = put_trigger(t, out, n, cap))) return 0;
+    }
     PUTS("\ntiles\n");
     for (y = 0; y < m->h; y++) {
         for (x = 0; x < m->w; x++) PUT(TILE_CH[m->type[y][x] < TILE_COUNT ? m->type[y][x] : 0]);
@@ -696,11 +854,40 @@ static unsigned mapfile_save_impl(const Map *m, const Base bases[2], Biome biome
     PUTS("end\n");
     out[n] = 0;
     return n;
+}
+
+/* one trigger as its line says it (after "trigger="): appended at out + n; the new length, 0 if out of room */
+static unsigned put_trigger(const MapTrigger *t, char *out, unsigned n, unsigned cap)
+{
+PUTS(trigger_condition_names[t->cond]);
+    switch (t->cond) {
+    case TRIG_TIME: PUT(' '); PUTI(t->cval); break;
+    case TRIG_ENTER: PUT(' '); PUTI(t->cval); PUT(' '); PUTS(trigger_side_names[t->cond_side % TRIG_SIDES]); break;
+    case TRIG_DESTROYED: PUT(' '); PUTI(t->cx); PUT(' '); PUTI(t->cy); break;
+    case TRIG_RESCUED: case TRIG_KILLS:
+        PUT(' '); PUTS(trigger_side_names[t->cond_side % TRIG_SIDES]); PUT(' '); PUTI(t->cval); break;
+    case TRIG_AFTER: PUT(' '); PUTI(t->cval); if (t->cdelay) { PUT(' '); PUTI(t->cdelay); } break;
+    }
+    if (t->repeat) PUTS(" repeat");
+    PUTS(" -> ");
+    switch (t->act) {
+    case TRIGA_MESSAGE: PUTS("message "); PUTS(trigger_side_names[t->act_side % TRIG_SIDES]); PUT_FIELD(" ", t->text); break;
+    case TRIGA_DESTROY: PUTS("destroy "); PUTI(t->ax); PUT(' '); PUTI(t->ay); break;
+    case TRIGA_DESTROY_ZONE: PUTS("destroy zone "); PUTI(t->aval); break;
+    case TRIGA_BUILD:
+        PUTS("build "); PUTS(struct_info[trigger_buildable(t->aval) ? t->aval : ST_TOWER].name); PUT(' ');
+        PUTS(trigger_side_names[t->act_side % TRIG_SIDES]); PUT(' '); PUTI(t->ax); PUT(' '); PUTI(t->ay); break;
+    case TRIGA_WEATHER: PUTS("weather "); PUTS(weather_name(t->aval)); break;
+    case TRIGA_WIN: PUTS("win "); PUTS(trigger_side_names[t->act_side & 1]); break;
+    case TRIGA_DRAW: PUTS("draw"); break;
+    }
+    return n;
+}
+
 #undef PUT
 #undef PUTS
 #undef PUTI
 #undef PUT_FIELD
-}
 
 int mapfile_load(Map *m, Base bases[2], Biome *biome, char *name, int name_len, const char *text, uint32_t seed)
 { return mapfile_load_impl(m, bases, biome, name, name_len, text, seed, 0); }
@@ -710,3 +897,17 @@ unsigned mapfile_save(const Map *m, const Base bases[2], Biome biome, const char
 { return mapfile_save_impl(m, bases, biome, name, out, cap, 0); }
 unsigned mapfile_save_draft(const Map *m, const Base bases[2], Biome biome, const char *name, char *out, unsigned cap)
 { return mapfile_save_impl(m, bases, biome, name, out, cap, 1); }
+
+/* the editor's line by line view of the scripted events (the Amiga's Triggers page): one trigger as its
+ * map file line says it, and a line read back into a trigger */
+unsigned mapfile_trigger_line(const MapTrigger *t, char *out, unsigned cap)
+{
+    unsigned n;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (t->cond >= TRIG_CONDITIONS || t->act >= TRIG_ACTIONS) return 0;
+    n = put_trigger(t, out, 0, cap);
+    out[n] = 0;
+    return n;
+}
+int mapfile_trigger_read(MapTrigger *t, const char *line) { return parse_trigger(t, line); }

@@ -65,9 +65,9 @@ int main(int argc, char **argv)
         if (strcmp(b.e[browser_pick(&b)].name, "Strong")) { printf("fuzz_ui: ranked QUICK MATCH, a strong player: not Strong\n"); return 1; }
         b.e[0].build = net_build_id() + (1u << 16);
         b.e[1].build = net_build_id();
-        if (browser_pick(&b) != 1) return 1;
-        b.e[1].build = net_build_id() - (1u << 16);
-        if (browser_pick(&b) != -1) return 1;
+        if (browser_pick(&b) != 1) { printf("fuzz_ui: QUICK MATCH skipped a compatible server\n"); return 1; }
+        b.e[1].build = (uint32_t)(NET_PROTOCOL_OLDEST - 1) << 16 | (net_build_id() & 0xFFFFu);   /* (older than we still speak) */
+        if (browser_pick(&b) != -1) { printf("fuzz_ui: QUICK MATCH picked a server older than the oldest protocol\n"); return 1; }
         printf("fuzz_ui: QUICK MATCH sorts by rating and skips version mismatches\n");
     }
     {   /* L in FIND SERVERS: the newest of a server's matches that has a replay (the listing's JSON, pretty) */

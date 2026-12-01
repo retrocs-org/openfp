@@ -68,5 +68,5 @@ if [ -n "$DRY_RUN" ]; then
     echo "Preview only; $SITE was not changed."
 else
     echo "Updated $SITE; kept config.inc.php and local data/downloads."
-    echo "Next: cd $SITE && php inc/migrate.php up"
+    echo "Next: cd $SITE && php inc/migrate.php up && sudo -u wwwrun php inc/doctor.php"
 fi

@@ -83,6 +83,15 @@ def report(folder, records):
         lines.append(f"- {row['id']}: {row['map']}, {row['goal']}, {row['profile']}/{row['level']}, "
                      f"seed {row['seed']}, {low} low-progress bot-seconds. "
                      + (f"Replay: `{replay}`." if replay else "Reproduce with the command in results.jsonl."))
+    lines += ["", "## Objective and recovery observations", "",
+              "Stalls are five or more consecutive low-progress travel samples. Early deaths occur within ten live seconds of spawning.",
+              "These are diagnostic signals, not proof of a blocked route or a bad spawn.", "",
+              "| Match | Captures | Rescues | Early deaths | Stall episodes | Longest stall (s) |", "|---|---:|---:|---:|---:|---:|"]
+    for row in sorted(good, key=lambda r: sum(t.get("early_deaths",0) + t.get("stall_episodes",0) for t in r["result"]["teams"]), reverse=True)[:20]:
+        teams = row["result"]["teams"]
+        total = lambda k: sum(t[k] for t in teams) if teams and all(k in t for t in teams) else "unavailable"
+        longest = max(t['longest_stall_seconds'] for t in teams) if teams and all('longest_stall_seconds' in t for t in teams) else "unavailable"
+        lines.append(f"| {row['id']} | {total('flag_captures')} | {total('rescued')} | {total('early_deaths')} | {total('stall_episodes')} | {longest} |")
     if failed:
         lines += ["", "## Errors / timeouts", ""]
         lines += [f"- {r['id']}: {r['status']} — {r.get('error', '')[:240]}" for r in records if r["status"] in {"error", "timeout"}]
@@ -93,7 +102,7 @@ def report(folder, records):
     temporary.replace(folder / "report.md")
     with (folder / "matches.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["id", "map", "goal", "profile", "level", "seed", "status", "winner", "time_up", "seconds", "low_progress_seconds", "team", "home_pct", "attack_pct", "repair_pct", "flag_pickups", "shots", "tank_kills", "deaths", "objective_score"])
+        writer.writerow(["id", "map", "goal", "profile", "level", "seed", "status", "winner", "time_up", "seconds", "low_progress_seconds", "team", "home_pct", "attack_pct", "repair_pct", "flag_pickups", "shots", "tank_kills", "deaths", "objective_score", "rescued", "flag_captures", "early_deaths", "stall_episodes", "longest_stall_seconds"])
         for r in records:
             result = r.get("result", {})
             for team, stats in enumerate(result.get("teams", [{}])):
@@ -104,7 +113,8 @@ def report(folder, records):
                                  result.get("ticks", 0) / result.get("tick_rate", 50), stats.get("low_progress_seconds", ""),
                                  team, pct("home_ticks"), pct("attack_ticks"), pct("repair_ticks"),
                                  stats.get("flag_pickups", ""), stats.get("shots", ""), stats.get("tank_kills", ""),
-                                 stats.get("deaths", ""), stats.get("objective_score", "")])
+                                 stats.get("deaths", ""), stats.get("objective_score", ""),
+                                 *[stats.get(k, "") for k in ("rescued", "flag_captures", "early_deaths", "stall_episodes", "longest_stall_seconds")]])
 
 
 def baseline_plan(folder):
@@ -156,7 +166,9 @@ def comparison(folder, records, baseline):
         seconds = sum(team["alive_ticks"] / row["result"]["tick_rate"]
                       for row in rows for team in row["result"]["teams"])
         pct = lambda key: round(100 * sum(team.get(key, 0) for team in teams) / max(alive, 1), 3)
-        return {"matches": len(rows), "natural_finishes": sum(not row["result"]["time_up"] for row in rows),
+        extra = {key: (sum(team[key] for team in teams) if teams and all(key in team for team in teams) else None)
+                 for key in ("rescued", "flag_captures", "early_deaths", "stall_episodes")}
+        return {**extra, "matches": len(rows), "natural_finishes": sum(not row["result"]["time_up"] for row in rows),
                 "flag_pickups": sum(team["flag_pickups"] for team in teams),
                 "objective_score": sum(team["objective_score"] for team in teams),
                 "base_pct": pct("home_ticks"), "attack_pct": pct("attack_ticks"),
@@ -176,13 +188,39 @@ def comparison(folder, records, baseline):
         pair = lambda field: f"{old[field]} / {new[field]}"
         lines.append(f"| {key} | {new['matches']} | {pair('natural_finishes')} | {pair('flag_pickups')} | "
                      f"{pair('objective_score')} | {pair('base_pct')} | {pair('attack_pct')} | {pair('low_progress_per_1000_bot_seconds')} |")
-    lines += ["", "Differences in self-play are evidence to inspect, not proof that a strategy is better against human players.", ""]
+    lines += ["", "| Group | Captures before / after | Rescues before / after | Early deaths before / after | Stall episodes before / after |",
+              "|---|---:|---:|---:|---:|"]
+    for key, values in summary.items():
+        pair = lambda field: f"{values['before'][field]} / {values['after'][field]}"
+        lines.append(f"| {key} | {pair('flag_captures')} | {pair('rescued')} | {pair('early_deaths')} | {pair('stall_episodes')} |")
+    lines += ["", "Missing historical metrics are null, never counted as zero.", "", "Differences in self-play are evidence to inspect, not proof that a strategy is better against human players.", ""]
     (folder / "comparison.md").write_text("\n".join(lines))
     (folder / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
+def regression_check(summary, expected, tolerance=10, minimum=20):
+    """A review gate, not automatic AI tuning. Incomplete runs cannot pass."""
+    values = summary["all"]
+    old, new = values["before"], values["after"]
+    problems = []
+    if new["matches"] != expected or expected < minimum:
+        problems.append(f"Need all {expected} paired matches and at least {minimum} scenarios")
+    for key, direction in (("natural_finishes", -1), ("flag_captures", -1), ("rescued", -1),
+                           ("early_deaths", 1), ("low_progress_per_1000_bot_seconds", 1)):
+        a, b = old.get(key), new.get(key)
+        if a is None or b is None:
+            problems.append(f"Baseline lacks {key}; record a fresh baseline")
+        elif direction * (b-a) > max(1, abs(a) * tolerance / 100):
+            problems.append(f"{key}: {a} -> {b}")
+    return problems
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-regression", action="store_true", help="fail on incomplete comparison or metric regression (requires baseline)")
+    parser.add_argument("--regression-percent", type=float, default=10, help="relative metric tolerance, default 10 percent")
+    parser.add_argument("--opponent-engine", type=Path, help="direct competition against another policy-capable ofp_match; --matches counts side-swapped pairs")
     parser.add_argument("--baseline", type=Path, help="repeat completed scenarios from a prior results directory and compare")
     parser.add_argument("--engine", type=Path, required=True, help="freshly built ofp_match")
     parser.add_argument("--hours", type=float, default=8)
@@ -201,7 +239,12 @@ def main(argv=None):
         parser.error("invalid time, match or replay limit")
     if not args.engine.is_file() or not os.access(args.engine, os.X_OK):
         parser.error("--engine must be an executable ofp_match")
+    if args.check_regression and not args.baseline:
+        parser.error("--check-regression requires --baseline")
+    if not 0 <= args.regression_percent <= 100:
+        parser.error("--regression-percent must be 0..100")
     baseline = None
+    regressions = []
     if args.baseline:
         try:
             baseline_folder, baseline = baseline_plan(args.baseline)
@@ -221,6 +264,13 @@ def main(argv=None):
                      for level in args.levels for profile in args.profiles]
     if not scenarios:
         parser.error("no supported maps/modes selected")
+    if args.opponent_engine:
+        if args.baseline or args.check_regression:
+            parser.error("direct competition cannot be combined with historical --baseline/--check-regression")
+        if not args.opponent_engine.is_file() or not os.access(args.opponent_engine, os.X_OK):
+            parser.error("--opponent-engine must be an executable policy-capable ofp_match")
+        from ai_duel import run
+        return run(args, scenarios)
     default_base = Path.home() / "Development/builds/OpenFirePower/AI"
     folder = (args.out or default_base / time.strftime("%Y%m%d-%H%M%S")).resolve()
     folder.mkdir(parents=True, exist_ok=False)
@@ -334,9 +384,14 @@ def main(argv=None):
             signal.signal(sig, handler)
         report(folder, records)
         if baseline:
-            comparison(folder, records, baseline)
+            summary = comparison(folder, records, baseline)
+            if args.check_regression:
+                regressions = regression_check(summary, len(baseline), args.regression_percent)
+                (folder / "regression.json").write_text(json.dumps({"passed": not regressions, "issues": regressions}, indent=2) + "\n")
+                for problem in regressions:
+                    print("REVIEW: " + problem, flush=True)
     print(f"Saved {folder / 'report.md'}", flush=True)
-    return int(any(r["status"] in {"error", "timeout"} for r in records))
+    return int(bool(regressions) or any(r["status"] in {"error", "timeout"} for r in records))
 
 
 if __name__ == "__main__":

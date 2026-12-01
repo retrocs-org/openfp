@@ -45,6 +45,7 @@ $title = $host ? 'Matches on ' . ($matches[0]['server_name'] ?? "$host:$port") :
                   <span class="<?= $p['change'] >= 0 ? 'up' : 'down' ?>"><?= $p['change'] >= 0 ? '+' : '' ?><?= (int)$p['change'] ?></span>
                 <?php endif; ?></td>
               </tr>
+              <?php if(site_contributions($p)!==''): ?><tr><td colspan="5" class="muted small"><?= h(site_contributions($p)) ?></td></tr><?php endif; ?>
             <?php endforeach; ?>
             </tbody>
           </table>

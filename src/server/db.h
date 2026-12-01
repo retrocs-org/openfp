@@ -7,6 +7,8 @@
 
 #include "common/server.h"
 
+typedef struct {int enabled,last_error;unsigned errors;uint64_t last_write;} DatabaseHealth;
+DatabaseHealth db_health(void);
 int  db_open(const char *path);            /* 0 = ok ("" = no database) */
 void db_close(void);
 void db_chat(const char *name, const char *text);
@@ -21,6 +23,11 @@ int  db_server_key(uint8_t id[16], uint8_t secret[32]);      /* made on first us
 int  db_ban_check(const uint8_t id[16], uint32_t ip);
 void db_ban_add(const uint8_t id[16], uint32_t ip, const char *name, const char *reason);
 int  db_ban_remove(const char *name);
+int db_moderation_check(const char *kind,const uint8_t key[16],uint32_t ip);
+int db_moderation_change(const char *action,const ModerationEntry *entry,const char *event_id);
+int db_moderation_receipt(const char *event_id);
+int db_moderation_list(const char *kind,ModerationEntry *out,int max,int offset);
+int db_moderation_find(const char *kind,const char *name,ModerationEntry *out);
 /* forget chat older than chat_days and matches older than match_days (0 = keep);
  * the players' totals and ratings stay. Returns rows removed. */
 int  db_prune(int chat_days, int match_days);

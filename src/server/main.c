@@ -14,6 +14,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200112L
 #endif
+#include "common/build_info.h"
 #include <signal.h>
 #include <ctype.h>
 #ifndef _WIN32
@@ -30,6 +31,11 @@
 #include "common/http.h"
 #include "server/config.h"
 #include "server/cloud_auth.h"
+#include "server/ownership.h"
+#include "server/diagnostics.h"
+#include "server/outbox.h"
+#include "server/doctor.h"
+#include "common/cloud.h"
 #include "server/db.h"
 #include "common/achieve.h"
 #include "common/rules.h"
@@ -39,8 +45,19 @@
 
 static Server srv;
 static ServerSettings st;
+static ServerOwner owner;
 static FILE *log_fp;
 static volatile sig_atomic_t stop;
+static volatile sig_atomic_t maintenance_request;
+static int draining,outbox_paused;
+static MatchOutbox outbox;
+static int have_outbox;
+static uint64_t match_uploaded;
+static int doctor_mode,map_errors;
+static uint32_t drain_at;
+#ifndef _WIN32
+static void on_maintenance(int sig){maintenance_request=sig==SIGUSR1?1:2;}
+#endif
 static int quiet;
 static time_t started_at;
 
@@ -132,12 +149,19 @@ static void add_map(ServerConfig *sc, const char *path)
     const char *base = strrchr(path, '/');
     if (nmap_texts >= NET_MAPS) return;
     if (!strncmp(path, "gallery:", 8)) {                 /* gallery:NAME: from the web site */
-        if (!(t = gallery_map(path + 8))) { fprintf(stderr, "gallery map %s isn't there: skipped\n", path + 8); return; }
-    } else if (!(t = read_file(path))) { fprintf(stderr, "map %s can't be read: skipped\n", path); return; }
+        if (!(t = gallery_map(path + 8))) {map_errors++;if(!doctor_mode)fprintf(stderr, "gallery map %s isn't there: skipped\n", path + 8); return; }
+    } else if (!(t = read_file(path))) {map_errors++;if(!doctor_mode)fprintf(stderr, "map %s can't be read: skipped\n", path); return; }
     if (mapfile_biome(t) == BIOME_SCIFI) {
-        fprintf(stderr, "map %s uses the retired Sci-Fi world: skipped\n", path);
+        map_errors++;if(!doctor_mode)fprintf(stderr, "map %s uses the retired Sci-Fi world: skipped\n", path);
         free(t);
         return;
+    }
+    if(doctor_mode){
+        static Game check;Map map;Base bases[2];Biome biome;char name[64];MatchSetup ms={0};
+        ms.seed=1;ms.players=2;ms.camp_garages=4;
+        if(mapfile_load(&map,bases,&biome,name,sizeof name,t,1)){map_errors++;free(t);return;}
+        ms.biome=(uint8_t)biome;
+        if(match_start(&check,&ms,t)){map_errors++;free(t);return;}
     }
     map_texts[nmap_texts++] = t;
     sc->maps[sc->nmaps] = t;
@@ -158,7 +182,7 @@ static void load_maps(const ServerSettings *set, ServerConfig *sc)
     char list[1024], *p, *tok;
     int i;
     for (i = 0; i < nmap_texts; i++) free(map_texts[i]);
-    nmap_texts = 0;
+    nmap_texts = 0;map_errors=0;
     sc->nmaps = 0;
     sc->map = NULL;
     snprintf(list, sizeof list, "%s", set->maps[0] ? set->maps : set->map_file);
@@ -174,7 +198,7 @@ static void load_maps(const ServerSettings *set, ServerConfig *sc)
             struct dirent *e;
             char *names[NET_MAPS];
             int k = 0, j;
-            if (!d) { fprintf(stderr, "maps folder %s can't be read\n", tok); continue; }
+            if (!d) {map_errors++;if(!doctor_mode)fprintf(stderr, "maps folder %s can't be read\n", tok); continue; }
             while ((e = readdir(d)) != NULL && k < NET_MAPS) {
                 size_t l = strlen(e->d_name);
                 if (l > 7 && !strcmp(e->d_name + l - 7, ".ofpmap") && (names[k] = (char *)malloc(l + 1)) != NULL)
@@ -195,9 +219,20 @@ static void load_maps(const ServerSettings *set, ServerConfig *sc)
     }
 }
 
+static ServerDiagnostics diagnostics(void) {
+    ServerDiagnostics d={0};d.now=(uint64_t)time(NULL);d.uptime=started_at&&d.now>(uint64_t)started_at?d.now-(uint64_t)started_at:0;
+    d.public_server=st.public_listed==1;d.state=srv.state;
+    for(int i=0;i<NET_LOBBY_MAX;i++)d.players+=srv.c[i].used&&srv.c[i].authed&&!srv.c[i].gone;
+    d.match_queued=outbox.count;d.match_oldest=outbox.oldest&&d.now>outbox.oldest?d.now-outbox.oldest:0;d.match_uploaded=match_uploaded;d.maintenance=srv.maintenance;
+    d.cloud=server_cloud_health();d.database=db_health();return d;
+}
+static int on_health(void *ctx,char *out,size_t cap){(void)ctx;ServerDiagnostics d=diagnostics();diagnostics_summary(&d,out,cap);return 0;}
+static int export_diagnostics(const char *path) {ServerDiagnostics d=diagnostics();return diagnostics_write(path,&d);}
+
 /* ---- status for monitoring: a JSON file and a Prometheus textfile ------------------- */
 static void write_status(void)
 {
+    ServerDiagnostics d=diagnostics();
     ServerInfo info;
     char tmp[600];
     FILE *f;
@@ -211,11 +246,11 @@ static void write_status(void)
             fprintf(f, "{\n  \"name\": \"%s\",\n  \"uptime\": %ld,\n  \"state\": \"%s\",\n  \"people\": %d,\n"
                        "  \"max_players\": %d,\n  \"playing\": %d,\n  \"watching\": %d,\n  \"matches\": %d,\n"
                        "  \"tick\": %u,\n  \"map\": \"%s\",\n  \"delay_ticks\": %d,\n  \"packets_in\": %u,\n"
-                       "  \"packets_out\": %u,\n  \"bytes_in\": %u,\n  \"bytes_out\": %u\n}\n",
+                       "  \"packets_out\": %u,\n  \"bytes_in\": %u,\n  \"bytes_out\": %u,\n  \"audit_queued\": %u,\n  \"audit_unfinished\": %u,\n  \"last_cloud_contact\": %llu,\n  \"database_errors\": %u\n}\n",
                     info.name, (long)(time(NULL) - started_at),
                     srv.state == SRV_RUNNING ? "playing" : srv.state == SRV_LOADING ? "loading" : srv.state == SRV_COUNTDOWN ? "countdown" : "lobby",
                     info.players, info.max_players, playing, watching, srv.matches_played, (unsigned)srv.tick, info.map,
-                    srv.delay, (unsigned)srv.pkts_in, (unsigned)srv.pkts_out, (unsigned)srv.bytes_in, (unsigned)srv.bytes_out);
+                    srv.delay, (unsigned)srv.pkts_in, (unsigned)srv.pkts_out, (unsigned)srv.bytes_in, (unsigned)srv.bytes_out,d.cloud.queued,d.cloud.unfinished,(unsigned long long)d.cloud.contact_at,d.database.errors);
             fclose(f);
             rename(tmp, st.status_file);
         }
@@ -301,8 +336,7 @@ static void send_live(int over)
     size_t cap = 0;
     if (st.public_listed != 1 || !st.listing_url[0] || !st.share_replays || !st.allow_watching) return;
     http_form_grow(&body, &cap, "action", "live");
-    http_form_grow(&body, &cap, "cloud_server", st.cloud_server);
-    http_form_grow(&body, &cap, "cloud_secret", st.cloud_secret);
+    if(st.public_host[0])http_form_grow(&body,&cap,"host",st.public_host);
     snprintf(num, sizeof num, "%u", (unsigned)st.port);
     http_form_grow(&body, &cap, "port", num);
     if (!over && srv.state == SRV_RUNNING) {
@@ -428,6 +462,14 @@ static void console(void)
                     snprintf(path, sizeof path, "%.400s/ofp_server-%s.db", st.backup_dir[0] ? st.backup_dir : ".", stamp);
                 }
                 backup_to(path, out, sizeof out);
+            } else if(!strcmp(line,"maintenance")||!strcmp(line,"maintenance cancel")){
+                maintenance_request=!strcmp(line,"maintenance cancel")?2:1;
+                snprintf(out,sizeof out,"%s",maintenance_request==1?"Maintenance requested: finish this match, pause new rounds, then exit.":"Maintenance cancelled.");
+            } else if(!strcmp(line,"maintenance status")){
+                snprintf(out,sizeof out,"Maintenance %s; match outbox %u queued%s",draining?"draining":"off",outbox.count,outbox_paused?"; new rounds paused for outbox recovery":"");
+            } else if(!strcmp(line,"diagnostics")||!strncmp(line,"diagnostics ",12)){
+                const char *path=line[11]==' '&&line[12]?line+12:st.diagnostics_file[0]?st.diagnostics_file:"diagnostics.json";
+                snprintf(out,sizeof out,"Diagnostic export %s",export_diagnostics(path)?"failed":"saved (credentials excluded)");
             } else server_command(&srv, line, out, sizeof out);
             if (out[0]) { printf("%s\n", out); fflush(stdout); }
             if (log_fp) { fprintf(log_fp, "console: %s -> %s\n", line, out); fflush(log_fp); }
@@ -443,7 +485,7 @@ static void log_line(void *ctx, int level, const char *msg)
     time_t t = time(NULL);
     struct tm *tm = localtime(&t);
     (void)ctx;
-    if (level < st.log_level) return;
+    if (doctor_mode||level < st.log_level) return;
     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", tm);
     if (log_fp) { fprintf(log_fp, "%s [%s] %s\n", when, names[level & 3], msg); fflush(log_fp); }
     if (!quiet) { printf("%s [%s] %s\n", when, names[level & 3], msg); fflush(stdout); }
@@ -460,6 +502,7 @@ static char *read_file(const char *path);
 
 /* a finished match, to the listing (public servers with share_matches): the result,
  * everyone's part and rating, and (share_replays) the replay to download */
+static char pending_event[33];
 static char *pending_match;                  /* built at the end of a match, sent from the main loop */
 
 /* ---- webhooks: a line in a chat room (Rocket.Chat, Slack, Mattermost, Matrix's hookshot:
@@ -541,35 +584,35 @@ static void hook_match(const Server *s, const MatchResult *r)
     hook_say("matches", text);
 }
 
+static void persist_pending_match(void);
 static void share_match(const Server *s, const MatchResult *r, const Replay *rep)
 {
-    char *body = NULL, num[32], line[200], players[1600] = "";
+    char *body = NULL, num[32], line[350], players[3000] = "";
     size_t cap = 0;
     int p;
     for (p = 0; p < r->players; p++) {
-        snprintf(line, sizeof line, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%s\n", r->bot[p] ? "Computer" : r->name[p],
+        snprintf(line, sizeof line, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n", r->bot[p] ? "Computer" : r->name[p],
                  r->team[p] == TEAM_PLAYER ? "camp" : "fortress", r->won[p], r->kills[p], r->score[p],
                  r->bot[p] ? 0 : r->rating[p], r->bot[p] ? 0 : r->rating_change[p], r->bot[p], r->cls[p],
-                 (unsigned)r->earned[p], r->account_id[p]);
+                 (unsigned)r->earned[p], r->account_id[p],(unsigned)r->damage[p],(unsigned)r->shots[p],(unsigned)r->hits[p],(unsigned)r->flags[p],(unsigned)r->checkpoints[p],(unsigned)r->objectives[p],(unsigned)r->saved[p]);
         if (strlen(players) + strlen(line) < sizeof players) strcat(players, line);
     }
-    http_form_grow(&body, &cap, "action", "match");
-    http_form_grow(&body, &cap, "cloud_server", st.cloud_server);
-    http_form_grow(&body, &cap, "cloud_secret", st.cloud_secret);
-    snprintf(num, sizeof num, "%u", (unsigned)st.port); http_form_grow(&body, &cap, "port", num);
-    if (st.public_host[0]) http_form_grow(&body, &cap, "host", st.public_host);
-    snprintf(num, sizeof num, "%u", (unsigned)(r->ticks / TICK_RATE)); http_form_grow(&body, &cap, "seconds", num);
-    http_form_grow(&body, &cap, "mode", r->versus ? "versus" : "together");
-    http_form_grow(&body, &cap, "goal", goal_name(s->game.extras));
-    http_form_grow(&body, &cap, "world", biome_name((Biome)r->biome));
-    http_form_grow(&body, &cap, "map", s->map ? s->map_name : "random");
-    http_form_grow(&body, &cap, "winner", r->winner == TEAM_PLAYER ? "camp" : r->winner == TEAM_ENEMY ? "fortress" : r->draw ? "draw" : "none");
-    http_form_grow(&body, &cap, "players", players);
+    if(http_form_grow(&body, &cap, "action", "match_delivery"))goto failed;
+    uint8_t event[16];if(server_secure_random(event,sizeof event))goto failed;cloud_hex(event,sizeof event,pending_event);
+    if(http_form_grow(&body,&cap,"event_id",pending_event))goto failed;
+    snprintf(num,sizeof num,"%llu",(unsigned long long)time(NULL));if(http_form_grow(&body,&cap,"ended",num))goto failed;
+    snprintf(num, sizeof num, "%u", (unsigned)(r->ticks / TICK_RATE)); if(http_form_grow(&body, &cap, "seconds", num))goto failed;
+    if(http_form_grow(&body, &cap, "mode", r->versus ? "versus" : "together"))goto failed;
+    if(http_form_grow(&body, &cap, "goal", goal_name(s->game.extras)))goto failed;
+    if(http_form_grow(&body, &cap, "world", biome_name((Biome)r->biome)))goto failed;
+    if(http_form_grow(&body, &cap, "map", s->map ? s->map_name : "random"))goto failed;
+    if(http_form_grow(&body, &cap, "winner", r->winner == TEAM_PLAYER ? "camp" : r->winner == TEAM_ENEMY ? "fortress" : r->draw ? "draw" : "none"))goto failed;
+    if(http_form_grow(&body, &cap, "players", players))goto failed;
     if (st.share_replays && rep && rep->ticks) {         /* the replay, as the file ofp_match verify reads */
         const char *tmp = "ofp_server-replay.tmp";       /* (beside the log and the database) */
         char *txt;
         if (replay_save(rep, tmp) == 0 && (txt = read_file(tmp)) != NULL) {
-            if (strlen(txt) < 3000000) http_form_grow(&body, &cap, "replay", txt);
+            if (strlen(txt) < 3000000 && http_form_grow(&body, &cap, "replay", txt)){free(txt);remove(tmp);goto failed;}
             free(txt);
         }
         remove(tmp);
@@ -578,20 +621,48 @@ static void share_match(const Server *s, const MatchResult *r, const Replay *rep
      * server running meanwhile (keep_serving), which mustn't start on the same match again */
     free(pending_match);
     pending_match = body;
+    persist_pending_match();return;
+failed:
+    free(body);outbox_paused=1;server_set_maintenance(&srv,1);
+    log_line(NULL,LOG_ERROR,"Cannot serialize match report; new rounds paused. Preserve local database/replay for recovery.");
 }
 
+static void persist_pending_match(void)
+{
+    if(!pending_match)return;
+    if(have_outbox && !outbox_add(&outbox,pending_event,owner.id,st.listing_url,pending_match)) {
+        free(pending_match);pending_match=NULL;
+        if(outbox_paused){outbox_paused=0;if(!draining)server_set_maintenance(&srv,0);}
+    } else if(!outbox_paused){
+        log_line(NULL,LOG_ERROR,"Match report could not be queued; new rounds paused. Check outbox permissions, capacity and disk space.");
+        outbox_paused=1;server_set_maintenance(&srv,1);
+    }
+}
 static void send_pending_match(void)
 {
-    char resp[256], line[200];
-    char *body = pending_match;
-    int status;
-    pending_match = NULL;
-    status = http_request_idle(st.listing_url, body, resp, sizeof resp, 15000, keep_serving, NULL);
-    if (status != 200) {
-        snprintf(line, sizeof line, "listing: the match wasn't taken (%s%.100s)", status < 0 ? "no answer" : "", status < 0 ? "" : resp);
-        log_line(NULL, LOG_WARN, line);
-    } else log_line(NULL, LOG_DEBUG, "listing: match shared");
-    free(body);
+    static uint32_t next_try;static unsigned failures;static int tried,last_error;
+    uint32_t now=net_ms();if(!have_outbox||(tried&&(int32_t)(now-next_try)<0))return;
+    OutboxRecord record;int result=outbox_peek(&outbox,&record);if(!result)return;
+    tried=1;next_try=now+5000u;
+    if(result<0){if(last_error!=-99)log_line(NULL,LOG_ERROR,"Match outbox needs inspection; queued reports retained.");last_error=-99;return;}
+    if(strcmp(record.server,owner.id)||strcmp(record.url,st.listing_url)) {
+        if(last_error!=-98)log_line(NULL,LOG_ERROR,"Outbox belongs to a different server/service; reports retained, never sent to another owner.");
+        last_error=-98;outbox_record_free(&record);return;
+    }
+    char *body=record.body,number[24],reply[256];size_t cap=strlen(body)+1;record.body=NULL;
+    int failed=server_owner_form_grow(&owner,srv.server_id,&body,&cap);
+    snprintf(number,sizeof number,"%u",(unsigned)st.port);failed|=http_form_grow(&body,&cap,"port",number);
+    if(st.public_host[0])failed|=http_form_grow(&body,&cap,"host",st.public_host);
+    int status=failed?-1:http_request_idle(st.listing_url,body,reply,sizeof reply,15000,keep_serving,NULL);
+    free(body);char event[33],extra;unsigned long long match_id;
+    int accepted=status==200 && sscanf(reply,"ok delivery %32[0123456789abcdef] %llu %c",event,&match_id,&extra)==2 && match_id>0 && !strcmp(event,record.event);
+    if(accepted && !outbox_ack(&outbox,record.event)){match_uploaded=(uint64_t)time(NULL);failures=0;tried=0;last_error=0;log_line(NULL,LOG_DEBUG,"Match delivery acknowledged; durable queue entry removed.");}
+    else {
+        if(failures<6)failures++;unsigned seconds=5u<<failures;if(seconds>300)seconds=300;next_try=net_ms()+seconds*1000u;
+        int reason=status==200?-97:status;
+        if(reason!=last_error){char line[160];snprintf(line,sizeof line,"Match delivery not acknowledged (HTTP %d); report retained for retry.",status);log_line(NULL,LOG_WARN,line);}last_error=reason;
+    }
+    outbox_record_free(&record);
 }
 
 static void on_match(void *ctx, const Server *s, MatchResult *r, const Replay *rep)
@@ -620,10 +691,19 @@ static int  on_ban_check(void *ctx, const uint8_t id[16], uint32_t ip) { (void)c
 static void on_ban_add(void *ctx, const uint8_t id[16], uint32_t ip, const char *n, const char *r) { (void)ctx; db_ban_add(id, ip, n, r); }
 static int  on_ban_remove(void *ctx, const char *n) { (void)ctx; return db_ban_remove(n); }
 
-static void keep_serving(void *ctx) { (void)ctx; server_step(&srv); }
+static void apply_maintenance(void){
+    if(maintenance_request){int request=maintenance_request;maintenance_request=0;
+        draining=request==1;drain_at=0;server_set_maintenance(&srv,draining||outbox_paused);
+    }
+}
+static void keep_serving(void *ctx) { (void)ctx; apply_maintenance();server_step(&srv); }
 
 /* tell the listing service we're here (and what's going on) */
 static char join_code[8];                            /* the listing's code for this server */
+static int on_moderation_change(void *ctx,const char *action,const ModerationEntry *entry,const char *id){(void)ctx;return db_moderation_change(action,entry,id);}
+static int on_moderation_check(void *ctx,const char *kind,const uint8_t key[16],uint32_t ip){(void)ctx;return db_moderation_check(kind,key,ip);}
+static int on_moderation_list(void *ctx,const char *kind,ModerationEntry *entries,int max,int offset){(void)ctx;return db_moderation_list(kind,entries,max,offset);}
+static int on_moderation_find(void *ctx,const char *kind,const char *name,ModerationEntry *entry){(void)ctx;return db_moderation_find(kind,name,entry);}
 static void announce(int leaving)
 {
     static char body[16384];                             /* (the leaderboard and who's on take room) */
@@ -633,9 +713,8 @@ static void announce(int leaving)
     int status;
     server_info(&srv, &info);
     http_form(body, sizeof body, "action", leaving ? "remove" : "announce");
+    if(st.public_listed==1&&server_owner_form(&owner,srv.server_id,body,sizeof body))return;
     snprintf(num, sizeof num, "%u", (unsigned)st.port); http_form(body, sizeof body, "port", num);
-    http_form(body, sizeof body, "cloud_server", st.cloud_server);
-    http_form(body, sizeof body, "cloud_secret", st.cloud_secret);
     http_form(body, sizeof body, "name", info.name);
     snprintf(num, sizeof num, "%u", (unsigned)info.build); http_form(body, sizeof body, "build", num);
     snprintf(num, sizeof num, "%d", info.players); http_form(body, sizeof body, "players", num);
@@ -648,7 +727,7 @@ static void announce(int leaving)
     http_form(body, sizeof body, "map", info.map);
     snprintf(num, sizeof num, "%d", srv.matches_played); http_form(body, sizeof body, "matches", num);
     snprintf(num, sizeof num, "%ld", (long)(time(NULL) - started_at)); http_form(body, sizeof body, "uptime", num);
-    http_form(body, sizeof body, "motd", st.motd);
+    http_form(body, sizeof body, "motd", srv.maintenance?"Maintenance: finishing this round; new rounds paused.":st.motd);
     if (st.public_host[0]) http_form(body, sizeof body, "host", st.public_host);
     if (st.public_listed == 2) http_form(body, sizeof body, "hidden", "1");   /* (public = code: not on the list) */
     if (srv.have_public) {                               /* (how the internet sees us: NAT traversal) */
@@ -712,6 +791,11 @@ static void announce(int leaving)
         }
         http_form(body, sizeof body, "leaders", lines);
     }
+    if(st.public_listed==1){
+        ServerCloudHealth h=server_cloud_health();char health[600];uint64_t now=(uint64_t)time(NULL);
+        snprintf(health,sizeof health,"{\"format\":1,\"maintenance\":%d,\"matches\":%u,\"match_oldest\":%llu,\"match_upload\":%llu,\"moderation\":%u,\"moderation_oldest\":%llu,\"cloud_contact\":%llu,\"database_errors\":%u}",srv.maintenance,outbox.count,(unsigned long long)(outbox.oldest&&now>outbox.oldest?now-outbox.oldest:0),(unsigned long long)match_uploaded,h.queued,(unsigned long long)(h.oldest&&now>h.oldest?now-h.oldest:0),(unsigned long long)h.contact_at,db_health().errors);
+        http_form(body,sizeof body,"health",health);
+    }
     status = http_request_idle(st.listing_url, body, resp, sizeof resp, 8000, keep_serving, NULL);
     if (status != 200) {
         char line[700];
@@ -756,8 +840,6 @@ static void nat_traversal(uint32_t now)
         polled = now ? now : 1;
         body[0] = 0;
         http_form(body, sizeof body, "action", "punches");
-        http_form(body, sizeof body, "cloud_server", st.cloud_server);
-        http_form(body, sizeof body, "cloud_secret", st.cloud_secret);
         if (st.public_host[0]) http_form(body, sizeof body, "host", st.public_host);
         snprintf(num, sizeof num, "%u", (unsigned)st.port);
         http_form(body, sizeof body, "port", num);
@@ -779,12 +861,15 @@ static void nat_traversal(uint32_t now)
 
 int main(int argc, char **argv)
 {
+#ifndef _WIN32
+    signal(SIGUSR1,on_maintenance);signal(SIGUSR2,on_maintenance);
+#endif
     const char *cfg_path = "server.cfg";
     ServerConfig sc;
     ServerHooks hooks;
     char last[96] = "";
-    uint32_t last_announce = 0, last_status = 0, last_prune = 0, last_backup = 0;
-    int i, port_override = -1, public_override = 0, check = 0, have_db = 0;
+    uint32_t last_announce = 0, last_status = 0, last_prune = 0, last_backup = 0,last_audit_recovery=0,last_diagnostics=0;
+    int i, port_override = -1, public_override = 0, check = 0, have_db = 0, owner_login = 0, doctor=0;
     const char *backup_file = NULL;
     const char *name_override = NULL;
     for (i = 1; i < argc; i++) {
@@ -794,21 +879,52 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--public")) public_override = 1;
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
         else if (!strcmp(argv[i], "--check")) check = 1;
+        else if (!strcmp(argv[i],"--doctor")) doctor=1;
+        else if ((!strcmp(argv[i], "--pair") || !strcmp(argv[i], "--owner-login"))) owner_login = 1;
+        else if (!strcmp(argv[i], "--features")){puts("maintenance=1\nmatch_outbox=1\nresumable_pairing=1\ndoctor=1");return 0;}
         else if (!strcmp(argv[i], "--version")) {
-            printf("ofp_server %s, network protocol %d (oldest %d), rules %08x\n", OFP_VERSION, NET_PROTOCOL,
+            printf("ofp_server %s, network protocol %d (oldest %d), rules %08x\n", OFP_BUILD_LABEL, NET_PROTOCOL,
                    NET_PROTOCOL_OLDEST, (unsigned)net_rules());
             return 0;
         }
         else if (!strcmp(argv[i], "--backup") && i + 1 < argc) backup_file = argv[++i];
-        else { fprintf(stderr, "usage: ofp_server [-c server.cfg] [--port N] [--name TEXT] [--public] [--quiet] [--check]\n"); return 1; }
+        else { fprintf(stderr, "usage: ofp_server [-c server.cfg] [--port N] [--name TEXT] [--public] [--quiet] [--check] [--pair]\n"); return 1; }
     }
-    if (config_load(&st, cfg_path) != 0)
+    doctor_mode=doctor;
+    int config_read=(doctor?config_load_quiet(&st,cfg_path):config_load(&st,cfg_path))==0;
+    if (!config_read&&!doctor)
         fprintf(stderr, "%s not found: running with the defaults (see server.cfg.example)\n", cfg_path);
     if (port_override > 0) st.port = (uint16_t)port_override;
     if (name_override) snprintf(st.name, sizeof st.name, "%s", name_override);
     if (public_override) st.public_listed = 1;
-    if (st.public_listed && (!st.cloud_server[0] || strlen(st.cloud_secret) != 64 || !http_has_tls() || strncmp(st.listing_url, "https://", 8))) {
-        fprintf(stderr, "Listed and join-code servers require cloud_server, cloud_secret and HTTPS support. See docs/ACCOUNTS.md.\n");
+    if(doctor) {
+        if(check||owner_login||backup_file){fprintf(stderr,"Use --doctor on its own with configuration overrides.\n");return 1;}
+        config_to_server(&st,&sc);load_maps(&st,&sc);
+        int result=server_doctor(&st,config_read,!map_errors&&(!(st.maps[0]||st.map_file[0])||sc.nmaps>0),sc.nmaps);
+        for(int j=0;j<nmap_texts;j++)free(map_texts[j]);return result;
+    }
+    if(!check&&!owner_login&&st.public_listed==1&&server_owner_pending(st.owner_file)){
+        char error[128];int resumed=server_owner_resume(st.owner_file,error);
+        if(resumed<0){fprintf(stderr,"%s\n",error);return 1;}
+        if(resumed>0)fprintf(stderr,"Pending setup needs a fresh PIN; current credential will be used if still valid. Run --pair.\n");
+    }
+    if(owner_login) {
+        char error[128];int result=server_owner_interactive(st.owner_file,error);
+        if(result)fprintf(stderr,"%s\n",error);
+        else printf("Server paired. Start or restart it to use this credential. Manage it at https://openfp.retrocs.org/account/#my-servers.\n");
+        return result?1:0;
+    }
+    if(st.public_listed==1 && st.listing_url[0] && (strncmp(st.listing_url,"https://",8)||strpbrk(st.listing_url,"\r\n@#"))) {
+        fprintf(stderr,"Public listing_url must use HTTPS without embedded credentials or a fragment.\n");return 1;
+    }
+    if(st.public_listed==1) {
+        char error[128];if(server_owner_load(&owner,st.owner_file,error)){fprintf(stderr,"%s Owner file: %s\n",error,st.owner_file);return 1;}
+        if(owner.expires && owner.expires<=(uint64_t)time(NULL)) {
+            fprintf(stderr,"Server credential expired. Get a new PIN for this server in My servers and run --pair.\n");return 1;
+        }
+    }
+    if (st.public_listed == 1 && !http_has_tls()) {
+        fprintf(stderr, "Public servers require HTTPS support to check cloud login tickets with the account service. Build with libcurl.\n");
         return 1;
     }
     if (st.public_listed && !strncmp(st.listing_url, "https://", 8) && !http_has_tls())
@@ -819,7 +935,8 @@ int main(int argc, char **argv)
                "max_players    %d\nmin_players    %d\ncountdown      %d s\npublic         %s\n",
                st.name, st.motd, (unsigned)st.port, st.password[0] ? "(set)" : "(none: anyone may join)",
                st.max_players, st.min_players, st.countdown_s, st.public_listed ? "yes" : "no");
-        printf("version        %s, protocol %d, rules %08x\n", OFP_VERSION, NET_PROTOCOL, (unsigned)net_rules());
+        printf("version        %s, protocol %d, rules %08x\n", OFP_BUILD_LABEL, NET_PROTOCOL, (unsigned)net_rules());
+        if (st.public_listed==1)printf("cloud_owner    %s (credential loaded; website checked at startup)\nowner_file     %s\n",owner.name[0]?owner.name:"(connected)",st.owner_file);
         if (st.public_listed) {
             printf("https          %s\n", http_has_tls() ? "yes (libcurl)" : "no: https:// addresses are asked over http://");
             printf("listing_url    %s\npublic_host    %s\nannounce_every %d s\n", st.listing_url[0] ? st.listing_url : "(missing!)",
@@ -860,8 +977,10 @@ int main(int argc, char **argv)
         printf("watching       %s\n", !st.allow_watching ? "off" : st.spectator_delay_s ? "on, delayed" : "on, live");
         if (st.allow_watching && st.spectator_delay_s) printf("               %d s behind the match\n", st.spectator_delay_s);
         printf("auto_start     %s\n", st.auto_start ? "yes" : "no (lobby host starts)");
+        printf("afk_lobby      %d s (0 disables)\nafk_match      %d s (0 disables)\nafk_warning    %d s before timeout\n",
+               st.afk_lobby_s, st.afk_match_s, st.afk_warning_s);
         printf("start_after    %s\nadmin_password %s\nmax_per_addr.  %d\nstatus_file    %s\nmetrics_file   %s\n",
-               st.start_after_s ? "set" : "(wait for everyone)", st.admin_password[0] ? "(set)" : "(none: no admins from the chat)",
+               st.start_after_s ? "set" : "(wait for everyone)", st.public_listed==1?"(cloud owner/admin list)":st.admin_password[0] ? "(set)" : "(none: no admins from the chat)",
                st.max_per_address, st.status_file[0] ? st.status_file : "(none)", st.metrics_file[0] ? st.metrics_file : "(none)");
         if (st.start_after_s) printf("               start %d s after min_players are ready\n", st.start_after_s);
         {
@@ -903,21 +1022,27 @@ int main(int argc, char **argv)
         log_line(NULL, LOG_INFO, line);
     }
     memset(&hooks, 0, sizeof hooks);
-    hooks.log = log_line;
+    hooks.log = log_line;hooks.health=on_health;
     hooks.chat = on_chat;
     hooks.match_over = on_match;
     hooks.desync = on_desync;
     http_ipv4_first(1);                                   /* (announced by IPv4: the address every player reaches) */
     hooks.leaders = on_leaders;
     if (st.public_listed == 1) {
-        if (server_cloud_start(st.cloud_server, st.cloud_secret)) { fprintf(stderr, "Could not start cloud authentication.\n"); return 1; }
         hooks.cloud_verify = server_cloud_verify;
+        hooks.cloud_role = server_cloud_role;
+        hooks.admin_event = server_cloud_event;hooks.admin_result=server_cloud_result;
     }
     if (have_db) {                                        /* keys and names kept: they last across restarts */
         hooks.key_get = on_key_get; hooks.key_put = on_key_put;
         hooks.name_get = on_name_get; hooks.name_put = on_name_put;
         hooks.server_key = on_server_key;
+        hooks.moderation_change=on_moderation_change;hooks.moderation_check=on_moderation_check;hooks.moderation_list=on_moderation_list;hooks.moderation_find=on_moderation_find;
         hooks.ban_check = on_ban_check; hooks.ban_add = on_ban_add; hooks.ban_remove = on_ban_remove;
+    }
+    if(st.public_listed==1 && st.share_matches) {
+        if(outbox_open(&outbox,st.owner_file)||outbox_target(&outbox,owner.id,st.listing_url)){fprintf(stderr,"Cannot open private match outbox beside owner_file. Reports must be durable before serving.\n");return 1;}
+        have_outbox=1;
     }
     if (server_open(&srv, st.port, &sc, &hooks) != 0) {
         char line[96];
@@ -925,10 +1050,16 @@ int main(int argc, char **argv)
         log_line(NULL, LOG_ERROR, line);
         return 1;
     }
+    if(st.public_listed==1 && server_cloud_start(&owner,srv.server_id,st.owner_file,db_moderation_receipt)) {
+        fprintf(stderr,"Cloud owner authentication failed: %s\n",server_cloud_error());server_close(&srv);return 1;
+    }
     if (st.public_listed && !st.listing_url[0]) log_line(NULL, LOG_WARN, "public = yes but no listing_url: not published");
     signal(SIGINT, on_signal);
 #ifdef SIGTERM
     signal(SIGTERM, on_signal);
+#ifndef _WIN32
+    signal(SIGUSR1,on_maintenance);signal(SIGUSR2,on_maintenance);
+#endif
 #endif
 #ifdef SIGHUP
     signal(SIGHUP, on_hup);                              /* kill -HUP: read server.cfg again */
@@ -944,8 +1075,27 @@ int main(int argc, char **argv)
     }
     while (!stop) {
         uint32_t now = net_ms();
+        if(st.public_listed==1) {
+            static uint32_t checked;static uint64_t warned_expiry;static int warned;
+            if(!checked || (uint32_t)(now-checked)>=60000u) {
+                checked=now?now:1;ServerCloudHealth health=server_cloud_health();
+                int warning=server_owner_expiry_warning(health.expires_at,(uint64_t)time(NULL));
+                if(warning && (warning!=warned || health.expires_at!=warned_expiry)) {
+                    char line[256],date[32]="unknown";time_t at=(time_t)health.expires_at;struct tm *utc=gmtime(&at);
+                    if(utc)strftime(date,sizeof date,"%Y-%m-%d %H:%M UTC",utc);
+                    snprintf(line,sizeof line,"Server credential %s (expires %s). Get a PIN using Pair again in My servers; run --pair and restart before expiry.",warning<0?"has expired":warning==1?"expires within one day":warning==7?"expires within seven days":"expires within fourteen days",date);
+                    log_line(NULL,LOG_WARN,line);warned=warning;warned_expiry=health.expires_at;
+                }
+            }
+        }
+        apply_maintenance();
         server_step(&srv);
-        if (pending_match) send_pending_match();
+        if(draining && (srv.state==SRV_LOBBY||srv.state==SRV_COUNTDOWN)) {
+            if(!drain_at){drain_at=now+5000u;server_say(&srv,"Maintenance: restarting in five seconds. Match reports have been queued.");}
+            else if((int32_t)(now-drain_at)>=0 && !pending_match){stop=1;continue;}
+        }
+        if(pending_match)persist_pending_match();
+        send_pending_match();
         if (hook_n) hook_send_all();
         {   /* live on the web site */
             static uint32_t last_live;
@@ -954,6 +1104,9 @@ int main(int argc, char **argv)
             if (srv.state != SRV_RUNNING && was_running) { send_live(1); was_running = 0; last_live = 0; }
         }
         if (getenv("OFP_TEST_CRASH") && srv.state == SRV_RUNNING && srv.tick > 200) raise(SIGSEGV);   /* (tests) */
+        if(st.public_listed==1&&server_cloud_revoked()) {
+            log_line(NULL,LOG_ERROR,"Server credential revoked or expired. Get a new PIN in My servers and run --pair.");break;
+        }
         console();
         if (reload) {                                     /* new settings, same port; and a new log file (logrotate) */
             ServerSettings n;
@@ -963,12 +1116,8 @@ int main(int argc, char **argv)
             if (st.log_file[0]) log_fp = fopen(st.log_file, "a");
             if (config_load(&n, cfg_file) == 0) {
                 n.port = st.port;
-                if (n.public_listed != st.public_listed || strcmp(n.cloud_server, st.cloud_server) || strcmp(n.cloud_secret, st.cloud_secret)) {
-                    log_line(NULL, LOG_ERROR, "Cloud/public settings require a server restart; reload ignored.");
-                    continue;
-                }
-                if (n.public_listed && strncmp(n.listing_url, "https://", 8)) {
-                    log_line(NULL, LOG_ERROR, "Public listing requires HTTPS; reload ignored.");
+                if (n.public_listed != st.public_listed || strcmp(n.owner_file,st.owner_file) || n.share_matches!=st.share_matches || strcmp(n.listing_url,st.listing_url)) {
+                    log_line(NULL, LOG_ERROR, "Public/private mode, reporting or owner/listing changes require a server restart; reload ignored.");
                     continue;
                 }
                 st = n;
@@ -977,6 +1126,7 @@ int main(int argc, char **argv)
                 server_reconfigure(&srv, &nc);
             } else log_line(NULL, LOG_WARN, "reload: server.cfg can't be read");
         }
+        if(st.public_listed==1&&now-last_audit_recovery>=1000u){last_audit_recovery=now;server_cloud_recover(db_moderation_receipt);}
         if (st.backup_dir[0] && have_db && (!last_backup || now - last_backup > (uint32_t)st.backup_every_h * 3600u * 1000u)) {
             last_backup = now ? now : 1;                  /* (the first one: right after starting) */
             backup_rotate();
@@ -990,6 +1140,9 @@ int main(int argc, char **argv)
                 snprintf(line, sizeof line, "the database: forgot %d old chat lines and matches", n);
                 log_line(NULL, LOG_INFO, line);
             }
+        }
+        if(st.diagnostics_file[0]&&(!last_diagnostics||now-last_diagnostics>=30000u)){
+            last_diagnostics=now?now:1;if(export_diagnostics(st.diagnostics_file))log_line(NULL,LOG_WARN,"Cannot write the private diagnostic snapshot.");
         }
         if ((st.status_file[0] || st.metrics_file[0]) && (!last_status || now - last_status > 10000)) {
             last_status = now;
@@ -1016,6 +1169,8 @@ int main(int argc, char **argv)
     }
     log_line(NULL, LOG_INFO, "shutting down");
     if (st.public_listed && st.listing_url[0]) announce(1);
+    if(pending_match)persist_pending_match();
+    free(pending_match);pending_match=NULL;
     server_cloud_stop();
     {
         char t[200];

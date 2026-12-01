@@ -16,8 +16,9 @@
   },
   "aminet": {
     "uploader": "",
-    "author": "OpenFirePower contributors",
-    "category": "game/actio"
+    "author": "OpenFP contributors",
+    "category": "game/actio",
+    "replaces": []
   },
   "env": {},
   "target_settings": {},

@@ -5,6 +5,8 @@
 #include "platform/amiga/local/internal.h"
 #include "common/fx_budget.h"
 
+ObjectiveFeedback objective_feed;
+
 void label(int x, int y, int pen, const char *text)
 {
     SetAPen(&canvas, pen);
@@ -148,7 +150,8 @@ static int update_radar(void)
     static UBYTE current[RADAR_SIZE][RADAR_SIZE];
     static UBYTE previous[2][RADAR_SIZE][RADAR_SIZE];
     static const uint8_t pens[TILE_COUNT] = {
-        [TILE_ICE] = 5, [TILE_OIL] = 4, [TILE_ROAD] = 4, [TILE_WALL] = 5, [TILE_BUILDING] = 5, [TILE_FLOOR] = 4
+        [TILE_ICE] = 5, [TILE_OIL] = 4, [TILE_ROAD] = 4, [TILE_WALL] = 5, [TILE_BUILDING] = 5, [TILE_FLOOR] = 4,
+        [TILE_SHALLOW] = 4
     };
     int panel, changed = 0;
     for (panel = 0; panel < (solo ? 1 : 2); panel++) {
@@ -156,7 +159,11 @@ static int update_radar(void)
         const Tank *me = &game.tanks[ti];
         int tx0 = radar_offset(me->x, game.map.w), ty0 = radar_offset(me->y, game.map.h);
         hud_radar_origin(panel, &left, &top);
-        if (detailed_radar) {
+        if (detailed_radar
+#ifdef OFP_AMIGA_ONLINE
+            && !settings.high_contrast
+#endif
+        ) {
             for (y = 0; y < RADAR_SIZE; y++) {
                 int ty = ty0 + y;
                 for (x = 0; x < RADAR_SIZE; x++) {
@@ -176,6 +183,12 @@ static int update_radar(void)
             if ((unsigned)x >= RADAR_SIZE || (unsigned)y >= RADAR_SIZE) continue;
             radar_dot(current, x, y, pen);
             radar_dot(current, x - 1, y, pen);
+#ifdef OFP_AMIGA_ONLINE
+            if (settings.high_contrast) {
+                radar_dot(current, x, y - 1, WHITE);
+                if (t->team & 1) radar_dot(current, x + 1, y, WHITE);
+            }
+#endif
         }
         if (me->active && !me->out) {
             int pen = (me->team & 1) ? TEAM_TWO : TEAM_ONE;
@@ -535,6 +548,9 @@ static void world_palette(void)
     int sand = weather == WEATHER_SANDSTORM, eruption = weather == WEATHER_ERUPTION;
     int snowstorm = weather == WEATHER_SNOWSTORM;
     int flash = storm && weather_lightning(tick);
+#ifdef OFP_AMIGA_ONLINE
+    if (settings.reduced_flashes) flash = 0;
+#endif
     int want = (time * 2 + storm) + 8 * art_world, i;
     if (flash) want += 16 * BIOME_COUNT;
     if (fog) want += 32 * BIOME_COUNT;
@@ -862,6 +878,10 @@ static void draw_mode_score(int center, int y)
 void draw_frame(void)
 {
     uint32_t fx_started = net_ms();
+#ifdef OFP_AMIGA_ONLINE
+    if (online_playing && online.catch_to > game.tick) objective_reset(&objective_feed);
+#endif
+    objective_observe(&objective_feed, &game);
     View views[2];
     int i, count = solo ? 1 : 2, field_top = 0, field_bottom = BOTTOM, panels_changed = 0;
     static uint32_t drawn_sig = 1, drawn_presents;
@@ -902,6 +922,10 @@ void draw_frame(void)
 #endif
         match_sounds();
     world_palette();                                     /* (the time of day, the weather) */
+#ifdef OFP_AMIGA_ONLINE
+    if (editor_on && editor_zoom_frame())
+        return;
+#endif
     WaitBlit();
     if (frame_profile.enabled) stamp = amiga_us();
     for (i = 0; i < count; i++) views[i] = update_terrain(i);
@@ -993,6 +1017,28 @@ void draw_frame(void)
     if (chat_height) draw_match_chat(chat_width, chat_height, latest_chat, chat_mention);
 #else
     draw_mode_score(WIDTH / 2, 0);
+#endif
+    if (objective_visible(&objective_feed, game.tick)
+#ifdef OFP_AMIGA_ONLINE
+        && !title_on && !editor_on
+#endif
+    ) {
+        int w = (int)strlen(objective_feed.text) * 8, x = (WIDTH - w) / 2;
+        fill(INK, x - 5, 20, x + w + 3, 32);
+        fill(objective_feed.team < 0 ? WHITE : objective_feed.team ? TEAM_TWO : TEAM_ONE, x - 5, 20, x - 3, 32);
+        label(x, 30, WHITE, objective_feed.text);
+    }
+#ifdef OFP_AMIGA_ONLINE
+    if (online_playing) {
+        ConnectionFeedback progress = connection_feedback(&online, game.tick, net_ms(), online_retry_since != 0);
+        if (progress.text[0]) {
+            int w = (int)strlen(progress.text) * 8;
+            fill(INK, 6, 74, WIDTH - 7, 119);
+            label((WIDTH - w) / 2, 88, GOLD, progress.text);
+            if (progress.percent >= 0) { inset(20, 96, 280, 6, TRACK); fill(GOLD, 22, 98, 22 + 275 * progress.percent / 100, 99); }
+            local_center(160, 113, WHITE, menu_back_prompt());
+        }
+    }
 #endif
     present_frame();
     if (frame_profile.enabled) frame_profile.copy_us = amiga_us() - stamp;

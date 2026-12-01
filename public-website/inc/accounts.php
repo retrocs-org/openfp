@@ -4,7 +4,7 @@ require_once __DIR__ . '/listing.php';
 
 function ofp_account_config(): array {
     $c = array_merge(['enabled' => true, 'session_days' => 30, 'password_min_length' => 12,
-        'require_email_verification' => true, 'servers' => []], ofp_settings()['accounts'] ?? []);
+        'require_email_verification' => true], ofp_settings()['accounts'] ?? []);
     $c['password_min_length'] = max(4, min(72, (int)$c['password_min_length']));
     return $c;
 }
@@ -35,6 +35,7 @@ function ofp_account_register(PDO $db, string $name, string $email, string $pass
     if (!preg_match('/\A[A-Za-z][A-Za-z0-9_]{2,14}\z/D', $name))
         throw new InvalidArgumentException('Username: 3–15 letters, numbers or underscores; start with a letter.');
     if (strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) throw new InvalidArgumentException('Enter a valid email address.');
+    $reserved=$db->prepare('SELECT 1 FROM account_erasures WHERE username_key=?');$reserved->execute([strtolower($name)]);if($reserved->fetchColumn())throw new InvalidArgumentException('That username is temporarily unavailable.');
     $hash = ofp_account_password($password);
     $verify = (bool)ofp_account_config()['require_email_verification'];
     require_once __DIR__ . '/smtp.php';
@@ -60,8 +61,12 @@ function ofp_account_register(PDO $db, string $name, string $email, string $pass
 function ofp_account_login(PDO $db, string $name, string $password): ?array {
     $q = $db->prepare('SELECT * FROM accounts WHERE username_key = ?'); $q->execute([strtolower(trim($name))]);
     $a = $q->fetch(PDO::FETCH_ASSOC);
-    // A missing user still pays the password-verification cost.
-    $hash = $a['password_hash'] ?? '$2y$12$LmICxz4c2yJPFG3X2nXX7.vFvJ1rGCgUNnjZcbHLmK6G7EKYH7O12';
+    // A missing user still pays the password-verification cost, at the cost real accounts use
+    // (PASSWORD_DEFAULT: bcrypt 10 before PHP 8.4, 12 from 8.4; logins rehash old accounts to it),
+    // so the time taken doesn't tell which usernames exist. Random passwords, never usable.
+    $dummy = PHP_VERSION_ID >= 80400 ? '$2y$12$2Eb2H.BDZuWjEB7RrMgGU.Jo0ZK7yjLGa236Sp/.ZjNguWX5HkqmS'
+                                     : '$2y$10$S/UWgNbjkSjAfTTIJcESk.2f1XHcQwt.rrfFHDwSz56m3ozvVtg0y';
+    $hash = $a['password_hash'] ?? $dummy;
     $ok = strlen($password) <= 72 && !str_contains($password, "\0") && password_verify($password, $hash);
     if (!$ok || !$a) return null;
     if (!ofp_account_active($a))
@@ -70,18 +75,49 @@ function ofp_account_login(PDO $db, string $name, string $password): ?array {
         $db->prepare('UPDATE accounts SET password_hash = ? WHERE id = ?')->execute([$a['password_hash'] = password_hash($password, PASSWORD_DEFAULT), $a['id']]);
     return $a;
 }
-function ofp_account_session(PDO $db, string $id): string {
+function ofp_account_session(PDO $db, string $id, string $client = ''): string {
     if (!ofp_account_id_active($db, $id)) throw new InvalidArgumentException('Activate your account before signing in.');
     $token = bin2hex(random_bytes(32));
     $days = max(1, min(90, (int)ofp_account_config()['session_days']));
-    $db->prepare('INSERT INTO account_sessions(token_hash, account_id, expires) VALUES(?, ?, ?)')->execute([hash('sha256', $token), $id, time() + $days * 86400]);
+    $labels = ['web'=>'Web browser', 'macos'=>'macOS', 'windows'=>'Windows', 'linux'=>'Linux', 'amigaos'=>'AmigaOS', 'tvos'=>'Apple TV', ''=>'Game client'];
+    $device = $labels[$client] ?? 'Game client';
+    $db->prepare('INSERT INTO account_sessions(token_hash, account_id, expires, public_id, device, created, last_used) VALUES(?, ?, ?, ?, ?, ?, ?)')
+       ->execute([hash('sha256', $token), $id, time() + $days * 86400, bin2hex(random_bytes(16)), $device, time(), time()]);
     return $token;
 }
 function ofp_account_from_token(PDO $db, string $token): ?array {
     if (!preg_match('/\A[0-9a-f]{64}\z/D', $token)) return null;
     $q = $db->prepare('SELECT a.* FROM accounts a JOIN account_sessions s ON s.account_id = a.id WHERE s.token_hash = ? AND s.expires > ?');
     $q->execute([hash('sha256', $token), time()]); $a = $q->fetch(PDO::FETCH_ASSOC);
-    return $a && ofp_account_active($a) ? $a : null;
+    if (!$a || !ofp_account_active($a)) return null;
+    $db->prepare('UPDATE account_sessions SET last_used = ? WHERE token_hash = ? AND last_used < ?')->execute([time(), hash('sha256', $token), time() - 60]);
+    return $a;
+}
+function ofp_account_sessions(PDO $db, string $id, string $current = ''): array {
+    $q = $db->prepare('SELECT public_id, device, created, last_used, expires, token_hash FROM account_sessions WHERE account_id = ? AND expires > ? ORDER BY last_used DESC, created DESC LIMIT 100');
+    $q->execute([$id, time()]); $rows = $q->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($rows as &$row) { $row['current'] = $current !== '' && hash_equals($row['token_hash'], hash('sha256', $current)); unset($row['token_hash']); }
+    return $rows;
+}
+function ofp_account_revoke_session(PDO $db, string $id, string $publicId): bool {
+    if (!preg_match('/\A[0-9a-f]{32}\z/D', $publicId)) throw new InvalidArgumentException('Choose a valid signed-in device.');
+    $db->beginTransaction();
+    try {
+        $q = $db->prepare('DELETE FROM account_sessions WHERE account_id = ? AND public_id = ?'); $q->execute([$id, $publicId]);
+        $removed = $q->rowCount() > 0;
+        if ($removed) $db->prepare('DELETE FROM account_tickets WHERE account_id = ?')->execute([$id]);
+        $db->commit(); return $removed;
+    } catch (Throwable $e) { $db->rollBack(); throw $e; }
+}
+function ofp_account_revoke_all(PDO $db, string $id): void {
+    $db->beginTransaction();
+    try {
+        foreach (['account_sessions', 'account_tickets', 'account_devices'] as $table)
+            $db->prepare("DELETE FROM $table WHERE account_id = ?")->execute([$id]);
+        $db->prepare('DELETE FROM owned_server_pairings WHERE owner_id=?')->execute([$id]);
+        $db->prepare('DELETE FROM owned_server_setups WHERE owner_id=? AND committed=0')->execute([$id]);
+        $db->commit();
+    } catch (Throwable $e) { $db->rollBack(); throw $e; }
 }
 function ofp_account_rate(PDO $db, string $scope, int $limit, int $seconds): bool {
     $key = hash('sha256', $scope);
@@ -100,27 +136,25 @@ function ofp_account_rate(PDO $db, string $scope, int $limit, int $seconds): boo
         $db->commit(); return $n <= $limit;
     } catch (Throwable $e) { $db->rollBack(); throw $e; }
 }
-function ofp_cloud_server(string $id, string $secret): bool {
-    $hash = ofp_account_config()['servers'][$id] ?? '';
-    return preg_match('/\A[0-9a-f]{64}\z/D', $secret) && strlen($hash) === 64 && hash_equals($hash, hash('sha256', $secret));
-}
-function ofp_cloud_ticket(PDO $db, array $a, string $server, string $serverId, string $nonce, string $keyId): string {
+require_once __DIR__ . '/account-servers.php';
+function ofp_cloud_ticket(PDO $db, array $a, string $serverId, string $nonce, string $keyId): string {
     if (!ofp_account_id_active($db, $a['id'])) throw new InvalidArgumentException('Activate your account before joining a public server.');
-    if (!isset(ofp_account_config()['servers'][$server]) || !preg_match('/\A[0-9a-f]{32}\z/D', $serverId) ||
-        !preg_match('/\A[0-9a-f]{16}\z/D', $nonce) || !preg_match('/\A[0-9a-f]{32}\z/D', $keyId)) throw new InvalidArgumentException('Unknown server or invalid challenge.');
+    if (!preg_match('/\A[0-9a-f]{32}\z/D', $serverId) ||
+        !preg_match('/\A[0-9a-f]{16}\z/D', $nonce) || !preg_match('/\A[0-9a-f]{32}\z/D', $keyId)) throw new InvalidArgumentException('Invalid server challenge.');
     $verifier = hash('sha256', hex2bin($a['player_key']) . hex2bin($serverId), true);
     if (!hash_equals(substr(hash('sha256', $verifier), 0, 32), $keyId)) throw new InvalidArgumentException('Profile key does not match the cloud account.');
     $token = bin2hex(random_bytes(32));
     $db->prepare('INSERT INTO account_tickets(token_hash, account_id, server, server_id, nonce, key_id, expires) VALUES(?, ?, ?, ?, ?, ?, ?)')
-       ->execute([hash('sha256', $token), $a['id'], $server, $serverId, $nonce, $keyId, time() + 60]);
+       ->execute([hash('sha256', $token), $a['id'], $serverId, $serverId, $nonce, $keyId, time() + 60]);
     return $token;
 }
-function ofp_cloud_verify(PDO $db, string $ticket, string $server, string $serverId, string $nonce, string $keyId): ?array {
-    if (!preg_match('/\A[0-9a-f]{64}\z/D', $ticket)) return null;
+function ofp_cloud_verify(PDO $db, string $ticket, string $serverId, string $nonce, string $keyId): ?array {
+    if (!preg_match('/\A[0-9a-f]{64}\z/D', $ticket) || !preg_match('/\A[0-9a-f]{32}\z/D', $serverId) ||
+        !preg_match('/\A[0-9a-f]{16}\z/D', $nonce) || !preg_match('/\A[0-9a-f]{32}\z/D', $keyId)) return null;
     $db->beginTransaction();
     try {
-        $q = $db->prepare('SELECT a.id, a.username, a.email_verified FROM accounts a JOIN account_tickets t ON a.id = t.account_id WHERE t.token_hash = ? AND t.server = ? AND t.server_id = ? AND t.nonce = ? AND t.key_id = ? AND t.expires > ?');
-        $q->execute([hash('sha256', $ticket), $server, $serverId, $nonce, $keyId, time()]); $a = $q->fetch(PDO::FETCH_ASSOC);
+        $q = $db->prepare('SELECT a.id, a.username, a.email_verified FROM accounts a JOIN account_tickets t ON a.id = t.account_id WHERE t.token_hash = ? AND t.server_id = ? AND t.nonce = ? AND t.key_id = ? AND t.expires > ?');
+        $q->execute([hash('sha256', $ticket), $serverId, $nonce, $keyId, time()]); $a = $q->fetch(PDO::FETCH_ASSOC);
         if (!$a || !ofp_account_active($a)) { $db->rollBack(); return null; }
         $q = $db->prepare('DELETE FROM account_tickets WHERE token_hash = ?'); $q->execute([hash('sha256', $ticket)]);
         $used = $q->rowCount(); $db->commit(); return $a && $used === 1 ? $a : null;
@@ -181,6 +215,8 @@ function ofp_account_reset(PDO $db, string $token, string $password): bool {
         foreach (['account_sessions', 'account_tickets', 'account_resets', 'account_devices', 'account_verifications', 'account_email_changes'] as $table)
             $db->prepare("DELETE FROM $table WHERE account_id = ?")->execute([$id]);
         $db->prepare('UPDATE accounts SET password_hash = ?, password_changed = ? WHERE id = ?')->execute([$hash, time(), $id]);
+        $db->prepare('DELETE FROM owned_server_pairings WHERE owner_id=?')->execute([$id]);
+        $db->prepare('DELETE FROM owned_server_setups WHERE owner_id=? AND committed=0')->execute([$id]);
         $db->commit(); return true;
     } catch (Throwable $e) { $db->rollBack(); throw $e; }
 }
@@ -201,6 +237,8 @@ function ofp_account_change_password(PDO $db, string $id, string $current, strin
             $db->prepare("DELETE FROM $table WHERE account_id = ?")->execute([$id]);
         $db->prepare('UPDATE accounts SET password_hash = ?, password_changed = ? WHERE id = ?')->execute([$hash, time(), $id]);
         $account['password_hash'] = $hash;
+        $db->prepare('DELETE FROM owned_server_pairings WHERE owner_id=?')->execute([$id]);
+        $db->prepare('DELETE FROM owned_server_setups WHERE owner_id=? AND committed=0')->execute([$id]);
         $db->commit(); return $account;
     } catch (Throwable $e) { $db->rollBack(); throw $e; }
 }
@@ -283,9 +321,12 @@ function ofp_device_poll(PDO $db, string $secret): ?array {
     } catch (Throwable $e) { $db->rollBack(); throw $e; }
 }
 function ofp_account_prune(PDO $db): void {
-    foreach (['account_sessions', 'account_tickets', 'account_resets', 'account_devices', 'account_verifications', 'account_email_changes'] as $t)
+    if(!$db->inTransaction())try{ofp_erasure_run($db,4,0.05);}catch(Throwable $e){error_log('OpenFP account anonymization needs operator attention.');}
+
+    foreach (['account_sessions', 'account_tickets', 'account_resets', 'account_devices', 'account_verifications', 'account_email_changes', 'owned_server_pairings', 'owned_server_setups'] as $t)
         $db->prepare("DELETE FROM $t WHERE expires <= ?")->execute([time()]);
     $db->prepare('DELETE FROM account_limits WHERE started < ?')->execute([time() - 86400]);
+    $db->prepare('DELETE FROM account_invites WHERE expires<=?')->execute([time()]);
 }
 
 function ofp_account_client(string $client): string {
@@ -293,11 +334,16 @@ function ofp_account_client(string $client): string {
         throw new InvalidArgumentException('Unknown client platform.');
     return $client;
 }
+class OfpProfileConflict extends InvalidArgumentException {}
+function ofp_preferences_revision(array $values, string $client): string {
+    // Scope the revision to shared appearance and this platform's steering.
+    return hash('sha256', $client . ':' . json_encode($values));
+}
 function ofp_account_preferences(PDO $db, string $id, string $client = ''): array {
     ofp_account_client($client);
     $q = $db->prepare('SELECT favorite_tank, avatar, steering FROM account_preferences WHERE account_id = ?');
     $q->execute([$id]); $p = $q->fetch(PDO::FETCH_ASSOC);
-    if (!$p) return ['preferences'=>0];
+    if (!$p) return ['preferences'=>0, 'revision'=>ofp_preferences_revision(['preferences'=>0], $client)];
     $result = ['preferences'=>1, 'favorite_tank'=>(int)$p['favorite_tank'], 'avatar'=>(int)$p['avatar'], 'steering'=>(int)$p['steering']];
     if ($client !== '') {
         $q = $db->prepare('SELECT steering FROM account_client_preferences WHERE account_id = ? AND client = ?');
@@ -305,9 +351,10 @@ function ofp_account_preferences(PDO $db, string $id, string $client = ''): arra
         $result['steering'] = $steering === false ? 0 : (int)$steering;
         $result['steering_saved'] = $steering === false ? 0 : 1;
     }
+    $result['revision'] = ofp_preferences_revision($result, $client);
     return $result;
 }
-function ofp_account_save_preferences(PDO $db, string $id, array $values, string $client = ''): void {
+function ofp_account_save_preferences(PDO $db, string $id, array $values, string $client = '', ?string $expected = null): array {
     ofp_account_client($client); $p = [];
     foreach (['favorite_tank'=>3, 'avatar'=>9, 'steering'=>1] as $key=>$max) {
         if ($key === 'steering' && !array_key_exists($key, $values)) continue;
@@ -321,6 +368,11 @@ function ofp_account_save_preferences(PDO $db, string $id, array $values, string
         $q = $db->prepare('SELECT id FROM accounts WHERE id = ?' . ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite' ? '' : ' FOR UPDATE'));
         $q->execute([$id]);
         if (!$q->fetchColumn() || !ofp_account_id_active($db, $id)) throw new InvalidArgumentException('Sign in again to save your profile.');
+        $current = ofp_account_preferences($db, $id, $client);
+        $same = ($current['preferences'] ?? 0) && $p['favorite_tank'] === $current['favorite_tank'] && $p['avatar'] === $current['avatar'] &&
+            (!isset($p['steering']) || (($current['steering_saved'] ?? 1) && $p['steering'] === $current['steering']));
+        if ($expected !== null && !hash_equals($current['revision'], $expected) && !$same)
+            throw new OfpProfileConflict('Profile changed on another device. Reload or sign in again before editing.');
         $previous = ofp_account_preferences($db, $id);
         // Browser edits and platform-aware clients must not overwrite legacy steering.
         $legacySteering = $client === '' && isset($p['steering']) ? $p['steering'] : ($previous['steering'] ?? 0);
@@ -331,7 +383,9 @@ function ofp_account_save_preferences(PDO $db, string $id, array $values, string
             $db->prepare('DELETE FROM account_client_preferences WHERE account_id = ? AND client = ?')->execute([$id, $client]);
             $db->prepare('INSERT INTO account_client_preferences(account_id, client, steering) VALUES(?, ?, ?)')->execute([$id, $client, $p['steering']]);
         }
+        $saved = ofp_account_preferences($db, $id, $client);
         $db->commit();
+        return $saved;
     } catch (Throwable $e) { $db->rollBack(); throw $e; }
 }
 
@@ -353,63 +407,15 @@ function ofp_replay_forget_name(string $replay, string $name): string {
     return preg_replace_callback('/^(player=[^\r\n]*\bname=)([^\s]+)(\r?)$/m',
         fn($m) => $m[1] . (!strcasecmp(str_replace('_', ' ', $m[2]), str_replace('_', ' ', $name)) ? 'DELETED_PLAYER' : $m[2]) . $m[3], $replay);
 }
-function ofp_account_delete(PDO $db, string $id, string $password): void {
-    $db->beginTransaction();
-    try {
-        $q = $db->prepare('SELECT * FROM accounts WHERE id = ?' . ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite' ? '' : ' FOR UPDATE'));
-        $q->execute([$id]); $a = $q->fetch(PDO::FETCH_ASSOC);
-        if (!$a || strlen($password)>72 || str_contains($password,"\0") || !password_verify($password, $a['password_hash']))
-            throw new InvalidArgumentException('Enter your current password to delete your account.');
-        $name = $a['username']; $ladderTeams=[];
-        foreach (ofp_ladders() as $ladder) foreach ($ladder['teams'] ?? [] as $team=>$members)
-            foreach ($members as $member) if (!strcasecmp($member, $name)) $ladderTeams[$ladder['slug']]=$team;
-        foreach ($db->query('SELECT id, players FROM matches')->fetchAll(PDO::FETCH_ASSOC) as $match) {
-            $players = json_decode($match['players'] ?: '[]', true) ?: []; $changed = false;
-            foreach ($players as &$p) {
-                if (($p['account_id'] ?? '') !== $id && (isset($p['account_id']) || strcasecmp($p['name'] ?? '', $name))) continue;
-                // Keep ladder membership as team labels, with no former username.
-                $p['ladder_teams']=$ladderTeams;
-                $p['name'] = 'Deleted player'; $p['deleted'] = 1; $p['account_id'] = $id; $changed = true;
-            }
-            unset($p);
-            if ($changed) $db->prepare('UPDATE matches SET players = ? WHERE id = ?')->execute([json_encode($players), $match['id']]);
-        }
-        // Scrub every hosted copy, including daily challenges and live snapshots.
-        foreach (['replays'=>'match_id', 'live'=>null, 'daily'=>'id', 'daily_queue'=>'id'] as $table=>$key) {
-            foreach ($db->query("SELECT * FROM $table")->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $text = is_resource($row['replay']) ? stream_get_contents($row['replay']) : (string)$row['replay'];
-                $text = ofp_replay_map(ofp_replay_forget_name($text, $name), fn($map)=>ofp_map_forget_author($map, $name, $a['email']));
-                if ($table === 'daily' || $table === 'daily_queue') {
-                    if (!strcasecmp($row['name'], $name)) {
-                        // Daily entries are personal records; remove them rather than merge two deleted users.
-                        $db->prepare("DELETE FROM $table WHERE id = ?")->execute([$row['id']]); continue;
-                    }
-                }
-                if ($key) $db->prepare("UPDATE $table SET replay = ? WHERE $key = ?")->execute([$text, $row[$key]]);
-                else $db->prepare('UPDATE live SET replay = ? WHERE host = ? AND port = ?')->execute([$text, $row['host'], $row['port']]);
-            }
-        }
-        $db->prepare('DELETE FROM leaders WHERE LOWER(name) = ?')->execute([strtolower($name)]);
-        foreach ($db->query('SELECT id, author, text FROM gallery')->fetchAll(PDO::FETCH_ASSOC) as $map) {
-            $text=ofp_map_forget_author($map['text'], $name, $a['email']);
-            if (strcasecmp($map['author'] ?? '', $name) && $text===$map['text']) continue;
-            $text=preg_replace('/^(author|contact)=[^\r\n]*/m', '$1=', $text);
-            $hash=sha1($text);
-            $q=$db->prepare('SELECT id FROM gallery WHERE hash = ? AND id <> ?');$q->execute([$hash,$map['id']]);
-            if ($q->fetchColumn()) $db->prepare('DELETE FROM gallery WHERE id = ?')->execute([$map['id']]);
-            else $db->prepare("UPDATE gallery SET author = '', text = ?, hash = ?, size = ?, ip = '' WHERE id = ?")->execute([$text,$hash,strlen($text),$map['id']]);
-        }
-        foreach ($db->query('SELECT host, port, people FROM servers')->fetchAll(PDO::FETCH_ASSOC) as $server) {
-            $people = array_filter(explode(',', $server['people'] ?? ''), fn($n)=>strcasecmp(trim($n), $name));
-            $db->prepare('UPDATE servers SET people = ? WHERE host = ? AND port = ?')->execute([implode(',', $people), $server['host'], $server['port']]);
-        }
-        foreach (['account_client_preferences','account_preferences','account_sessions','account_tickets','account_resets','account_devices','account_verifications','account_email_changes'] as $table)
-            $db->prepare("DELETE FROM $table WHERE account_id = ?")->execute([$id]);
-        $db->prepare('DELETE FROM account_limits WHERE bucket = ?')->execute([hash('sha256', 'username:'.strtolower($name))]);
-        $db->prepare('INSERT INTO deleted_accounts(id, ladder_teams) VALUES(?, ?)')->execute([$id,json_encode($ladderTeams)]);
-        $db->prepare('DELETE FROM accounts WHERE id = ?')->execute([$id]);
-        $db->commit();
-    } catch (Throwable $e) { $db->rollBack(); throw $e; }
+require_once __DIR__.'/account-erasure.php';
+function ofp_account_delete(PDO $db,string $id,string $password,int $budget=48): bool {
+    $db->beginTransaction();try{
+        $q=$db->prepare('SELECT * FROM accounts WHERE id=? FOR UPDATE');$q->execute([$id]);$a=$q->fetch(PDO::FETCH_ASSOC);
+        if(!$a||strlen($password)>72||str_contains($password,"\0")||!password_verify($password,$a['password_hash']))throw new InvalidArgumentException('Enter your current password to delete your account.');
+        ofp_erasure_enqueue($db,$a);$db->commit();
+    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+    try{ofp_erasure_run($db,$budget,0.25,$id);}catch(Throwable $e){error_log('OpenFP account anonymization is pending; resume the erasure worker.');}
+    return ofp_erasure_status($db,$id)===null;
 }
 
 // Public replay streams may arrive after an account was removed while a match ran.
@@ -430,3 +436,6 @@ function ofp_public_people(PDO $db, string $names): string {
     }
     return implode(',', $out);
 }
+
+require_once __DIR__."/account-social.php";
+require_once __DIR__."/account-export.php";

@@ -21,6 +21,7 @@
 #include <proto/intuition.h>
 #include <proto/lowlevel.h>
 #include "core/match.h"
+#include "common/presentation.h"
 #include "common/net.h"
 #include "platform/amiga/local/profile.h"
 #ifdef OFP_AMIGA_ONLINE
@@ -35,6 +36,8 @@
 #include "common/training.h"
 #include "common/operation.h"
 #include "common/replay.h"
+#include "common/replay_events.h"
+#include "common/replay_meta.h"
 #include <dos/dos.h>
 #include <proto/dos.h>
 #include <proto/keymap.h>
@@ -105,7 +108,7 @@ typedef struct {
 #define REPLAY_DIR "PROGDIR:replays"
 #endif
 #ifdef OFP_AMIGA_ONLINE
-#define MAX_REPLAYS 14
+#define MAX_REPLAYS 64
 #endif
 #ifdef OFP_AMIGA_ONLINE
 enum { CLASSIC_VIEW = 224, EDITOR_WIDTH = 240, EDITOR_BOTTOM = 224, EDITOR_FIELD_H = EDITOR_BOTTOM - TOP };
@@ -134,10 +137,10 @@ enum { RAW_EVENTS = IDCMP_RAWKEY | IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW,
        ONLINE_LOOKAHEAD = 4, ONLINE_DRAW_MS = 40, ONLINE_CATCHUP = 8,
        LOCAL_TICK_MS = 1000 / TICK_RATE };
 enum { MENU_MAIN, MENU_OPTIONS, MENU_GRAPHICS, MENU_AUDIO, MENU_LOCAL, MENU_NETWORK, MENU_REPLAYS, MENU_PLAY, MENU_TOOLS, MENU_SETTINGS,
-       MENU_TEAMS, MENU_SIGNIN, MENU_CONTROLS, MENU_PROFILE_EDIT, MENU_PROFILE_DELETE, MENU_KEYMAP, MENU_ABOUT, MENU_CHALLENGES, MENU_DIAGNOSTICS };
+       MENU_TEAMS, MENU_SIGNIN, MENU_CONTROLS, MENU_PROFILE_EDIT, MENU_PROFILE_DELETE, MENU_KEYMAP, MENU_ABOUT, MENU_CHALLENGES, MENU_DIAGNOSTICS, MENU_RESULTS };
 enum { TOOL_REPLAYS, TOOL_EDITOR, TOOL_BENCHMARK, TOOL_CONTROLLERS, TOOL_BACK, TOOL_ROWS };
 enum { SET_GAME, SET_GRAPHICS, SET_AUDIO, SET_CONTROLS, SET_BACK, SET_ROWS };
-enum { GRAPH_MARKS, GRAPH_WEATHER, GRAPH_EXPLOSIONS, GRAPH_FIRES, GRAPH_SURFACE, GRAPH_AUTO, GRAPH_BACK, GRAPH_ROWS };
+enum { GRAPH_MARKS, GRAPH_WEATHER, GRAPH_EXPLOSIONS, GRAPH_FIRES, GRAPH_SURFACE, GRAPH_AUTO, GRAPH_CONTRAST, GRAPH_FLASHES, GRAPH_BACK, GRAPH_ROWS };
 enum { MAIN_PLAY, MAIN_TOOLS, MAIN_SETTINGS, MAIN_ABOUT, MAIN_QUIT, MAIN_P1, MAIN_P2, MAIN_ROWS };
 enum { LG_WORLD, LG_MODE, LG_SIZE, LG_MAP, LG_NEXT, LG_BACK, LG_ROWS };
 enum { TM_PLAYERS, TM_ENEMY, TM_START, TM_BACK, TM_ROWS };
@@ -219,7 +222,13 @@ extern Replay rec, watch;
 extern int recording;
 extern uint32_t watch_tick, watch_next;
 extern int watch_speed , watch_paused;
-extern char replay_names[MAX_REPLAYS][32];
+extern char replay_names[MAX_REPLAYS][64];
+extern ReplayMeta replay_metadata[MAX_REPLAYS];
+extern int replay_naming, replay_selected;
+void replay_name_begin(void);
+void replay_star(void);
+int replay_finish_name(int save);
+const ReplayInfo *replay_selected_info(void);
 extern int nreplays;
 extern struct Library *KeymapBase;
 extern int editor_on, title_on;
@@ -247,9 +256,11 @@ void refresh_art(int x, int y);
 void editor_start(void);
 void draw_editor_panels(void);
 void editor_cursor(const View *view);
+void editor_art_preview(const View *view, int tile, int structure, int x, int y, int w, int h, int ghost);
 void editor_step(uint32_t now);
 void editor_toggle_menu(void);
 void editor_camera(int *x, int *y);
+int editor_zoom_frame(void);
 void editor_cancel_mouse(void);
 void editor_mouse(ULONG type, UWORD code, int x, int y);
 void editor_wheel(int x, int y, int delta);
@@ -265,6 +276,8 @@ const char *my_map_text(void);
 void read_my_map_metadata(void);
 #endif
 void label(int x, int y, int pen, const char *text);
+/* the art a tile is drawn with (the 68000's tiles: a bridge as road, a broken bridge as rubble on the water) */
+static inline int art_tile(int tile) { return tile == TILE_BRIDGE ? TILE_ROAD : tile == TILE_WRECK ? TILE_RUBBLE : tile; }
 void fill(int pen, int x0, int y0, int x1, int y1);
 #if defined(OFP_AMIGA_ONLINE)
 void inset(int x, int y, int width, int height, int rim);
@@ -302,6 +315,7 @@ extern int chat_edit;
 extern char chat_line[NET_CHAT];
 extern uint32_t chat_until;
 extern int online_follow;
+extern uint32_t online_retry_since;
 int online_view_tank(void);
 extern int recorded;
 extern int menu_page, menu_row, menu_edit;
@@ -311,6 +325,9 @@ extern int signed_profile[2] ;
 extern int join_player;
 extern int online_dirty , online_enter, online_escape, online_refresh;
 extern uint32_t local_tick, local_draw;
+const char *menu_back_prompt(void);
+void profile_sync_frame(void);
+void profile_network_shutdown(void);
 void save_menu_settings(void);
 void apply_menu_settings(void);
 void menu_change(int page);
@@ -349,10 +366,24 @@ void rec_begin(const MatchSetup *ms, const char *map);
 void rec_tick(const InputBits *in);
 void rec_end(void);
 void list_replays(void);
+int replay_library_worker(const char *request);
+void replay_page_step(int direction);
+const char *replay_page_status(void);
+void replay_library_frame(void);
+int replay_library_cancel(void);
+extern int replay_library_loading,replay_library_truncated, replay_filters, replay_searching;
+void replay_filter_toggle(void);
+void replay_filter_step(int direction);
+const char *replay_filter_value(int row);
 void watch_start(const char *name);
 void watch_end(void);
 void draw_watch_strip(void);
 void watch_step(uint32_t now);
+void watch_event(int direction);
+void watch_bookmarks_toggle(void);
+int watch_bookmarks_input(InputBits input, int repeat);
+int watch_bookmarks_raw(UWORD code, UWORD qualifier, int repeat);
+int watch_skip_index(void);
 InputBits player_key_action(int player, UWORD code);
 InputBits keymap_action(const uint8_t *mapping, UWORD code);
 InputBits joystick_actions(ULONG joy);
@@ -384,6 +415,8 @@ int run_benchmark(void);
 int run_pacing_benchmark(void);
 int run_detailed_benchmark(void);
 int editor_recovery_test(void);
+void match_results_action(void);
+extern int results_replay_lobby;
 int run_stability_test(const char *host, int port, int cycles);
 void draw_title_overlay(void);
 void title_start(void);
@@ -391,6 +424,7 @@ void title_step(uint32_t now);
 extern int original_look;
 #endif
 extern int art_world;
+extern ObjectiveFeedback objective_feed;
 #if defined(OFP_AMIGA_ONLINE)
 void reset_match_view(void);
 int random_map(int map);

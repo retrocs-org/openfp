@@ -1,412 +1,429 @@
 # Releasing OpenFP
 
-Use Python 3.9 or newer from the source root. The release tool builds the game,
-checks its packages, prepares a manifest for review and publishes those same
-files to GitHub and, optionally, Aminet. Existing platform packaging
-scripts still work on their own.
+Use Python 3.9 or newer from the project root. `scripts/release.py` builds once,
+records the exact packages, and uploads those same bytes after review.
+OpenFP remains **0.1** until a version change is explicitly agreed. Preparation
+and testing do not publish a release.
 
-The workflow uses the same command structure and external settings approach as
-BitSkim, adapted to OpenFP's clients, Linux server tools and MSI installer.
-It needs no separate release-tools checkout. Builds and packages stay in their
-own directories, with verified source and package records for each platform.
+## Release rules
 
-## Version policy
+- Use the version as the tag: **`0.1`**, without a `v` prefix. This is also the
+  default. The public release title is the exact tag.
+- GitHub and GitLab receive the **same annotated tag object and source commit**.
+  Published tags are never moved, force-pushed or recreated.
+- Publish a **normal, latest release**. GitHub is finalized with `draft: false`,
+  `prerelease: false` and `make_latest: "true"`; its latest endpoint is checked.
+  GitLab receives a current release date, is checked against its latest permalink,
+  and must not be an upcoming release. There is no experimental-release option.
+- Finish and commit source, documentation, website information, changelog and
+  release notes before the production build. Publication requires the exact
+  prepared commit, tracked release inputs and a clean checkout.
+- Source pushes are separate from release publication. The tool does not create
+  repositories, deploy the website, overwrite conflicting assets, or roll back a
+  completed destination when another destination fails.
+- Portable checks do not certify native runtime compatibility. Test the actual
+  clients and installers before publishing.
 
-The first release is **0.1**. Keep that version in game and package metadata
-until a new version is explicitly requested. The release tool reads the version;
-it never bumps it based on commits, dates or tags. `--tag` changes the tag name
-only, not the version in the application.
+## Public assets
 
-## Commands
+The complete default matrix contains nine packages and nine individual checksum
+files. For 0.1 the package names are:
+
+```text
+openfp-client-macos-universal-0.1.zip
+openfp-client-macos-universal-0.1.dmg
+openfp-client-windows-x86_64-0.1.zip
+openfp-client-windows-x86_64-0.1.msi
+openfp-client-linux-x86_64-0.1.tar.gz
+openfp-client-linux-aarch64-0.1.tar.gz
+openfp-server-linux-x86_64-0.1.tar.gz
+openfp-server-linux-aarch64-0.1.tar.gz
+openfp-client-amigaos-m68k-0.1.lha
+```
+
+Each has a `.sha256` sidecar containing the SHA-256 digest, two spaces, the exact
+basename and a newline. GitHub and GitLab use identical package and checksum
+bytes. GitLab serves verified generic-package files through release asset links.
+
+Only these packages and sidecars are attached. Use the hosts' automatic tagged
+source archives. Do not attach another source archive, website bundle, Aminet
+readme, aggregate checksum file, logs, manifests or build records. Apple TV is a
+preview outside this matrix; a separate higher-colour Amiga edition is deferred.
+The current Amiga package contains the ECS client.
+It also stages the unpacked Workbench installer, drawer/Install icons and a
+checked LHA/checksum/readme copy beside the configured project builds folder.
+With the default configuration, open `~/Development/builds/OpenFirePower/Install`;
+the drawer icon and archive/checksum are directly under `~/Development/builds/`.
+The `ECS/` test clients include Workbench launcher icons. Release verification
+compares the installer icons, scripts and binaries against the archive and
+ready build before recording the target.
+Amiga archives must also pass the generic-level-0/slash-path check in
+`scripts/amiga_archive.py`. Staging and release validation reject old `0xFF`
+pathname headers even when their SHA-256 sidecars match. Do not repair a
+published asset in place; rebuild, verify contents with the intended extractors,
+and follow the normal release workflow.
+
+Run the archive regressions with:
+
+```sh
+python3 -m unittest discover -s tests -p 'test_release_amiga*.py'
+```
+
+Set `LHA` to a writing Unix LHa executable and
+`OFP_OLHA` to a host build of OLHa to compare complete extracted trees and file
+contents with both readers. This does not replace testing the actual Amiga
+extractor binary on the release runtime.
+
+
+
+## Local configuration
+
+The tool reads `OFP_RELEASE_CONFIG`, an explicit `--config`, or the shared project
+configuration at `~/Development/tools/git-release/projects/openfp.json`. If that
+file does not exist, it falls back to `work/release-config.json`.
+[The example configuration](../examples/release-config.json) describes repository
+URLs, build locations, targets, signing, Aminet contact and credential selectors.
+Keep real machine paths and private destination or credential configuration
+outside the checkout. Never put token values or passwords in JSON or commands.
+
+Normal test-ready binaries go under the configured `builds` directory and full
+packages under `packages`, separated by platform. Additional toolchains belong
+under `tools` unless supplied by the operating system or Homebrew. See
+[BUILDING.md](BUILDING.md) for platform dependencies.
+
+The default release assets go in `<packages>/Release/0.1/`; release records go
+in the configured `work` directory, normally `work/release/`. A fresh `--output`
+puts public assets directly in that directory and all release state in its
+`release/` child. In-tree output must use a named `outputs/` subdirectory;
+`outputs/release` itself is reserved. Use the same configuration and output
+throughout a release.
+
+The default targets are `macos`, `windows`, `amiga`, `linux-x86_64` and
+`linux-aarch64`. macOS signing checks require a Mac. Linux packaging requires a
+matching native host unless `target_settings` supplies a build wrapper. Wrappers
+must return the complete ready binaries and packages expected by the target;
+setting a wrapper does not waive content or fingerprint checks. A one-command
+full build needs all target toolchains/build hosts configured first.
+
+macOS supports ad-hoc signatures for testing, or Developer ID signing and
+notarization using an existing keychain profile. Configure `macos.identity`,
+`macos.notary_profile` and `macos.require_notarization` for production distribution.
+Windows packaging creates a portable ZIP and MSI; Authenticode signing is not
+currently performed. No hosted CI job is required by this workflow.
+
+## Notes and changelog
+
+`CHANGELOG.md` holds the game and dedicated-server version history.
+[`public-website/CHANGELOG.md`](../public-website/CHANGELOG.md) separately records
+website, account-service and listing/API changes, using the same release versions.
+Record web-specific details there and update both histories for shared changes.
+
+`docs/RELEASE-NOTES.md` supplies the current application overview and publication
+description, in this order:
+
+1. `# OpenFP 0.1` and a short description.
+2. `## Features`: a summary of the whole game.
+3. `## Installation`: versioned downloads, requirements and documentation links.
+4. `## Source and licence`: repository, exact tagged source and licence.
+5. `## Version changelog`: the **complete, unchanged current-version section**
+   from `CHANGELOG.md`, including its version heading and subsections.
+
+Older version sections stay in the changelog, outside the current release notes.
+The first release describes its initial features, not pre-release fixes. Avoid
+private paths, credentials, internal development notes and unverified performance
+claims. The tool checks the version heading, section order and full matching
+changelog before preparation and publication. Do not use an “In development”
+placeholder as the published description.
+
+## Build, check and prepare
+
+These commands build and inspect a new candidate without uploading:
 
 ```sh
 python3 scripts/release.py plan
-python3 scripts/release.py build
-python3 scripts/release.py check
-python3 scripts/release.py prepare
+python3 scripts/release.py build --output outputs/release-0.1-test --verbose
+python3 scripts/release.py check --output outputs/release-0.1-test
+python3 scripts/release.py prepare --output outputs/release-0.1-test \
+  --tag 0.1 --notes docs/RELEASE-NOTES.md
 ```
 
-`plan` prints the ordered tests and build commands without running them.
-`build` first checks the build host, compiler tools and relevant local prerequisites
-(Pillow for Amiga packaging; the signing identity for public Mac builds), so missing
-tools fail before the lengthy test run or replacement of previous outputs.
-It runs automated tests, builds each selected target from a fresh output
-directory, signs as configured, packages and records the results. When every
-configured target has a valid record it assembles the source archive, website
-bundle and checksums. `check` verifies these files; `prepare` writes
-`work/release/manifest.json`. None of these commands publishes a release.
-Builds can download dependencies and, when configured, contact Apple for notarization.
+`plan` prints commands without executing them. `build` checks tools, runs portable
+release and core tests, builds the selected targets, verifies packages and records
+hashes. `--targets windows,amiga` can build a subset; `check` and `prepare` need
+records for the complete configured matrix. Matching records from earlier target
+builds may be reused only while all source inputs and build settings still match.
 
-Finish all edits and **commit before building**. Documentation, tests and website
-files are release inputs too. This extracted source tree can build and prepare
-packages with a null commit; publication requires a clean Git checkout at the
-exact commit recorded during the builds. Required inputs must all be tracked,
-including the redistributable sound source allowed by `.gitignore`.
+Build output shows each command's elapsed time and final package sizes. Detailed
+compiler and test output goes to `release/build.log` under `--output`, or
+`<work>/build.log` otherwise. `--verbose` also streams redacted output. A failed
+build retains `failed-build.log`. Credentials are removed from child build
+environments; known credential values are redacted. Git/API credential responses
+are not logged. This is not a comprehensive secret audit of repository history.
 
-## Configuration
+`check` compares ready binaries, package payloads, installers, notices, signing,
+records and every sidecar. `prepare` writes `release/manifest.json`, containing
+notes, destinations, package hashes and sizes, signing policy, runtime-check
+status and the proposed annotated tag object. It does not create or push a tag.
+Review that file and test each native client/installer. Any release-input change,
+including documentation, makes the build stale and requires a new candidate.
 
-The shared project settings file is:
+Known obsolete source/website bundles, aggregate sums and old readmes from the
+previous release inventory are preserved under `<work>/superseded/` when
+preparing new bytes. Unknown files cause refusal. Publication receipts are never
+discarded or overwritten by rebuilding.
 
-```text
-~/Development/tools/git-release/projects/openfp.json
-```
+## Source pushes and publication
 
-Copy `examples/release-config.json` there on a new build machine. Configuration
-selection is, in order: `--config PATH`, `OFP_RELEASE_CONFIG`, the shared file,
-then the older ignored `work/release-config.json`. Without any settings file,
-`plan` can still show the default workflow. An explicitly selected missing file
-is an error. `plan` prints which path is selected.
-
-Keep machine paths, signing profile names and credential lookup details outside
-the checkout. Actual API tokens and passwords never belong in the JSON.
-The public repository is <https://github.com/retrocs-org/openfp>.
-
-Its HTTPS repository URL and Git transport URL must name the same repository.
-Create the repository before pushing. Git uses your normal SSH key or credential
-helper; API tokens do not authenticate Git pushes. Use `--to github` for public
-source pushes and releases; other destinations may be configured privately.
-
-The version comes from `OFP_VERSION` in `src/common/net.h`. CMake's project version
-must agree. A version of `0.1` gives tag `v0.1`; `prepare --tag 0.1` selects the
-exact tag `0.1` instead, without changing embedded versions or package names.
-`--tag-message "OpenFP 0.1 release"` sets its annotation when preparing.
-Publication uses the prepared tag/annotation. Bump the source version for a new
-release; never move a published tag or replace different assets under that version.
-
-## Source-only repository updates
+Push reviewed, committed source separately when needed:
 
 ```sh
-python3 scripts/release.py source --to github --dry-run
-python3 scripts/release.py source --to github --confirm-push
+python3 scripts/release.py source --to gitlab,github --dry-run
+python3 scripts/release.py source --to gitlab,github --confirm-push
 ```
 
-This checks every selected destination before pushing the current committed
-branch. It never builds, uploads packages or pushes tags. Set `source_branch`
-to override the remote branch name; an empty value uses the local branch name.
-Git pushes use your existing SSH key or credential helper, separately from API
-credentials. No force or mirror push is used.
+This preflights both branch pushes and never uses force, mirror or follow-tags.
+`source_branch` chooses the destination branch; an empty setting uses the current
+branch. `source --init --dry-run` is only for an extracted source directory and
+verified empty remotes: it can initialize Git and create the first local commit,
+but never uploads. It does not replace existing repository history.
 
-For this extracted source, start in the directory containing `scripts/release.py`.
-Create the empty public repository and configure your Git author name/email and
-SSH access first.
-
-For the first import into new, empty repositories only:
+Once the complete candidate, native tests, notes and destinations are reviewed:
 
 ```sh
-python3 scripts/release.py source --to github --init --dry-run --commit-message "OpenFP source release"
+python3 scripts/release.py publish --output outputs/release-0.1-test \
+  --tag 0.1 --notes docs/RELEASE-NOTES.md \
+  --to gitlab,github --confirm-publish
 ```
 
-`--init` verifies all selected remotes are empty and checks the Git author
-identity before initializing a local repository and committing the selected
-source files. The dry run uploads nothing, but **can create that first local
-commit**. It respects `.gitignore`; ignored required source must be reviewed and
-tracked first. It refuses a project nested inside another checkout or remotes
-with existing history. Existing committed checkouts get no extra commit.
-Review the local commit, then upload the source to the public repository:
+Choose `--to github` for GitHub only, or include `aminet` for a prepared Aminet
+submission. `release` combines prepare and publish for an already verified build;
+it does not build. Both publication commands require `--confirm-publish`.
 
-```sh
-git show --stat --oneline HEAD
-python3 scripts/release.py source --to github --confirm-push
-```
+All selected credentials, repositories, remote tags and existing assets are
+preflighted before remote mutations. An immutable upload copy is retained under
+`<work>/publication/files/`, with its manifest alongside. Those copies are checked
+before every destination. The same prepared annotated tag object is pushed to
+both repositories. Existing identical assets can be reused; conflicting notes,
+unknown digests, sizes, links or package bytes stop publication.
 
-For later source updates, commit the reviewed edits, run `source --to github --dry-run`, then
-`source --to github --confirm-push`. These commands push source only; they do not publish a
-tagged binary release or deploy the website.
+GitHub uploads to a draft, checks returned SHA-256 digests and sizes, then makes
+the complete release normal/public/latest. GitLab downloads and hashes generic
+packages before publishing links, then verifies its latest release. Credentialed
+API writes reject redirects; package-download redirects never forward API tokens.
 
-## Before the first public upload
-
-Keep live website/server configuration, API credentials, exported signing keys
-and local release settings outside Git. The public example files stay included.
-Source archives exclude these private files, and publication rejects them if
-they were already tracked. Imported original-game maps/art and generated build
-directories must also remain untracked; the map distribution notice is included.
-
-Inspect the exact source snapshot and any existing Git history for credentials
-before the first push. Ignore rules do not remove already committed files or
-rewrite older commits. The release tool checks common credential patterns and
-private filenames; it does not claim a comprehensive scan of every historical
-commit. If available, run Gitleaks with redacted output on the intended source
-snapshot and on Git history. Review findings without copying secret values into
-logs or issue reports.
-
-After the reviewed source is committed, build every configured release target,
-complete platform runtime checks, and run `prepare` and `check`. Existing archives
-without current build records are not a verified release. Mac publication needs
-the configured Developer ID identity and notarization profile to be accessible.
-
-## Public binary package names
-
-All binary assets use `openfp-ROLE-PLATFORM-ARCH-0.1.EXT` and have a matching
-`.sha256` sidecar. The shared naming/checksum helper is `scripts/release_assets.py`.
-
-- macOS: `openfp-client-macos-universal-0.1.zip` and `.dmg`.
-- Windows: `openfp-client-windows-x86_64-0.1.zip` and `.msi`.
-- Linux client: `openfp-client-linux-ARCH-0.1.tar.gz`.
-- Linux server: `openfp-server-linux-ARCH-0.1.tar.gz`.
-- AmigaOS: `openfp-client-amigaos-m68k-0.1.lha`, plus the matching Aminet `.readme`.
-
-Linux `ARCH` is `x86_64` or `aarch64`. macOS is one universal app; AmigaOS uses
-one 16-colour 68040 build compatible with 68060. DEB and tvOS preview files are
-not in the release inventory. Existing source/website archive names are retained.
-Old build records are stale after changing this convention; rebuild the targets
-before preparing a future release. Do not rename previously published assets.
-For manual test builds without any release operation, see
-[BUILDING.md](BUILDING.md#manual-package-builds-without-publishing).
-
-## Targets and tools
-
-| Target | Ready to test | Release packages | Build host |
-| --- | --- | --- | --- |
-| `macos` | Universal `.app` | DMG and app ZIP | macOS with Xcode tools, CMake |
-| `windows` | EXE, SDL2 and data folder | x64 MSI and portable ZIP | macOS/Linux with MinGW-w64, CMake, Python, msitools |
-| `amiga` | 16-colour 68040 binaries, maps and music | Workbench installer LHA and Aminet readme | Amiga cross-compiler, SDK headers, make, lha, Python/Pillow |
-| `linux-x86_64` | Separate desktop client and server folders | Separate client and server tar.gz | x86_64 Linux with SDL2, curl, SQLite development packages, CMake |
-| `linux-aarch64` | Same for ARM64 | Separate client and server tar.gz | ARM64 Linux with the same dependencies |
-
-The Linux server archive contains `ofp_server`, `ofp_match`, `ofp_bot`, bundled
-maps and configuration examples, without desktop graphics or audio. See [BUILDING.md](BUILDING.md)
-for individual client and headless server build commands. Apple TV is an
-experimental preview and is excluded from the release inventory. A separate
-higher-colour Amiga edition is planned, not a current release target.
-
-Install host tools through the system package manager or Homebrew where available.
-Keep other cross-compilers and SDKs under `~/Development/tools/`. The release tool
-places its downloaded Windows SDL2 SDK under that tools directory. It never
-installs compilers automatically. Put the Amiga compiler in `PATH`; set `AMISSLINC`
-for the AmiSSL SDK when building the HTTPS public server list. Alternatively,
-set `AMIGA_CC` to the compiler executable and `LHA` to the archiver executable.
-`OFP_RELEASE_PYTHON` selects Python for automated release tests and packaging;
-that installation needs Pillow for the Amiga installer icons. Standalone shell
-packagers also accept `PYTHON`. Build subprocesses do not inherit the configured
-publication tokens or 1Password session credentials.
-
-For example, a Mac configuration can add non-secret build variables:
+Credentials are resolved only for selected publication destinations, from an
+environment variable or a signed-in 1Password CLI:
 
 ```json
-{
-  "env": {
-    "OFP_RELEASE_PYTHON": "/absolute/path/to/python"
-  },
-  "target_settings": {
-    "amiga": {
-      "env": {
-        "AMIGA_CC": "/absolute/path/to/m68k-amigaos-gcc",
-        "LHA": "/absolute/path/to/lha",
-        "AMISSLINC": "/absolute/path/to/AmiSSL/Developer/include"
-      }
-    }
+"credentials": {
+  "github": {"provider": "env", "variable": "GITHUB_TOKEN"},
+  "gitlab": {
+    "provider": "1password",
+    "vault": "YourVault",
+    "item": "YourGitLab",
+    "field": "openfp-release"
   }
 }
 ```
 
-These settings merge with the defaults. `target_settings.<target>.env` overrides
-them for one target. CMake and make also receive the inherited process environment;
-use a controlled build environment and keep build flags consistent between runs.
+A 1Password `reference: "op://Vault/Item/Field"` can replace vault/item/field;
+`account` is optional. Missing or ambiguous lookups stop without printing secrets.
+Builds and source pushes do not fetch API credentials. Git pushes use normal SSH
+keys or Git credential helpers separately.
 
-## Building on several machines
+GitHub needs Contents write access. App installation tokens are supported:
+preflight verifies the repository ID, name and URL against the installation's
+repository list rather than requiring a personal user's push-role flag. GitLab
+needs an active personal/project token with `api` scope and Developer access or
+higher. Protected tags can require additional permissions.
 
-The default matrix needs macOS and both Linux architectures. On a Mac, start with:
+## Aminet
 
-```sh
-python3 scripts/release.py build --targets macos,windows,amiga
-```
+Follow the current [uploading instructions](https://wiki.aminet.net/Uploading_instructions)
+and linked [readme specification](https://wiki.aminet.net/The_Readme_file) for
+**every** Aminet release. Last reviewed: 2026-11-28. The automatic checks below
+cover file/metadata integrity; the content and licensing review remains part of
+preparing the release.
 
-Use openSUSE Leap 16 as the preferred release build and test host on both Linux
-architectures. On those machines, use the **same committed source and target configuration**:
+Aminet receives exactly **`OpenFP.lha`** and **`OpenFP.readme`**, with that case and
+no version in either filename. The LHA is an unchanged copy of the verified
+versioned Amiga runtime archive. It is not rebuilt for Aminet.
+These stable names are within the 30-character filename limit and use permitted
+characters. Aminet permits mixed case; preserve the existing spelling for updates
+rather than creating another entry. Local versioned packages and checksum files
+are not submitted to Aminet.
 
-```sh
-python3 scripts/release.py build --targets linux-x86_64
-# On the ARM64 machine:
-python3 scripts/release.py build --targets linux-aarch64
-```
-
-Keep the full matrix in the configuration on each machine; `--targets` selects
-which part to build. Transfer each target's `work/release/records/TARGET.json`,
-its `builds` subdirectory and its `packages` subdirectory to the release Mac,
-using the same relative layout. A current `work/release/tests.json` must also be
-present. Paths may differ between machines; source fingerprints, commit, target
-commands and configured build variables must agree. Do not edit records or adopt
-old prebuilt binaries. Run `prepare`, then `check` on the Mac after collecting
-all targets; preparation assembles the combined bundle and verifies every record.
-The usual single-machine or wrapper-driven sequence remains `build`, `check`, `prepare`.
-
-Alternatively, `target_settings.TARGET.commands` and `.tools` can supply argument
-arrays invoking your own build-host wrappers. Tokens `{root}`, `{work}`, `{version}`,
-`{builds}`, `{packages}` and `{tools}` are expanded in these arrays. A wrapper must
-finish synchronously and place its output where `plan` expects it; it must fail
-when remote compilation or tests fail. The release tool does not configure remote
-machines or transfer their files automatically. All configured targets are required
-for `check` and `prepare`; reduce the configured matrix only for an intentional
-platform-specific release, whose website will offer only the packaged downloads.
-
-On the final Mac, installer checks also need `msiextract` from msitools,
-and `bsdtar` for LHA inspection. These are available through
-Homebrew. Checks extract payloads temporarily and never run an installer.
-
-## Signing the Mac packages
-
-The example uses ad-hoc app signing and no notarization. That is a local test
-policy, not a notarized public Mac release. For a normal public Mac release set:
-
-```json
-{
-  "macos": {
-    "identity": "Developer ID Application: Your Name (TEAMID)",
-    "notary_profile": "openfirepower",
-    "require_notarization": true
-  }
-}
-```
-
-Store the signing certificate and private key in the Mac keychain and create the
-named `notarytool` keychain profile beforehand. The tool signs the app, submits and
-staples it before packaging, then signs, submits and staples the DMG. Checks verify
-the app signature, the configured identity and both staples. A failed signing or
-notarization operation does not produce a successful record. The manifest states
-the signing policy explicitly; it does not silently upgrade an ad-hoc build to a
-notarized release. Windows packages currently have no Authenticode signing step.
-
-## Output folders and review
-
-Defaults, relative to your home directory:
-
-```text
-Development/builds/OpenFirePower/macOS/OpenFirePower.app
-Development/builds/OpenFirePower/Windows/OpenFirePower/
-Development/builds/OpenFirePower/AmigaOS/ECS/
-Development/builds/OpenFirePower/Linux/{x86_64,aarch64}/OpenFirePower/
-Development/builds/OpenFirePower/Linux/{x86_64,aarch64}/OpenFirePowerServer/
-Development/packages/OpenFirePower/{macOS,Windows,AmigaOS,Linux}/
-Development/packages/OpenFirePower/Release/v0.1/
-```
-
-Compiler output stays in ignored `work/release/targets/`. Test-ready folders
-contain runnable files and data. The combined `Release/vVERSION` directory has
-the exact publication inventory: all configured platform packages, the source
-archive, the website update archive, `build-records.json` and `SHA256SUMS`.
-Each platform package also has its own `<filename>.sha256` file, checked against
-the actual package bytes. These accompany the packages in the release and website.
-The website bundle contains matching client downloads and a versioned checksum
-file. It excludes private website configuration and database files. Deploy it
-manually; release publication never updates the web server.
-
-Review `manifest.json`, `SHA256SUMS`, signing status and
-[RELEASE-NOTES.md](RELEASE-NOTES.md). Supply a different notes file with
-`prepare --notes PATH`. Build records identify tools, source and package hashes.
-They report build checks separately from runtime checks, which start as
-`not-recorded`. A successful checksum comparison does not establish physical
-controller support, native runtime compatibility or reproducible builds. Complete
-the platform runtime checklists separately, including the bundled Windows tests.
-
-If submitting to Aminet, supply the public uploader contact when preparing:
+Supply the public contact when preparing:
 
 ```sh
-python3 scripts/release.py prepare --uploader release@example.org
+python3 scripts/release.py prepare --output outputs/release-0.1-test \
+  --tag 0.1 --uploader release@example.org
 ```
 
-There is no contact address hardcoded into the tool. The optional configuration
-field is a convenience. The supplied address appears in the prepared public readme
-and manifest. Review it before publication. The category is `game/actio`.
+Alternatively set `aminet.uploader` in the external configuration. It is public
+metadata, not a password. Review it before submitting; leaving it empty is valid
+for repository-only releases. `aminet.author` sets the public author credit.
 
-## Publishing
+The first line is `Short:`, with **at most 40 characters** in the description,
+excluding its label/alignment. Use `Overhead tank combat and rescue missions`.
+Do not repeat the product/filename, version or platform, wrap the description,
+boast, or use excessive capitals. Mention a required non-English language if one
+is ever introduced. `Kurz:`, when present, has the same length limit.
 
-Provide `GITHUB_TOKEN` through a hidden prompt or an environment variable.
-Alternatively, configure a 1Password lookup in the external JSON:
-
-```json
-{
-  "credentials": {
-    "github": {
-      "provider": "1password",
-      "reference": "op://YourVault/YourItem/YourField"
-    }
-  }
-}
-```
-
-Choose an exact copied `reference` **or** `vault`/`item`/`field` for each service.
-The named-field form supports labels containing slashes. Add `account` to select
-a 1Password account when needed. The `op` CLI must already be available and
-signed in or connected to the desktop app. Only selected publication services
-read credentials, captured in memory with no secret output logged. A missing,
-ambiguous or cancelled lookup stops publication. Planning, builds, checks and
-source-only pushes never read these credentials. No credential is minted or
-written back to 1Password by this tool. See the official
-[read command](https://developer.1password.com/docs/cli/reference/commands/read/)
-and [item get](https://developer.1password.com/docs/cli/reference/management-commands/item/#item-get)
-documentation.
-
-Environment providers can select a different variable:
-`"github": {"provider": "env", "variable": "GITHUB_TOKEN"}`.
-Do not paste tokens into commands, configuration or notes. Do not enable
-shell tracing. GitHub needs repository Contents write access and permission to
-create the chosen tag. Normal Git authentication must also work for the public
-repository.
-
-For an interactive **Bash** shell, prompts keep tokens out of command history:
-
-```bash
-read -r -s -p 'GitHub token: ' GITHUB_TOKEN
-printf '\n'
-export GITHUB_TOKEN
-python3 scripts/release.py publish --to github --confirm-publish
-unset GITHUB_TOKEN
-```
-
-To prepare and publish verified builds in one explicit operation:
+The local packager and submission preflight check metadata before FTP. For a
+manually prepared submission readme, run:
 
 ```sh
-python3 scripts/release.py release --tag v0.1 --to github --confirm-publish
+python3 scripts/release_policy.py /path/to/OpenFP.readme
 ```
 
-This performs the same full checks as separate `prepare` and `publish`. It does
-not build missing targets. Use separate commands when you want to inspect the
-manifest between preparation and upload.
+Local packaging without an uploader uses `--local-package`; this only checks the
+local sidecar and does **not** make it eligible for Aminet submission. Submission
+always requires a readable uploader email, the matching version and the stable
+archive/readme pair.
 
-Add `aminet` to `--to github` only after preparing its readme. Destination names
-must be distinct. Specify `--to` explicitly to avoid selecting other configured
-destinations. Omitting `--confirm-publish` refuses publication.
+The generated ASCII readme uses lines of at most 76 columns, and these ordered
+headers: Short, Author, Uploader, Type, Version, Architecture, Requires,
+Distribution, URL, then optional Replaces. The Aminet limit of 78 columns is
+enforced, with LF endings and a blank line between metadata and body. Type is
+`game/actio`, architecture is
+`m68k-amigaos >= 3.0.0`. Its body contains FEATURES, INSTALLATION, SOURCE AND
+LICENCE, and the full matching VERSION CHANGELOG in plain text. Requirements
+cover ECS, 68040/68060, Chip/Fast RAM, TCP/IP for online play and AmiSSL 4.10+ from
+the 4.x series for HTTPS. These files stay separately under `<work>/aminet/` and
+are never GitHub/GitLab assets.
 
-All selected services and remote tags are checked before any tag push or upload.
-Only an annotated release tag is created/pushed, at the reviewed commit. Publication
-does not push source branches; that is the separate `source` command. Existing
-tags must resolve to the same commit and are never
-force-moved. GitHub uploads go into a draft; every asset needs an equal, known
-SHA-256 digest before the draft is made public. Existing equal assets are reused;
-different or unknown bytes, titles, notes or links stop the run.
-These checks reduce partial publication; several services cannot be one atomic transaction.
+Normal same-name updates need no `Replaces:` field. If an older package used a
+different name, put its exact Aminet archive path(s) in `aminet.replaces` in the
+external release configuration, for example `['game/actio/OpenFP-old.lha']`
+(use JSON double quotes in the actual configuration). The generated `Replaces:`
+field and retained manifest must agree. Only name obsolete OpenFP entries that
+this upload replaces; the tools deliberately reject wildcards. An empty list is
+the default.
 
-The public release adapter uses the official [GitHub release API](https://docs.github.com/en/rest/releases/releases)
-and [release asset digests](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/).
-The `gh` CLI is not required. Aminet uses anonymous FTP to
-`main.aminet.net:/new`, uploading the LHA first and readme last. Successful
-submission means **awaiting moderation**, not already publicly listed.
+Before a new submission, preflight checks the current public readme and any
+named replacements over HTTPS. An existing entry must have a different version;
+its full matching changelog is included in the new readme. The tool follows
+Aminet's recommended weekly update cadence and refuses updates less than seven
+days apart. A missing entry (HTTP 404) permits a first submission; other lookup
+failures or missing version/date metadata stop the attempt for inspection. An
+already acknowledged submission is not uploaded again.
 
-## Interrupted operations
+The packager and upload preflight test the LHA's file CRCs with Unix LhA (`lha t`),
+in addition to the existing portable-header, payload and checksum checks. Set
+`LHA` to a Unix LhA implementation if it is not on PATH. Upload preflight restricts
+archive contents to the two game clients, custom installer/icons, maps, music,
+documentation and licence/credit files; unexpected payloads require review.
 
-`work/release/receipt.json` records the manifest hash, current destination and
-completed destinations. Repository uploads can be resumed with the same manifest:
-matching assets are checked and reused, without deleting successful releases.
-There are no automatic network retries or cross-service rollbacks.
+Complete this content review during release preparation, before the existing
+`--confirm-publish` step:
 
-An Aminet attempt also writes `aminet-receipt.json` before connecting. An incomplete
-attempt blocks resubmission. Inspect that receipt and the incoming server before
-manual recovery; deleting the receipt is not a recovery procedure. A completed
-submission is not sent again.
+- Confirm redistribution rights for every asset, including music/remixes,
+  samples, pictures and likenesses; keep author, licence and source credits.
+  Exclude proprietary commercial/AmigaOS/Workbench files and unlicensed media.
+  The Beam68-derived icons are project artwork under MIT, not Workbench files.
+- If GNU/copyleft software is ever bundled, meet its source or written-offer
+  obligations. Running GNU tools to build the game does not bundle those tools.
+- Exclude prohibited sexual, insulting or obscene material and DMS disk images.
+  OpenFP uploads a tested LHA, not disk images or unsupported formats.
+- Describe any future demo/shareware/restricted functionality honestly in the
+  readme. OpenFP currently ships the complete game with MIT code and separately
+  credited asset licences. Preserve all applicable notices; `Distribution:` may
+  only be `Aminet` or `NoCD`.
+- Check existing Aminet entries for obsolete names, review any replacements,
+  and ensure the metadata describes the actual requirements and changes.
 
-Keep receipts. The tool refuses to rebuild or replace a bundle once publication
-has started. Use a new work directory for a new release, and a new version when
-changing published content. A stale `release.lock` also requires inspection before
-manual removal; first confirm that no release operation is running.
+Submission uses anonymous, unencrypted FTP to `main.aminet.net`, `/new`. Existing
+incoming names cause refusal. A receipt is written **before** connecting for the
+upload, and the readme is transferred last. Successful acknowledgement means
+**`submitted_awaiting_moderation`**, not a published Aminet release. Potentially
+partial uploads are never retried automatically; inspect the incoming server and
+resolve recovery with Aminet while preserving the original receipt.
 
-## Offline checks
+### Submit an already published candidate later
+
+If a verified GitHub or GitLab receipt exists, use its retained package bytes and
+changelog from the tagged commit. Working-tree edits do not force a rebuild of
+that already published archive:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_release*.py'
+python3 scripts/release.py prepare-aminet --output outputs/release-0.1-test \
+  --tag 0.1 --uploader release@example.org
+python3 scripts/release.py publish --output outputs/release-0.1-test \
+  --tag 0.1 --to aminet --confirm-publish
 ```
 
-Tests use fake APIs and temporary Git repositories. They never contact a release
-service or submit an Aminet upload. Optional installed packaging tools are exercised
-with tiny fixture payloads. Run these checks manually; automatic repository jobs
-are disabled for now. A tag push does not build or upload packages. Exercise
-publication against a dedicated test repository before the first production release.
+This writes a separate manifest, stable files and receipts under
+`<work>/aminet-existing/`. It leaves the original publication manifest, assets,
+tags and repository receipts untouched, and retains partial-upload protection.
+The original exact annotated tag must still be available locally.
+
+## Receipts and recovery
+
+`<work>/receipt.json` binds the manifest hash to the current and completed
+publication destinations. `<work>/aminet-receipt.json` tracks FTP acknowledgements.
+With `--output`, `<work>` means the output's `release/` subdirectory.
+
+After interruption, inspect logs, remote state and receipts before resuming the
+**same** candidate. Do not delete receipts, edit fingerprints or disable checks.
+Builds refuse any work directory with publication/submission receipts. For changed
+inputs, use a fresh candidate output directory. There is no automatic network
+retry or transaction spanning the services.
+
+Prefer a new patch release for corrections to published packages. A notes-only
+correction is a separate reviewed operation. Replacing published package bytes
+requires an explicitly authorized recovery outside this normal workflow, retaining
+the originals, hashes and replacement records on all destinations. Aminet may
+require another submission. An older versioned Aminet entry is not automatically
+removed when introducing stable filenames.
+
+## Testing
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+  -s tests -p 'test_release*.py' -b
+```
+
+Tests use temporary repositories, local artifacts and fake HTTPS/FTP services.
+They do not publish. Exercise adapters against dedicated test repositories before
+production use, and complete native installer/controller/runtime checks separately.
+Fingerprints prove matching inputs and bytes, not reproducible toolchains or
+universal native compatibility. A remote change after preflight can stop a later
+destination without undoing an earlier publication.
+
+API references: [GitHub releases](https://docs.github.com/en/rest/releases/releases),
+[GitHub installation repositories](https://docs.github.com/en/rest/apps/installations),
+[GitLab releases](https://docs.gitlab.com/api/releases/),
+[GitLab generic packages](https://docs.gitlab.com/user/packages/generic_packages/).
+
+## Browser runtime and artwork gate
+
+Keep the shipped web runtime with the game release. Rebuild it using a WASI
+compiler/sysroot and a Python environment with Pillow:
+
+```sh
+CC=/path/to/wasi-sdk/bin/clang \
+WASI_SYSROOT=/path/to/wasi-sdk/share/wasi-sysroot \
+PYTHON=/path/to/python sh tools/build_web.sh
+python3 tools/web_release.py check --native /path/to/ofp_match
+```
+
+The build stages world/Rhino artwork and `assets/runtime.json`, which binds core
+source, native sprite inputs, Wasm and playback JavaScript hashes. Release
+preparation checks this inventory, the current API/schema reference and the
+recorded browser replay checksums. Node.js is required for release verification.
+CMake's `web_release_parity` additionally generates native recordings for all
+current worlds, including Rhino, and verifies them in both engines. Source or
+artifact changes require rebuilding/restaging; these checks do not claim
+reproducible compiler output or physical-device compatibility.
+
+## Website readiness after migration
+
+Deploy schema 27 with the updated website, then run `php inc/doctor.php` as the
+web service user before starting updated public daemons. Its nonzero status
+blocks readiness when schema, assets, writable storage or the installed map
+validator do not match. `--smtp` optionally checks the mail connection and TLS
+without sending a message. Update `ofp_match` and the browser inventory from the
+same source; the tool's `--web-signature` includes shared core/rules and native
+map-validation source hashes. Keep target hardware checks explicitly pending
+until they have actually run.

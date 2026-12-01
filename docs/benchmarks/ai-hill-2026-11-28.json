@@ -1,0 +1,3575 @@
+{
+  "date": "2026-11-28",
+  "policy": "Retain hill assignments on owned hill; count only live active teammates",
+  "manifest": {
+    "schema": 2,
+    "kind": "direct-policy-pairs",
+    "engines": {
+      "candidate": {
+        "sha256": "338f889a2f67898b7887629eac766b65ad9be48b54548abd7c89d52418953537",
+        "snapshot": "engine/candidate/ofp_match"
+      },
+      "baseline": {
+        "sha256": "7e2011c71a1d3fcf762a4dc7c1d235a16738261014c7c1ed23a93dbf7985d9d7",
+        "snapshot": "engine/baseline/ofp_match"
+      }
+    },
+    "maps": [
+      {
+        "name": "ctf-rust-road-hill.ofpmap",
+        "snapshot": "maps/12a49418b403-ctf-rust-road-hill.ofpmap",
+        "sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1"
+      },
+      {
+        "name": "ctf-two-dunes-hill.ofpmap",
+        "snapshot": "maps/dc23ed3a96db-ctf-two-dunes-hill.ofpmap",
+        "sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41"
+      },
+      {
+        "name": "ctf-obsidian-pass-hill.ofpmap",
+        "snapshot": "maps/58cdcaa58a54-ctf-obsidian-pass-hill.ofpmap",
+        "sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2"
+      },
+      {
+        "name": "ctf-long-marsh-hill.ofpmap",
+        "snapshot": "maps/9fb619d8ced4-ctf-long-marsh-hill.ofpmap",
+        "sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000"
+      }
+    ],
+    "minutes": 6,
+    "side": 3,
+    "jobs": 4,
+    "scenarios_per_seed": 8,
+    "arguments": {
+      "hours": 8,
+      "pairs": 128,
+      "timeout": 120.0,
+      "replays": 8,
+      "levels": [
+        "normal",
+        "hard"
+      ],
+      "profiles": [
+        "server"
+      ]
+    }
+  },
+  "comparison": {
+    "all": {
+      "pairs": 128,
+      "games": 256,
+      "candidate_wins": 164,
+      "baseline_wins": 92,
+      "draws": 0,
+      "natural_finishes": 208,
+      "candidate_score": 0.640625,
+      "paired_bootstrap_95": [
+        0.5859375,
+        0.69921875
+      ],
+      "uncertainty_clusters": 64
+    },
+    "hill": {
+      "pairs": 128,
+      "games": 256,
+      "candidate_wins": 164,
+      "baseline_wins": 92,
+      "draws": 0,
+      "natural_finishes": 208,
+      "candidate_score": 0.640625,
+      "paired_bootstrap_95": [
+        0.5859375,
+        0.69921875
+      ],
+      "uncertainty_clusters": 64
+    }
+  },
+  "per_map": {
+    "ctf-two-dunes-hill.ofpmap": {
+      "games": 64,
+      "baseline": 33,
+      "natural": 56,
+      "candidate": 31
+    },
+    "ctf-rust-road-hill.ofpmap": {
+      "games": 64,
+      "candidate": 48,
+      "natural": 52,
+      "baseline": 16
+    },
+    "ctf-obsidian-pass-hill.ofpmap": {
+      "games": 64,
+      "candidate": 42,
+      "natural": 49,
+      "baseline": 22
+    },
+    "ctf-long-marsh-hill.ofpmap": {
+      "games": 64,
+      "candidate": 43,
+      "natural": 51,
+      "baseline": 21
+    }
+  },
+  "ai_source_sha256": "06cc0747b494a01672715ce512076342817a26b649376108693bad0c611bddd0",
+  "baseline_ai_source_sha256": "669a47632d291f1ee666fdffcf65772a4868cb77378ef14a695f09b10b24a31e",
+  "pairs": [
+    {
+      "id": "pair-000001",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "caa3a3cc"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "a65b5546"
+        }
+      ]
+    },
+    {
+      "id": "pair-000002",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9845,
+          "side": 3,
+          "time_up": false,
+          "checksum": "e05722ab"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 11737,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8c255f3e"
+        }
+      ]
+    },
+    {
+      "id": "pair-000003",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "102a9e0c"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "922ee881"
+        }
+      ]
+    },
+    {
+      "id": "pair-000004",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 5825,
+          "side": 1,
+          "time_up": false,
+          "checksum": "ad7419e1"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9026,
+          "side": 1,
+          "time_up": false,
+          "checksum": "29253b06"
+        }
+      ]
+    },
+    {
+      "id": "pair-000005",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "40eabbab"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16976,
+          "side": 3,
+          "time_up": false,
+          "checksum": "cf85ff9f"
+        }
+      ]
+    },
+    {
+      "id": "pair-000006",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13579,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a58b2bee"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 16116,
+          "side": 3,
+          "time_up": false,
+          "checksum": "4dcb682a"
+        }
+      ]
+    },
+    {
+      "id": "pair-000007",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12549,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8df8c89f"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 17211,
+          "side": 3,
+          "time_up": false,
+          "checksum": "c5f76f0d"
+        }
+      ]
+    },
+    {
+      "id": "pair-000008",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 7919,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 13288,
+          "side": 3,
+          "time_up": false,
+          "checksum": "4ab7a83d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 12029,
+          "side": 3,
+          "time_up": false,
+          "checksum": "00eb891d"
+        }
+      ]
+    },
+    {
+      "id": "pair-000009",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "edd2b9c9"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10587,
+          "side": 3,
+          "time_up": false,
+          "checksum": "53826c17"
+        }
+      ]
+    },
+    {
+      "id": "pair-000010",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "98a1ed9a"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9622,
+          "side": 3,
+          "time_up": false,
+          "checksum": "d02892e8"
+        }
+      ]
+    },
+    {
+      "id": "pair-000011",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 4297,
+          "side": 1,
+          "time_up": false,
+          "checksum": "7b318fb6"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 5873,
+          "side": 1,
+          "time_up": false,
+          "checksum": "a185ec81"
+        }
+      ]
+    },
+    {
+      "id": "pair-000012",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 3144,
+          "side": 1,
+          "time_up": false,
+          "checksum": "4683fee8"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 3220,
+          "side": 1,
+          "time_up": false,
+          "checksum": "fb60d198"
+        }
+      ]
+    },
+    {
+      "id": "pair-000013",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "e1b87390"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16562,
+          "side": 3,
+          "time_up": false,
+          "checksum": "85d319f4"
+        }
+      ]
+    },
+    {
+      "id": "pair-000014",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14937,
+          "side": 3,
+          "time_up": false,
+          "checksum": "156e05d3"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10516,
+          "side": 3,
+          "time_up": false,
+          "checksum": "19a8e22d"
+        }
+      ]
+    },
+    {
+      "id": "pair-000015",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "075bf869"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10402,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9c02fad8"
+        }
+      ]
+    },
+    {
+      "id": "pair-000016",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 15838,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 8857,
+          "side": 3,
+          "time_up": false,
+          "checksum": "498886cc"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10669,
+          "side": 3,
+          "time_up": false,
+          "checksum": "48611440"
+        }
+      ]
+    },
+    {
+      "id": "pair-000017",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14659,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f2a0c1a5"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10738,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a47c964a"
+        }
+      ]
+    },
+    {
+      "id": "pair-000018",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 11208,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2d0be88b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9260,
+          "side": 3,
+          "time_up": false,
+          "checksum": "6935d11b"
+        }
+      ]
+    },
+    {
+      "id": "pair-000019",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 9184,
+          "side": 1,
+          "time_up": false,
+          "checksum": "7bef8920"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 8215,
+          "side": 1,
+          "time_up": false,
+          "checksum": "7a650d2e"
+        }
+      ]
+    },
+    {
+      "id": "pair-000020",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 3864,
+          "side": 1,
+          "time_up": false,
+          "checksum": "d673de3f"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 3165,
+          "side": 1,
+          "time_up": false,
+          "checksum": "b43950be"
+        }
+      ]
+    },
+    {
+      "id": "pair-000021",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "da0694fa"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "1554e1e2"
+        }
+      ]
+    },
+    {
+      "id": "pair-000022",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10339,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2f9cc09b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 15685,
+          "side": 3,
+          "time_up": false,
+          "checksum": "31bca22c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000023",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10670,
+          "side": 3,
+          "time_up": false,
+          "checksum": "94df2fc6"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15360,
+          "side": 3,
+          "time_up": false,
+          "checksum": "fb1c2e37"
+        }
+      ]
+    },
+    {
+      "id": "pair-000024",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 23757,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10165,
+          "side": 3,
+          "time_up": false,
+          "checksum": "6e793b6b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10278,
+          "side": 3,
+          "time_up": false,
+          "checksum": "c3596711"
+        }
+      ]
+    },
+    {
+      "id": "pair-000025",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 15985,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a6f8fa90"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 16841,
+          "side": 3,
+          "time_up": false,
+          "checksum": "d7fd9148"
+        }
+      ]
+    },
+    {
+      "id": "pair-000026",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10029,
+          "side": 3,
+          "time_up": false,
+          "checksum": "36feb4ac"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 8533,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f295e612"
+        }
+      ]
+    },
+    {
+      "id": "pair-000027",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 12053,
+          "side": 1,
+          "time_up": false,
+          "checksum": "1d7a3194"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 9694,
+          "side": 1,
+          "time_up": false,
+          "checksum": "ddcb04ce"
+        }
+      ]
+    },
+    {
+      "id": "pair-000028",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 4935,
+          "side": 1,
+          "time_up": false,
+          "checksum": "4d84f6aa"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 6009,
+          "side": 1,
+          "time_up": false,
+          "checksum": "948af5f6"
+        }
+      ]
+    },
+    {
+      "id": "pair-000029",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "9ed1338d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "f01ba820"
+        }
+      ]
+    },
+    {
+      "id": "pair-000030",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 11835,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f4a1090d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 11123,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a3b76d61"
+        }
+      ]
+    },
+    {
+      "id": "pair-000031",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12426,
+          "side": 3,
+          "time_up": false,
+          "checksum": "628757be"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 12221,
+          "side": 3,
+          "time_up": false,
+          "checksum": "3e17c9b0"
+        }
+      ]
+    },
+    {
+      "id": "pair-000032",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 31676,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10708,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a7fddc00"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 11211,
+          "side": 3,
+          "time_up": false,
+          "checksum": "c604bc6d"
+        }
+      ]
+    },
+    {
+      "id": "pair-000033",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 17160,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9f1227f6"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15090,
+          "side": 3,
+          "time_up": false,
+          "checksum": "4844c866"
+        }
+      ]
+    },
+    {
+      "id": "pair-000034",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10193,
+          "side": 3,
+          "time_up": false,
+          "checksum": "db7cd821"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "43a9e2a1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000035",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 7941,
+          "side": 1,
+          "time_up": false,
+          "checksum": "ce22fd4c"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 4723,
+          "side": 1,
+          "time_up": false,
+          "checksum": "9edebc33"
+        }
+      ]
+    },
+    {
+      "id": "pair-000036",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 5267,
+          "side": 1,
+          "time_up": false,
+          "checksum": "c331a494"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 3331,
+          "side": 1,
+          "time_up": false,
+          "checksum": "99abf86e"
+        }
+      ]
+    },
+    {
+      "id": "pair-000037",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "f6a89902"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14651,
+          "side": 3,
+          "time_up": false,
+          "checksum": "09746be4"
+        }
+      ]
+    },
+    {
+      "id": "pair-000038",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 15693,
+          "side": 3,
+          "time_up": false,
+          "checksum": "249309ea"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13055,
+          "side": 3,
+          "time_up": false,
+          "checksum": "d920c6ae"
+        }
+      ]
+    },
+    {
+      "id": "pair-000039",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "c1e3747f"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "131f6511"
+        }
+      ]
+    },
+    {
+      "id": "pair-000040",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 39595,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10005,
+          "side": 3,
+          "time_up": false,
+          "checksum": "49b04d0c"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16267,
+          "side": 3,
+          "time_up": false,
+          "checksum": "417bd8a3"
+        }
+      ]
+    },
+    {
+      "id": "pair-000041",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13538,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8a396b53"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 16755,
+          "side": 3,
+          "time_up": false,
+          "checksum": "e9fa4ee9"
+        }
+      ]
+    },
+    {
+      "id": "pair-000042",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10812,
+          "side": 3,
+          "time_up": false,
+          "checksum": "d26fcb64"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 12053,
+          "side": 3,
+          "time_up": false,
+          "checksum": "39d80e39"
+        }
+      ]
+    },
+    {
+      "id": "pair-000043",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "0dfdc3c6"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 14156,
+          "side": 1,
+          "time_up": false,
+          "checksum": "efff1e83"
+        }
+      ]
+    },
+    {
+      "id": "pair-000044",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 2877,
+          "side": 1,
+          "time_up": false,
+          "checksum": "8e572a92"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 3149,
+          "side": 1,
+          "time_up": false,
+          "checksum": "26c97f4c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000045",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13091,
+          "side": 3,
+          "time_up": false,
+          "checksum": "24fba938"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 16721,
+          "side": 3,
+          "time_up": false,
+          "checksum": "6a990edb"
+        }
+      ]
+    },
+    {
+      "id": "pair-000046",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 8146,
+          "side": 3,
+          "time_up": false,
+          "checksum": "488c57d0"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 12149,
+          "side": 3,
+          "time_up": false,
+          "checksum": "71cb0def"
+        }
+      ]
+    },
+    {
+      "id": "pair-000047",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 17230,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8456b178"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13618,
+          "side": 3,
+          "time_up": false,
+          "checksum": "12073f0a"
+        }
+      ]
+    },
+    {
+      "id": "pair-000048",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 47514,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9855,
+          "side": 3,
+          "time_up": false,
+          "checksum": "6f53becc"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13774,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a9b1fce6"
+        }
+      ]
+    },
+    {
+      "id": "pair-000049",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9705,
+          "side": 3,
+          "time_up": false,
+          "checksum": "50130baa"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 14163,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a74c321e"
+        }
+      ]
+    },
+    {
+      "id": "pair-000050",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13826,
+          "side": 3,
+          "time_up": false,
+          "checksum": "eded6ac7"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14670,
+          "side": 3,
+          "time_up": false,
+          "checksum": "47fb155a"
+        }
+      ]
+    },
+    {
+      "id": "pair-000051",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10293,
+          "side": 1,
+          "time_up": false,
+          "checksum": "2ee01ee0"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14904,
+          "side": 1,
+          "time_up": false,
+          "checksum": "85d392f7"
+        }
+      ]
+    },
+    {
+      "id": "pair-000052",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 5431,
+          "side": 1,
+          "time_up": false,
+          "checksum": "45fdaf9f"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 7816,
+          "side": 1,
+          "time_up": false,
+          "checksum": "6244dae6"
+        }
+      ]
+    },
+    {
+      "id": "pair-000053",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "0f6778f6"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13611,
+          "side": 3,
+          "time_up": false,
+          "checksum": "04445032"
+        }
+      ]
+    },
+    {
+      "id": "pair-000054",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 12119,
+          "side": 3,
+          "time_up": false,
+          "checksum": "162d7ef5"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 10319,
+          "side": 3,
+          "time_up": false,
+          "checksum": "600c69db"
+        }
+      ]
+    },
+    {
+      "id": "pair-000055",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "5ca77896"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15450,
+          "side": 3,
+          "time_up": false,
+          "checksum": "45f140b1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000056",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 55433,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14330,
+          "side": 3,
+          "time_up": false,
+          "checksum": "47080fcf"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 12248,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f027856b"
+        }
+      ]
+    },
+    {
+      "id": "pair-000057",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14220,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f8b197ee"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9448,
+          "side": 3,
+          "time_up": false,
+          "checksum": "01e2211c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000058",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10591,
+          "side": 3,
+          "time_up": false,
+          "checksum": "3aef74c2"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "762cb00f"
+        }
+      ]
+    },
+    {
+      "id": "pair-000059",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 7138,
+          "side": 1,
+          "time_up": false,
+          "checksum": "7b69ae9d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 7001,
+          "side": 1,
+          "time_up": false,
+          "checksum": "7284b957"
+        }
+      ]
+    },
+    {
+      "id": "pair-000060",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 4864,
+          "side": 1,
+          "time_up": false,
+          "checksum": "e2057361"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 6976,
+          "side": 1,
+          "time_up": false,
+          "checksum": "4da08fe9"
+        }
+      ]
+    },
+    {
+      "id": "pair-000061",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 16831,
+          "side": 3,
+          "time_up": false,
+          "checksum": "5d2a0cbc"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10154,
+          "side": 3,
+          "time_up": false,
+          "checksum": "aef738b5"
+        }
+      ]
+    },
+    {
+      "id": "pair-000062",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 14767,
+          "side": 3,
+          "time_up": false,
+          "checksum": "5b4ccd47"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 15294,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1ddf726d"
+        }
+      ]
+    },
+    {
+      "id": "pair-000063",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 16899,
+          "side": 3,
+          "time_up": false,
+          "checksum": "05b6213a"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16213,
+          "side": 3,
+          "time_up": false,
+          "checksum": "acf4c918"
+        }
+      ]
+    },
+    {
+      "id": "pair-000064",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 63352,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 15688,
+          "side": 3,
+          "time_up": false,
+          "checksum": "4a9e0200"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16205,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2bb898f5"
+        }
+      ]
+    },
+    {
+      "id": "pair-000065",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 11453,
+          "side": 3,
+          "time_up": false,
+          "checksum": "34ec1904"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10555,
+          "side": 3,
+          "time_up": false,
+          "checksum": "0fe15c21"
+        }
+      ]
+    },
+    {
+      "id": "pair-000066",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13477,
+          "side": 3,
+          "time_up": false,
+          "checksum": "75bb4c0f"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9717,
+          "side": 3,
+          "time_up": false,
+          "checksum": "ed988f78"
+        }
+      ]
+    },
+    {
+      "id": "pair-000067",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "4a5fff7d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13558,
+          "side": 1,
+          "time_up": false,
+          "checksum": "93497ee2"
+        }
+      ]
+    },
+    {
+      "id": "pair-000068",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 5056,
+          "side": 1,
+          "time_up": false,
+          "checksum": "108bb249"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 4157,
+          "side": 1,
+          "time_up": false,
+          "checksum": "e23260c4"
+        }
+      ]
+    },
+    {
+      "id": "pair-000069",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 16559,
+          "side": 3,
+          "time_up": false,
+          "checksum": "5725d356"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 12740,
+          "side": 3,
+          "time_up": false,
+          "checksum": "d4eceede"
+        }
+      ]
+    },
+    {
+      "id": "pair-000070",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10214,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2ecb115b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 11168,
+          "side": 3,
+          "time_up": false,
+          "checksum": "503188bd"
+        }
+      ]
+    },
+    {
+      "id": "pair-000071",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "cb67e1da"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "69d3fa4a"
+        }
+      ]
+    },
+    {
+      "id": "pair-000072",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 71271,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10375,
+          "side": 3,
+          "time_up": false,
+          "checksum": "eecb96da"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9568,
+          "side": 3,
+          "time_up": false,
+          "checksum": "0f12961d"
+        }
+      ]
+    },
+    {
+      "id": "pair-000073",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 9522,
+          "side": 3,
+          "time_up": false,
+          "checksum": "49342848"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14727,
+          "side": 3,
+          "time_up": false,
+          "checksum": "66dbac14"
+        }
+      ]
+    },
+    {
+      "id": "pair-000074",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9604,
+          "side": 3,
+          "time_up": false,
+          "checksum": "c9c206b2"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 10822,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8c50efb6"
+        }
+      ]
+    },
+    {
+      "id": "pair-000075",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9906,
+          "side": 1,
+          "time_up": false,
+          "checksum": "c27522fa"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 9725,
+          "side": 1,
+          "time_up": false,
+          "checksum": "44431969"
+        }
+      ]
+    },
+    {
+      "id": "pair-000076",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 4837,
+          "side": 1,
+          "time_up": false,
+          "checksum": "cece8758"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 8008,
+          "side": 1,
+          "time_up": false,
+          "checksum": "28552df3"
+        }
+      ]
+    },
+    {
+      "id": "pair-000077",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14370,
+          "side": 3,
+          "time_up": false,
+          "checksum": "ab065124"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15608,
+          "side": 3,
+          "time_up": false,
+          "checksum": "4fef972c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000078",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 14064,
+          "side": 3,
+          "time_up": false,
+          "checksum": "59598838"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 10098,
+          "side": 3,
+          "time_up": false,
+          "checksum": "16b2be2c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000079",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 17699,
+          "side": 3,
+          "time_up": false,
+          "checksum": "cd8c950c"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "2a7a5bf2"
+        }
+      ]
+    },
+    {
+      "id": "pair-000080",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 79190,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9946,
+          "side": 3,
+          "time_up": false,
+          "checksum": "ca357466"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 9349,
+          "side": 3,
+          "time_up": false,
+          "checksum": "63ff91cc"
+        }
+      ]
+    },
+    {
+      "id": "pair-000081",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "154e3e2b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "834690cd"
+        }
+      ]
+    },
+    {
+      "id": "pair-000082",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13546,
+          "side": 3,
+          "time_up": false,
+          "checksum": "bc9943eb"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 12156,
+          "side": 3,
+          "time_up": false,
+          "checksum": "17b99f71"
+        }
+      ]
+    },
+    {
+      "id": "pair-000083",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 8055,
+          "side": 1,
+          "time_up": false,
+          "checksum": "3d297e85"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "f7b74359"
+        }
+      ]
+    },
+    {
+      "id": "pair-000084",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 6686,
+          "side": 1,
+          "time_up": false,
+          "checksum": "ae51e80b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 3328,
+          "side": 1,
+          "time_up": false,
+          "checksum": "003aa06a"
+        }
+      ]
+    },
+    {
+      "id": "pair-000085",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "d0c90eeb"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15482,
+          "side": 3,
+          "time_up": false,
+          "checksum": "7492b724"
+        }
+      ]
+    },
+    {
+      "id": "pair-000086",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10706,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2ec4cc46"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10515,
+          "side": 3,
+          "time_up": false,
+          "checksum": "06567339"
+        }
+      ]
+    },
+    {
+      "id": "pair-000087",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 6767,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f62a658a"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "ed813e2f"
+        }
+      ]
+    },
+    {
+      "id": "pair-000088",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 87109,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10918,
+          "side": 3,
+          "time_up": false,
+          "checksum": "6b8c3ba1"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "ad486a03"
+        }
+      ]
+    },
+    {
+      "id": "pair-000089",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 14458,
+          "side": 3,
+          "time_up": false,
+          "checksum": "a6ac061f"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 12687,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9493b5a1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000090",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 9962,
+          "side": 3,
+          "time_up": false,
+          "checksum": "ba0e8db0"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13579,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1267a671"
+        }
+      ]
+    },
+    {
+      "id": "pair-000091",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "5a229c16"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 15018,
+          "side": 1,
+          "time_up": false,
+          "checksum": "43394470"
+        }
+      ]
+    },
+    {
+      "id": "pair-000092",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 4029,
+          "side": 1,
+          "time_up": false,
+          "checksum": "5e0362b8"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 3176,
+          "side": 1,
+          "time_up": false,
+          "checksum": "a7eadc9c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000093",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "4fa33a40"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 16374,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9d5737cb"
+        }
+      ]
+    },
+    {
+      "id": "pair-000094",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "7b08f38d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "482a91d1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000095",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "e8f6d584"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13791,
+          "side": 3,
+          "time_up": false,
+          "checksum": "dec4bbf9"
+        }
+      ]
+    },
+    {
+      "id": "pair-000096",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 95028,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12213,
+          "side": 3,
+          "time_up": false,
+          "checksum": "0078dc30"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 11727,
+          "side": 3,
+          "time_up": false,
+          "checksum": "0444db11"
+        }
+      ]
+    },
+    {
+      "id": "pair-000097",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 16814,
+          "side": 3,
+          "time_up": false,
+          "checksum": "5903c49d"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "5758b163"
+        }
+      ]
+    },
+    {
+      "id": "pair-000098",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12093,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8773b5ac"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13535,
+          "side": 3,
+          "time_up": false,
+          "checksum": "8059c7d2"
+        }
+      ]
+    },
+    {
+      "id": "pair-000099",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 7252,
+          "side": 1,
+          "time_up": false,
+          "checksum": "6a003fd2"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 8535,
+          "side": 1,
+          "time_up": false,
+          "checksum": "fc3c6e36"
+        }
+      ]
+    },
+    {
+      "id": "pair-000100",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 6061,
+          "side": 1,
+          "time_up": false,
+          "checksum": "144af617"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 5112,
+          "side": 1,
+          "time_up": false,
+          "checksum": "f309128c"
+        }
+      ]
+    },
+    {
+      "id": "pair-000101",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14967,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2a60df11"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9941,
+          "side": 3,
+          "time_up": false,
+          "checksum": "718debb1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000102",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12202,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9bfddb4a"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15393,
+          "side": 3,
+          "time_up": false,
+          "checksum": "eb853ab1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000103",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 14552,
+          "side": 3,
+          "time_up": false,
+          "checksum": "ed258701"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "d8b0026b"
+        }
+      ]
+    },
+    {
+      "id": "pair-000104",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 102947,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 10203,
+          "side": 3,
+          "time_up": false,
+          "checksum": "6df66481"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14682,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9a26c3aa"
+        }
+      ]
+    },
+    {
+      "id": "pair-000105",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "e7c5f38b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "595f4ebc"
+        }
+      ]
+    },
+    {
+      "id": "pair-000106",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13670,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f0bea23c"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "af0d0a6b"
+        }
+      ]
+    },
+    {
+      "id": "pair-000107",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 6799,
+          "side": 1,
+          "time_up": false,
+          "checksum": "791560d8"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 7757,
+          "side": 1,
+          "time_up": false,
+          "checksum": "f6adf4a0"
+        }
+      ]
+    },
+    {
+      "id": "pair-000108",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 3241,
+          "side": 1,
+          "time_up": false,
+          "checksum": "ad3f4e41"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 3424,
+          "side": 1,
+          "time_up": false,
+          "checksum": "5f6294a5"
+        }
+      ]
+    },
+    {
+      "id": "pair-000109",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13800,
+          "side": 3,
+          "time_up": false,
+          "checksum": "3ba5c3d3"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "1a54c8bd"
+        }
+      ]
+    },
+    {
+      "id": "pair-000110",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 16844,
+          "side": 3,
+          "time_up": false,
+          "checksum": "481015c0"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 16868,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1401ca14"
+        }
+      ]
+    },
+    {
+      "id": "pair-000111",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "0b63011a"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14081,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1ff9c8e1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000112",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 110866,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12213,
+          "side": 3,
+          "time_up": false,
+          "checksum": "cc92f5ee"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 17555,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1e3f0670"
+        }
+      ]
+    },
+    {
+      "id": "pair-000113",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 17202,
+          "side": 3,
+          "time_up": false,
+          "checksum": "c0c9f104"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 17011,
+          "side": 3,
+          "time_up": false,
+          "checksum": "bdae3da6"
+        }
+      ]
+    },
+    {
+      "id": "pair-000114",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12824,
+          "side": 3,
+          "time_up": false,
+          "checksum": "de76f52c"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 14075,
+          "side": 3,
+          "time_up": false,
+          "checksum": "25f46ce7"
+        }
+      ]
+    },
+    {
+      "id": "pair-000115",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "11f0df24"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 18000,
+          "side": 1,
+          "time_up": true,
+          "checksum": "de94eaa4"
+        }
+      ]
+    },
+    {
+      "id": "pair-000116",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 2294,
+          "side": 1,
+          "time_up": false,
+          "checksum": "4c3f5e38"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 4120,
+          "side": 1,
+          "time_up": false,
+          "checksum": "188122e1"
+        }
+      ]
+    },
+    {
+      "id": "pair-000117",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 12670,
+          "side": 3,
+          "time_up": false,
+          "checksum": "297f718b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 15304,
+          "side": 3,
+          "time_up": false,
+          "checksum": "744d75cc"
+        }
+      ]
+    },
+    {
+      "id": "pair-000118",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10343,
+          "side": 3,
+          "time_up": false,
+          "checksum": "67587bf9"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 13924,
+          "side": 3,
+          "time_up": false,
+          "checksum": "3930ee83"
+        }
+      ]
+    },
+    {
+      "id": "pair-000119",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 13651,
+          "side": 3,
+          "time_up": false,
+          "checksum": "68c34ad3"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 17126,
+          "side": 3,
+          "time_up": false,
+          "checksum": "045fd1c2"
+        }
+      ]
+    },
+    {
+      "id": "pair-000120",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 118785,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 11540,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1664a0dc"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 11224,
+          "side": 3,
+          "time_up": false,
+          "checksum": "7e2a1166"
+        }
+      ]
+    },
+    {
+      "id": "pair-000121",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "normal",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 15741,
+          "side": 3,
+          "time_up": false,
+          "checksum": "fb8b3ca2"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 13742,
+          "side": 3,
+          "time_up": false,
+          "checksum": "1f80b229"
+        }
+      ]
+    },
+    {
+      "id": "pair-000122",
+      "map": "ctf-rust-road-hill.ofpmap",
+      "map_sha256": "12a49418b403c906d75c926326d6c0d8d65f9030a818a8576559b8a8e362a8b1",
+      "profile": "server",
+      "level": "hard",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10372,
+          "side": 3,
+          "time_up": false,
+          "checksum": "bb2eea7e"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 9688,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9698ff7b"
+        }
+      ]
+    },
+    {
+      "id": "pair-000123",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "normal",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 11082,
+          "side": 1,
+          "time_up": false,
+          "checksum": "38b46451"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 8360,
+          "side": 1,
+          "time_up": false,
+          "checksum": "12232fdd"
+        }
+      ]
+    },
+    {
+      "id": "pair-000124",
+      "map": "ctf-two-dunes-hill.ofpmap",
+      "map_sha256": "dc23ed3a96db3f733a8ac9e73d16b1f1bc6aed9706f6b93e79f260b9d82fea41",
+      "profile": "server",
+      "level": "hard",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 8801,
+          "side": 1,
+          "time_up": false,
+          "checksum": "65e154f9"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 5444,
+          "side": 1,
+          "time_up": false,
+          "checksum": "c31a13b4"
+        }
+      ]
+    },
+    {
+      "id": "pair-000125",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "normal",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "d5cb926b"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16510,
+          "side": 3,
+          "time_up": false,
+          "checksum": "f073e9dd"
+        }
+      ]
+    },
+    {
+      "id": "pair-000126",
+      "map": "ctf-obsidian-pass-hill.ofpmap",
+      "map_sha256": "58cdcaa58a546b58f6be4f5300521c487f95b13b435bf2544e30402467a86aa2",
+      "profile": "server",
+      "level": "hard",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 11671,
+          "side": 3,
+          "time_up": false,
+          "checksum": "72b92008"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "43b4fa19"
+        }
+      ]
+    },
+    {
+      "id": "pair-000127",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "normal",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 0,
+          "ticks": 18000,
+          "side": 3,
+          "time_up": true,
+          "checksum": "ba160edb"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 16551,
+          "side": 3,
+          "time_up": false,
+          "checksum": "9dcfd1c8"
+        }
+      ]
+    },
+    {
+      "id": "pair-000128",
+      "map": "ctf-long-marsh-hill.ofpmap",
+      "map_sha256": "9fb619d8ced476676651c826ef2af7de7ef85a4e09b3027e411b7f951bb3f000",
+      "profile": "server",
+      "level": "hard",
+      "seed": 126704,
+      "status": "ok",
+      "games": [
+        {
+          "candidate_team": 0,
+          "winner": 1,
+          "ticks": 10192,
+          "side": 3,
+          "time_up": false,
+          "checksum": "2b7c18e2"
+        },
+        {
+          "candidate_team": 1,
+          "winner": 1,
+          "ticks": 10894,
+          "side": 3,
+          "time_up": false,
+          "checksum": "66ee9416"
+        }
+      ]
+    }
+  ],
+  "final_ai_source_sha256": "45c2608509a796fbdd5bdcef5b409fa324ce5d5ad82317e5defff3daa463222a",
+  "compatibility_validation": "Final legacy replay guard leaves command-recording hill results byte-identical to the tested candidate on all four validation terrains at normal/hard difficulty (seed 7919, six minutes)."
+}

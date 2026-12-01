@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <stdio.h>
+#include "common/presentation.h"
 #include <stdlib.h>
 #include <string.h>
 #include "platform/sdl2/netui.h"
@@ -47,7 +48,88 @@ static void text_fit(SDL_Renderer *r, int x, int y, int w, Rgb col, const char *
 
 /* ---- the server browser ------------------------------------------------------------ */
 
-int browser_fetch(Browser *b, const char *listing_url)
+typedef struct {
+    Browser browser; char listing[400], name[NET_NAME]; int quick, result;
+    SDL_Thread *thread; SDL_atomic_t done, cancelled;
+} BrowserRequest;
+static BrowserRequest *browser_active, *browser_queued;
+static int browser_fetch_cancel(Browser *b,const char *url,HttpCancel cancel,void *ctx);
+static int rating_cancel(const char *url,const char *name,HttpCancel cancel,void *ctx);
+static int browser_cancelled(void *ctx){return SDL_AtomicGet((SDL_atomic_t *)ctx);}
+static int browser_worker(void *arg)
+{
+    BrowserRequest *job = arg;
+    if (job->quick) job->browser.my_rating = rating_cancel(job->listing, job->name,browser_cancelled,&job->cancelled);
+    if (!SDL_AtomicGet(&job->cancelled)) job->result = browser_fetch_cancel(&job->browser, job->listing,browser_cancelled,&job->cancelled);
+    SDL_AtomicSet(&job->done, 1); return 0;
+}
+static int browser_launch(BrowserRequest *job)
+{
+    job->thread = SDL_CreateThread(browser_worker, "server-browser", job);
+    if (!job->thread) return -1;
+    browser_active = job; return 0;
+}
+int browser_async_start(Browser *b, const char *listing, const char *name, int quick)
+{
+    BrowserRequest *job = calloc(1, sizeof *job);
+    if (!job) { snprintf(b->status, sizeof b->status, "NO MEMORY FOR SERVER LIST"); return -1; }
+    job->browser = *b; job->quick = quick;
+    snprintf(job->listing, sizeof job->listing, "%s", listing);
+    snprintf(job->name, sizeof job->name, "%s", name ? name : "");
+    http_init();
+    if (browser_active) {
+        SDL_AtomicSet(&browser_active->cancelled, 1); free(browser_queued); browser_queued = job;
+    } else if (browser_launch(job)) { free(job); snprintf(b->status, sizeof b->status, "CANNOT START SERVER SEARCH"); return -1; }
+    b->loading = 1; b->quick = quick; b->fetched = 0;
+    snprintf(b->status, sizeof b->status, quick ? "FINDING A MATCH... BACK TO CANCEL" : "REFRESHING... BACK TO CANCEL");
+    return 0;
+}
+void browser_async_cancel(Browser *b)
+{
+    if (browser_active) SDL_AtomicSet(&browser_active->cancelled, 1);
+    free(browser_queued); browser_queued = NULL; b->loading = b->quick = 0;
+}
+int browser_async_poll(Browser *b)
+{
+    int result = 0;
+    if (browser_active && SDL_AtomicGet(&browser_active->done)) {
+        BrowserRequest *job = browser_active;
+        SDL_WaitThread(job->thread, NULL);
+        if (!SDL_AtomicGet(&job->cancelled) && !browser_queued) {
+            BrowserEntry selected = {0}; int i, found = -1;
+            if (b->sel < b->n) selected = b->e[b->sel];
+            if (!job->result) {
+                memcpy(b->e, job->browser.e, sizeof b->e); b->n = job->browser.n;
+                browser_mark(b);
+                for (i = 0; i < b->n; i++) if (selected.port == b->e[i].port && !strcmp(selected.host, b->e[i].host)) found = i;
+                if (found >= 0) b->sel = found;
+                else if (b->typing_pw) { b->typing_pw = 0; memset(b->pw, 0, sizeof b->pw); }
+                browser_view(b);
+            }
+            b->fetched = 1; b->loading = 0; b->quick = job->quick;
+            b->my_rating = job->browser.my_rating;
+            snprintf(b->status, sizeof b->status, "%s", job->browser.status);
+            result = job->result ? -1 : 1;
+        }
+        free(job); browser_active = NULL;
+    }
+    if (!browser_active && browser_queued) {
+        BrowserRequest *job = browser_queued; browser_queued = NULL;
+        if (browser_launch(job)) { free(job); b->loading = 0; snprintf(b->status, sizeof b->status, "CANNOT START SERVER SEARCH"); result = -1; }
+    }
+    return result;
+}
+void browser_async_shutdown(void)
+{
+    free(browser_queued); browser_queued = NULL;
+    if (browser_active) {
+        SDL_AtomicSet(&browser_active->cancelled, 1); SDL_WaitThread(browser_active->thread, NULL);
+        free(browser_active); browser_active = NULL;
+    }
+}
+
+int browser_fetch(Browser *b,const char *listing_url) { return browser_fetch_cancel(b,listing_url,NULL,NULL); }
+static int browser_fetch_cancel(Browser *b,const char *listing_url,HttpCancel cancel,void *ctx)
 {
     static char body[65536];
     char url[400];
@@ -55,7 +137,7 @@ int browser_fetch(Browser *b, const char *listing_url)
     b->n = 0; b->sel = 0; b->top = 0; b->fetched = 1;
     if (!listing_url[0]) { snprintf(b->status, sizeof b->status, "no listing set (NETWORK GAME -> LISTING)"); return -1; }
     snprintf(url, sizeof url, "%s%saction=list&format=text", listing_url, strchr(listing_url, '?') ? "&" : "?");
-    status = http_request(url, NULL, body, sizeof body, 4000);
+    status = cancel?http_request_cancel(url,NULL,body,sizeof body,4000,cancel,ctx):http_request(url,NULL,body,sizeof body,4000);
     if (status != 200) {
         snprintf(b->status, sizeof b->status, status < 0 ? "the listing doesn't answer" : "the listing said %d", status);
         return -1;
@@ -141,10 +223,53 @@ void browser_mark(Browser *b)
             if (group == k) tmp[w++] = *e;
         }
     memcpy(b->e, tmp, sizeof b->e[0] * (size_t)b->n);
+    browser_view(b);
 }
+
+void browser_restore_preferences(Browser *b, const Settings *s)
+{
+    b->compatible_only=s->browser_compatible; b->slots_only=s->browser_slots;
+    b->password_filter=s->browser_password; b->goal_filter=s->browser_goal; b->sort=s->browser_sort;
+    browser_view(b);
+}
+int browser_store_preferences(const Browser *b, Settings *s)
+{
+    int changed=s->browser_compatible!=b->compatible_only||s->browser_slots!=b->slots_only||
+        s->browser_password!=b->password_filter||s->browser_goal!=b->goal_filter||s->browser_sort!=b->sort;
+    s->browser_compatible=b->compatible_only; s->browser_slots=b->slots_only;
+    s->browser_password=b->password_filter; s->browser_goal=b->goal_filter; s->browser_sort=b->sort;
+    return changed;
+}
+void browser_view(Browser *b)
+{
+    int i,j,selected=-1;
+    b->shown=0;
+    for(i=0;i<b->n;i++){
+        const BrowserEntry *e=&b->e[i];
+        if(b->compatible_only&&(!e->build||!net_compatible(e->build,(int)(e->build>>16))))continue;
+        if(b->slots_only&&e->max_players-e->players<(b->need>1?b->need:1))continue;
+        if(b->password_filter==1&&e->password)continue;
+        if(b->password_filter==2&&!e->password)continue;
+        if(b->goal_filter>0&&b->goal_filter<QUICK_GOALS&&strcmp(e->goal,quick_goal_key[b->goal_filter]))continue;
+        b->visible[b->shown++]=i;
+    }
+    for(i=1;i<b->shown;i++)for(j=i;j>0;j--){
+        const BrowserEntry *a=&b->e[b->visible[j-1]],*z=&b->e[b->visible[j]];int swap=0,t;
+        if(b->sort==1)swap=(a->ping>0?a->ping:100000)>(z->ping>0?z->ping:100000);
+        if(b->sort==2)swap=a->players<z->players;
+        if(!swap)break;
+        t=b->visible[j];b->visible[j]=b->visible[j-1];b->visible[j-1]=t;
+    }
+    for(i=0;i<b->shown;i++)if(b->visible[i]==b->sel)selected=i;
+    if(selected<0){b->sel=b->shown?b->visible[0]:0;b->top=0;selected=0;}
+    if(b->top>selected)b->top=selected;
+    if(selected>=b->top+9)b->top=selected-8;
+}
+static int browser_row(const Browser *b){int i;for(i=0;i<b->shown;i++)if(b->visible[i]==b->sel)return i;return 0;}
 
 int browser_input(Browser *b, InputBits pressed, int key, const char *text)
 {
+    if (b->loading && b->quick) return key == SDL_SCANCODE_ESCAPE ? BR_BACK : key == SDL_SCANCODE_R ? BR_REFRESH : BR_NOTHING;
     if (b->typing_pw) {                                  /* the server wants a password */
         if (text) {
             size_t n = strlen(b->pw);
@@ -155,6 +280,21 @@ int browser_input(Browser *b, InputBits pressed, int key, const char *text)
         if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) { b->typing_pw = 0; return BR_JOIN; }
         if (key == SDL_SCANCODE_ESCAPE) { b->typing_pw = 0; return BR_NOTHING; }
         return BR_NOTHING;
+    }
+    if(!b->tab&&(key==SDL_SCANCODE_G||b->filters_open)){
+        int direction=(pressed&IN_LEFT)||key==SDL_SCANCODE_LEFT?-1:1;
+        if(key==SDL_SCANCODE_G||key==SDL_SCANCODE_ESCAPE){b->filters_open=!b->filters_open;return BR_NOTHING;}
+        if((pressed&IN_UP)||key==SDL_SCANCODE_UP)b->filter_row=(b->filter_row+4)%5;
+        else if((pressed&IN_DOWN)||key==SDL_SCANCODE_DOWN)b->filter_row=(b->filter_row+1)%5;
+        else if(key==SDL_SCANCODE_R){b->compatible_only=b->slots_only=b->password_filter=b->goal_filter=b->sort=0;}
+        else if((pressed&(IN_LEFT|IN_RIGHT|IN_FIRE))||key==SDL_SCANCODE_LEFT||key==SDL_SCANCODE_RIGHT||key==SDL_SCANCODE_RETURN||key==SDL_SCANCODE_SPACE){
+            if(b->filter_row==0)b->compatible_only=!b->compatible_only;
+            if(b->filter_row==1)b->slots_only=!b->slots_only;
+            if(b->filter_row==2)b->password_filter=(b->password_filter+3+direction)%3;
+            if(b->filter_row==3)b->goal_filter=(b->goal_filter+QUICK_GOALS+direction)%QUICK_GOALS;
+            if(b->filter_row==4)b->sort=(b->sort+3+direction)%3;
+        }
+        browser_view(b);return BR_NOTHING;
     }
     if ((pressed & (IN_LEFT | IN_RIGHT)) || key == SDL_SCANCODE_TAB) {   /* the tabs: PUBLIC, MY SERVERS */
         b->tab = (pressed & IN_LEFT) ? 0 : (pressed & IN_RIGHT) ? 1 : !b->tab;
@@ -168,19 +308,22 @@ int browser_input(Browser *b, InputBits pressed, int key, const char *text)
         if (b->nmine && ((pressed & IN_FIRE) || key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER)) return BR_JOIN_MINE;
         return BR_NOTHING;
     }
-    if (key == SDL_SCANCODE_F1 && b->sel < b->n && (int)(b->e[b->sel].build >> 16) > NET_PROTOCOL) {
+    if (key == SDL_SCANCODE_F1 && b->shown && b->sel < b->n && (int)(b->e[b->sel].build >> 16) > NET_PROTOCOL) {
         SDL_OpenURL("https://openfp.retrocs.org/play/");
         return BR_NOTHING;
     }
-    if (key == SDL_SCANCODE_F && b->n) return BR_FAVOURITE;   /* F: a favourite, or not any more */
-    if (key == SDL_SCANCODE_L && b->sel < b->n) return BR_WATCH;   /* L: watch its last match (W: up, with W A S D) */
+    if (key == SDL_SCANCODE_F && b->shown) return BR_FAVOURITE;   /* F: a favourite, or not any more */
+    if (key == SDL_SCANCODE_L && b->shown && b->sel < b->n) return BR_WATCH;   /* L: watch its last match (W: up, with W A S D) */
     if (key == SDL_SCANCODE_ESCAPE) return BR_BACK;
     if (key == SDL_SCANCODE_R || key == SDL_SCANCODE_F5) return BR_REFRESH;
-    if ((pressed & IN_UP) && b->sel > 0) b->sel--;
-    if ((pressed & IN_DOWN) && b->sel + 1 < b->n) b->sel++;
-    if (b->sel < b->top) b->top = b->sel;
-    if (b->sel >= b->top + 9) b->top = b->sel - 8;
-    if ((pressed & IN_FIRE) || key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) {
+    { int row=browser_row(b);
+      if((pressed&IN_UP)&&row>0)row--;
+      if((pressed&IN_DOWN)&&row+1<b->shown)row++;
+      if(b->shown)b->sel=b->visible[row];
+      if(row<b->top)b->top=row;
+      if(row>=b->top+9)b->top=row-8;
+    }
+    if (((pressed & IN_FIRE) || key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) && b->shown) {
         if (b->sel < b->n && b->need > 1 && b->e[b->sel].max_players - b->e[b->sel].players < b->need) {   /* no room for us all */
             snprintf(b->status, sizeof b->status, "NO ROOM THERE FOR %d OF YOU", b->need);
             return BR_NOTHING;
@@ -264,7 +407,9 @@ void browser_draw(SDL_Renderer *r, const Browser *b, const char *listing_url, in
             if (b->mine_pw[k][0]) ui_text(r, sw - 14 - ui_text_width("PASSWORD", 1), yy, 1, sel2 ? INK : DIM, "PASSWORD");
         }
         centre_fit(r, 12, sw - 24, 166, DIM, "ADD ONE WITH DIRECT CONNECT (SAVE: YES)");
-        centre_fit(r, 6, sw - 12, 200, DIM, pad ? "A: JOIN   X: REMOVE   B: BACK" : "ENTER: JOIN   DEL: REMOVE   ESC: BACK");
+        if (pad) { snprintf(buf, sizeof buf, "%s: JOIN  %s: REMOVE  %s: BACK", input_select_name(-1), input_button_name(-1, SDL_CONTROLLER_BUTTON_X), input_back_name(-1)); }
+        else snprintf(buf, sizeof buf, "ENTER: JOIN   DEL: REMOVE   ESC: BACK");
+        centre_fit(r, 6, sw - 12, 200, DIM, buf);
         return;
     }
     ui_text(r, 14, 38, 1, DIM, "SERVER");
@@ -272,9 +417,10 @@ void browser_draw(SDL_Renderer *r, const Browser *b, const char *listing_url, in
     ui_text(r, 216, 38, 1, DIM, "WORLD");
     ui_text(r, 298, 38, 1, DIM, "MODE");
     ui_fill(r, 12, 48, sw - 24, 1, LINE);
-    for (i = b->top, y = 52; i < b->n && i < b->top + 9; i++, y += 14) {
-        const BrowserEntry *e = &b->e[i];
-        int sel = i == b->sel;
+    for (i = b->top, y = 52; i < b->shown && i < b->top + 9; i++, y += 14) {
+        int source=b->visible[i];
+        const BrowserEntry *e = &b->e[source];
+        int sel = source == b->sel;
         Rgb col = sel ? INK : LABEL;
         if (sel) ui_fill(r, 10, y - 2, sw - 20, 12, BAR);
         snprintf(buf, sizeof buf, "%s%s%s", e->fav ? "+ " : e->recent ? "> " : "", e->password ? "* " : "", e->name);
@@ -290,9 +436,9 @@ void browser_draw(SDL_Renderer *r, const Browser *b, const char *listing_url, in
             text_fit(r, 298, y, sw - 312, ok ? col : BAD, buf);
         }
     }
-    if (!b->n) centre_fit(r, 12, sw - 24, 100, DIM, b->fetched ? "NO SERVERS RIGHT NOW" : "LOOKING...");
+    if (!b->shown) centre_fit(r, 12, sw - 24, 100, DIM, b->n ? "NO SERVERS MATCH - G: FILTERS" : b->fetched ? "NO SERVERS RIGHT NOW" : "LOOKING...");
     plate(r, 6, 182, sw - 12, 14);                       /* the chosen one */
-    if (b->n && b->sel < b->n) {
+    if (b->shown && b->sel < b->n) {
         const BrowserEntry *e = &b->e[b->sel];
         if (e->build && (int)(e->build >> 16) > NET_PROTOCOL) snprintf(buf, sizeof buf, "NEWER SERVER  F1: GET THE LATEST GAME");
         else if (e->build && (int)(e->build >> 16) < NET_PROTOCOL_OLDEST) snprintf(buf, sizeof buf, "OLDER SERVER  ASK THE HOST TO UPDATE");
@@ -313,7 +459,22 @@ void browser_draw(SDL_Renderer *r, const Browser *b, const char *listing_url, in
             ui_text(r, 82, 108, 1, LABEL, stars);
         }
     }
-    centre_fit(r, 6, sw - 12, 202, DIM, pad ? "A: JOIN  X: FAV  LB: LAST MATCH  Y: REFRESH  B: BACK" : "ENTER: JOIN  F: FAV  L: LAST MATCH  R: REFRESH  ESC: BACK");
+    if(b->filters_open){
+        static const char *const label[]={"VERSION","SLOTS","PASSWORD","MODE","SORT"};
+        static const char *const pw[]={"ANY","OPEN","LOCKED"},*const sort[]={"FAVOURITES","PING","PLAYERS"};
+        const char *values[]={b->compatible_only?"COMPATIBLE":"ANY",b->slots_only?"ROOM FOR US":"ANY",pw[b->password_filter],quick_goal_name[b->goal_filter],sort[b->sort]};
+        ui_fill(r,6,32,sw-12,166,INK);
+        plate(r,20,36,sw-40,150);snprintf(buf,sizeof buf,"FILTERS / SORT - %d OF %d",b->shown,b->n);text_fit(r,30,44,sw-60,VALUE,buf);
+        for(i=0;i<5;i++){
+            int yy=65+i*18;Rgb fg=ui_focus(r,28,yy-3,sw-56,15,b->filter_row==i,1);
+            ui_text(r,34,yy,1,fg,label[i]);text_fit(r,146,yy,sw-180,fg,values[i]);
+        }
+        centre_fit(r,24,sw-48,165,DIM,"ARROWS: CHANGE  R: RESET");
+        centre_fit(r,6,sw-12,202,DIM,pad?"BACK: CLOSE  D-PAD: CHANGE":"ESC: CLOSE  ARROWS: CHANGE");return;
+    }
+    if (pad) snprintf(buf, sizeof buf, "%s JOIN  Y FRIENDS  %s BACK", input_select_name(-1), input_back_name(-1));
+    else snprintf(buf, sizeof buf, "ENTER JOIN F4 FRIENDS G FILTERS ESC BACK");
+    centre_fit(r, 6, sw - 12, 202, DIM, buf);
 }
 
 /* ---- the lobby ----------------------------------------------------------------------- */
@@ -367,6 +528,8 @@ static int lobby_action_on(const NetClient *c, const NetClient *player, const Lo
         netc_lobby_roster(c, &roster);
         return !ui->show_scores && roster.pages > 1;
     case LB_CHAT: case LB_KEYBOARD: return player->state == NC_LOBBY;
+    case LB_ADMIN: return player->state==NC_LOBBY && (player->lobby_admin&LOBBY_ADMIN);
+    case LB_BRIEF: return player->state==NC_LOBBY && (c->server_state==SRV_LOBBY || c->server_state==SRV_COUNTDOWN);
     case LB_STATUS: case LB_SCORES: case LB_EXIT: return 1;
     }
     return 0;
@@ -390,16 +553,71 @@ int lobby_action_at(const NetClient *c, const NetClient *player, const LobbyUI *
         lobby_column(3, 2, sw, &left, &w);
         if (x >= left && x < left + w) action = LB_FORTRESS;
     } else if (y >= LOBBY_ACTION_Y && y < LOBBY_ACTION_Y + 15 && x >= 6 && x < sw - 6) {
-        int w = (sw - 12) / 6;
-        if (x < 6 + 6 * w) action = LB_READY + (x - 6) / w;
+        int w = (sw - 12) / (LB_EXIT-LB_READY+1);
+        if (x < 6 + (LB_EXIT-LB_READY+1) * w) action = LB_READY + (x - 6) / w;
     } else if (y >= LOBBY_CHAT_Y && y < LOBBY_CHAT_Y + LOBBY_CHAT_H && x >= 10 && x < sw - 10)
         action = x >= sw - 10 - LOBBY_KEYBOARD_W ? LB_KEYBOARD : LB_CHAT;
     return lobby_action_on(c, player, ui, action) ? action : LB_NONE;
 }
 
+static Rgb brief_color(int tile)
+{
+    if(tile==TILE_WATER)return (Rgb){48,90,130};
+    if(tile==TILE_SHALLOW)return (Rgb){86,106,108};
+    if(tile==TILE_BRIDGE)return (Rgb){132,96,58};
+    if(tile==TILE_WRECK)return (Rgb){48,90,130};
+    if(tile==TILE_TREE||tile==TILE_CANOPY)return (Rgb){64,96,48};
+    if(tile==TILE_ROAD||tile==TILE_FLOOR)return (Rgb){170,154,106};
+    if(tile==TILE_ROCK||tile==TILE_WALL||tile==TILE_BUILDING)return (Rgb){80,78,66};
+    if(tile==TILE_ICE)return (Rgb){160,190,200};
+    return (Rgb){122,116,82};
+}
+static void lobby_brief_draw(SDL_Renderer *r,const NetClient *c,int sw,int sh)
+{
+    const MatchBriefing *b=&c->briefing;char text[120],rule[96];int x=16,y=43,size=128,rx=158;
+    plate(r,8,8,sw-16,sh-16);ui_text(r,16,18,1,VALUE,"TACTICAL BRIEFING");
+    if(!c->brief_ready){
+        text_fit(r,16,65,sw-32,LABEL,"REQUESTING THE NEXT BATTLEFIELD...");
+        text_fit(r,16,85,sw-32,DIM,"UPDATE SERVER IF A BRIEFING IS UNAVAILABLE");
+    }else{
+        text_fit(r,16,29,sw-32,LABEL,b->name);
+        for(int ty=0;ty<BRIEF_GRID;ty++)for(int tx=0;tx<BRIEF_GRID;tx++)
+            ui_fill(r,x+tx*4,y+ty*4,4,4,brief_color(b->tiles[ty*BRIEF_GRID+tx]));
+        for(int i=0;i<b->count;i++){
+            const BriefMarker *m=&b->marker[i];Rgb color=m->kind==BM_CAMP?render_side_rgb(TEAM_PLAYER):m->kind==BM_FORTRESS?render_side_rgb(TEAM_ENEMY):VALUE;
+            ui_fill(r,x+m->x*4-1,y+m->y*4-1,5,5,INK);ui_fill(r,x+m->x*4,y+m->y*4,3,3,color);
+        }
+        ui_frame(r,x-1,y-1,size+2,size+2);
+        text_fit(r,rx,44,sw-rx-18,VALUE,briefing_goal(b));briefing_rule(b,rule,sizeof rule);
+        int max=(sw-rx-18)/ui_text_width("M",1),cut=(int)strlen(rule);if(cut>max){cut=max;while(cut>0&&rule[cut]!=' ')cut--;if(!cut)cut=max;}
+        snprintf(text,sizeof text,"%.*s",cut,rule);text_fit(r,rx,59,sw-rx-18,LABEL,text);
+        text_fit(r,rx,69,sw-rx-18,LABEL,rule+cut+(rule[cut]==' '));
+        if(b->lives==MATCH_UNLIMITED_LIVES)snprintf(text,sizeof text,"%d MIN / UNLIMITED TANKS",(b->seconds+59)/60);
+        else snprintf(text,sizeof text,"%d MIN / %d TANKS",(b->seconds+59)/60,b->lives);
+        text_fit(r,rx,91,sw-rx-18,VALUE,text);
+        text_fit(r,rx,104,sw-rx-18,LABEL,b->time_rule==TIME_RULE_DRAW?"TIME UP: DRAW":"TIME UP: MOST POINTS WINS");
+        snprintf(text,sizeof text,"%d X %d TILES / %s",b->width,b->height,biome_name((Biome)b->biome));
+        text_fit(r,rx,119,sw-rx-18,DIM,text);
+        text_fit(r,rx,144,sw-rx-18,render_side_rgb(TEAM_PLAYER),b->arena?"GOLD: ARENA SPAWNS":"CAMP SPAWN AREA");
+        if(!b->arena)text_fit(r,rx,155,sw-rx-18,render_side_rgb(TEAM_ENEMY),"FORTRESS SPAWN AREA");
+        text_fit(r,rx,166,sw-rx-18,VALUE,"GOLD: PUBLIC OBJECTIVES");
+        text_fit(r,16,180,sw-32,DIM,"HIDDEN FLAG POSITIONS STAY CONCEALED");
+    }
+    if(input_pad_count() && input_active_device()>=DEV_PAD1)snprintf(text,sizeof text,"%s / %s: BACK TO LOBBY",input_select_name(-1),input_back_name(-1));
+    else snprintf(text,sizeof text,"ENTER / ESC: BACK TO LOBBY");
+    text_fit(r,16,sh-25,sw-32,LABEL,text);
+}
+
 void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int extras,
                 const LobbyUI *ui, SDL_Texture *tanks, int hosting, int sw, int sh)
 {
+    if (ui->admin.open) {
+        const AdminPanel *p=&ui->admin;static const char *const labels[]={"PLAYER","ACTION","DURATION","REASON","",""};char value[96];
+        plate(r,8,8,sw-16,sh-16);ui_text(r,18,18,1,VALUE,"SERVER ADMINISTRATION");
+        for(int row=0;row<6;row++) {int y=40+row*22;Rgb fg=ui_focus(r,16,y-3,sw-32,18,p->row==row,1);admin_panel_value(p,row,value,sizeof value);ui_text(r,20,y,1,fg,row==2&&p->action>=6?"PAGE":labels[row]);text_fit(r,104,y,sw-126,fg,value);}
+        text_fit(r,18,sh-42,sw-36,LABEL,p->status);text_fit(r,18,sh-23,sw-36,DIM,"ARROWS CHANGE  SELECT CONFIRM  BACK CANCEL");return;
+    }
+    if(ui->briefing){lobby_brief_draw(r,c,sw,sh);return;}
     if (ui->diagnostics) {
         char report[1600], *line, *next;
         int y = 33, button;
@@ -411,11 +629,11 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
             if (next) *next++ = 0; else next = line + strlen(line);
             text_fit(r, 16, y, sw - 32, LABEL, line);
         }
-        for (button = 0; button < 2; button++) {
-            int x = 16 + button * (sw - 32) / 2, w = (sw - 36) / 2;
+        for (button = 0; button < 3; button++) {
+            int x = 16 + button * (sw - 32) / 3, w = (sw - 36) / 3;
             ui_fill(r, x, sh - 29, w, 14, ui->diagnostic_button == button ? BAR : LINE);
             centre_fit(r, x, w, sh - 25, ui->diagnostic_button == button ? INK : VALUE,
-                       button ? "BACK" : ui->diagnostic_saved[0] ? ui->diagnostic_saved : "SAVE REPORT");
+                       button==2 ? "BACK" : button==1 ? "FRIENDS" : ui->diagnostic_saved[0] ? ui->diagnostic_saved : "SAVE REPORT");
         }
         return;
     }
@@ -434,7 +652,8 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
     i = ui_text_width(buf, 1);
     ui_text(r, sw - 12 - i, 8, 1, DIM, buf);
     text_fit(r, 12, 8, sw - 32 - i, VALUE, c->server_name[0] ? c->server_name : "CONNECTING");
-    text_fit(r, 12, 17, sw - 24, LABEL, c->state == NC_CONNECTING || c->state == NC_FAILED ? c->status : c->motd);
+    ConnectionFeedback feedback = connection_feedback(c, c->used, SDL_GetTicks(), 0);
+    text_fit(r, 12, 17, sw - 24, LABEL, c->state == NC_FAILED ? c->status : feedback.text[0] ? feedback.text : c->motd);
     if (c->nballot) {
         ui_text(r, 12, 26, 1, VALUE, "/VOTE");
         for (i = 0; i < c->nballot; i++) {
@@ -491,7 +710,7 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
                 int local = -1, roles = netc_lobby_roles(c, p);
                 int cls = p ? p->cls : TANK_MEDIUM, ready = p && p->ready;
                 int ping = p ? p->rtt : 0, portrait = p ? p->portrait : 0;
-                const char *status = p ? p->playing == 1 ? "PLAY" : p->playing == 2 ? "VIEW" : ready ? "RDY" : "WAIT" : "AI";
+                const char *status = p ? p->playing == 1 ? "PLAY" : p->playing == 2 ? "VIEW" : p->afk ? "AFK" : ready ? "RDY" : "WAIT" : "AI";
                 int j;
                 for (j = 0; p && j <= extras; j++)
                     if (locals[j]->state == NC_LOBBY && locals[j]->id == p->id) { local = j; break; }
@@ -499,7 +718,7 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
                     cls = locals[local]->want_cls;
                     ping = locals[local]->rtt;
                     portrait = locals[local]->portrait;
-                    if (!p->playing) status = (ready = locals[local]->ready) ? "RDY" : "WAIT";
+                    if (!p->playing && !p->afk) status = (ready = locals[local]->ready) ? "RDY" : "WAIT";
                 }
                 ui_fill(r, x + 4, y, w - 8, 21, local == seat ? LINE : STEEL_HI);
                 if (local == seat) ui_fill(r, x + 4, y, 1, 21, color);
@@ -524,7 +743,7 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
 
     {
         LobbyRoster roster;
-        int action, w = (sw - 12) / 6;
+        int action, w = (sw - 12) / (LB_EXIT-LB_READY+1);
         netc_lobby_roster(c, &roster);
         for (action = LB_READY; action <= LB_EXIT; action++) {
             int x = 6 + (action - LB_READY) * w;
@@ -550,17 +769,26 @@ void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int
                     name = detail;
                 } else name = "PAGE";
                 break;
+            case LB_BRIEF: name = "BRIEF"; break;
             case LB_STATUS: name = "STATUS"; break;
+            case LB_ADMIN: name = "ADMIN"; break;
             case LB_EXIT: name = "LEAVE"; break;
             }
             plate(r, x, LOBBY_ACTION_Y, w - 2, 15);
-            if (focus) ui_fill(r, x + 3, LOBBY_ACTION_Y + 3, w - 8, 9, BAR);
-            centre_fit(r, x, w - 2, LOBBY_ACTION_Y + 4, focus ? INK : on ? VALUE : LABEL, name);
+            Rgb fg = ui_focus(r, x + 2, LOBBY_ACTION_Y + 2, w - 6, 11, focus, on);
+            centre_fit(r, x, w - 2, LOBBY_ACTION_Y + 4, fg, name);
         }
     }
 
     plate(r, 6, 169, sw - 12, sh - 173);
-    {
+    if (ui->stats_until && (int32_t)(ui->stats_until - SDL_GetTicks()) > 0 && !ui->typing) {
+        const TankStats *stats = world_tank_stats(c->biome, player->want_cls);
+        int rate = tank_fire_rate(c->biome, player->want_cls);
+        snprintf(buf, sizeof buf, "%s  SPEED %d  ARMOUR %d", stats->name, fx_to_int(stats->max_fwd * 6), stats->armor);
+        text_fit(r, 12, 173, sw - 24, VALUE, buf);
+        snprintf(buf, sizeof buf, "DAMAGE %d  RATE %d.%d/S", tank_weapon_damage(player->want_cls), rate / 10, rate % 10);
+        text_fit(r, 12, 183, sw - 24, LABEL, buf);
+    } else {
         const ClientChat *recent[3];
         uint32_t q;
         int count = 0, y = 173;
@@ -631,13 +859,14 @@ int browser_pick(const Browser *b)
     return best;
 }
 
-int browser_my_rating(const char *listing_url, const char *name)
+int browser_my_rating(const char *listing_url,const char *name){return rating_cancel(listing_url,name,NULL,NULL);}
+static int rating_cancel(const char *listing_url,const char *name,HttpCancel cancel,void *ctx)
 {
     char url[600], q[200] = "", resp[64];
     if (!listing_url[0] || !name[0]) return 0;
     http_form(q, sizeof q, "name", name);                  /* (URL-encoded) */
     snprintf(url, sizeof url, "%.380s%saction=rating&%s", listing_url, strchr(listing_url, '?') ? "&" : "?", q);
-    if (http_request(url, NULL, resp, sizeof resp, 3000) != 200) return 0;
+    if ((cancel?http_request_cancel(url,NULL,resp,sizeof resp,3000,cancel,ctx):http_request(url,NULL,resp,sizeof resp,3000)) != 200) return 0;
     return atoi(resp) > 0 && atoi(resp) <= 4000 ? atoi(resp) : 0;
 }
 

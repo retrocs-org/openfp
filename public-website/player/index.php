@@ -71,6 +71,7 @@ function rating_line(array $h): string
         <td class="n"><?= $r['kills'] ?></td>
         <td class="n"><span class="<?= $r['change'] >= 0 ? 'up' : 'down' ?>"><?= $r['change'] >= 0 ? '+' : '' ?><?= $r['change'] ?></span></td>
         <td><?= $r['replay'] ? '<a class="small" href="/replay/?id=' . $r['id'] . '">Watch</a>' : '' ?></td></tr>
+    <?php if(site_contributions($r)!==''): ?><tr><td colspan="7" class="muted small"><?= h(site_contributions($r)) ?></td></tr><?php endif; ?>
   <?php endforeach; ?>
   </tbody></table>
 <?php endif; ?>

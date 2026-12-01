@@ -14,4 +14,5 @@ $CC --target=wasm32-wasi --sysroot="$SYSROOT" -isystem "$SYSROOT/include/wasm32-
     src/core/fixed.c src/core/world.c src/core/worldgen.c src/core/game.c src/core/ai.c \
     src/core/mapfile.c src/core/match.c src/common/rules.c src/web/ofp_web.c \
     -Wl,--strip-all -o "$OUT"
+${PYTHON:-python3} tools/web_release.py stage
 echo "built $OUT ($(wc -c < "$OUT") bytes)"

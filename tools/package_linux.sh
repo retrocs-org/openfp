@@ -45,16 +45,30 @@ mkdir -p "$SERVER/data/maps" "$SERVER/docs"
 cp "$WORK/build/ofp_server" "$WORK/build/ofp_match" "$WORK/build/ofp_bot" "$SERVER/"
 cp -R data/maps/. "$SERVER/data/maps/"
 cp server.cfg.example LICENSE CREDITS.md THIRD-PARTY-NOTICES.md "$SERVER/"
-cp docs/BUILDING.md docs/NETWORK.md "$SERVER/docs/"
+cp docs/BUILDING.md docs/NETWORK.md docs/ACCOUNTS.md "$SERVER/docs/"
 cat > "$SERVER/README.txt" <<'TXT'
 OpenFirePower dedicated server for Linux
-Copy server.cfg.example to server.cfg, review it, then run:
+Copy server.cfg.example to server.cfg and review it. For public servers, first
+create a ten-minute setup PIN under Account > My servers on the website, then run:
+  ./ofp_server -c server.cfg --pair  # public servers: first-time cloud owner pairing
   ./ofp_server -c server.cfg --check
+  ./ofp_server -c server.cfg --doctor  # read-only connectivity/credential checks
   ./ofp_server -c server.cfg
 Run from this directory so relative map and log paths work. The example enables
 public listing and match/replay sharing; disable these for a private server.
+Pairing creates a private server-owner.ini; never share or package that file.
+Back up the private owner_file.matches/ report queue with the database. It retries
+completed matches after outages/restarts; keep its directory mode 700 and files 600.
+Interrupted setup is saved in owner_file.pairing; fix disk/permissions and rerun
+--pair to resume. Deploy website schema 25 before updating a public server.
+SIGUSR1 (or console maintenance) finishes this round, pauses starts and exits;
+SIGUSR2 (maintenance cancel) resumes starts. systemd updates use this drain flow.
+Credentials expire after 90 days. Use Pair again on the existing website entry,
+stop the service, run --pair as its service user and restart to rotate securely.
+The owner manages cloud admins under Account > My servers on the website.
+Public admins still require the join password. Private/code servers need no owner.
 Requires libcurl, SQLite and the C runtime; no SDL or desktop session is needed.
-See docs/BUILDING.md and docs/NETWORK.md for dependencies and service setup.
+See docs/BUILDING.md, docs/NETWORK.md and docs/ACCOUNTS.md for setup.
 TXT
 SERVER_TAR="$PACKAGE_DIR/$("$PYTHON" scripts/release_assets.py name server linux "$ARCH" "$VER" tar.gz)"
 tar -czf "$SERVER_TAR" -C "$BUILD_DIR" OpenFirePowerServer

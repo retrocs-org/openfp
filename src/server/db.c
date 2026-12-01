@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "server/db.h"
 #include "common/achieve.h"
 #include "common/net.h"
@@ -10,6 +11,23 @@
 #include <sqlite3.h>
 
 static sqlite3 *db;
+static DatabaseHealth health;
+static void db_error(int rc) {if(rc!=SQLITE_OK&&rc!=SQLITE_ROW&&rc!=SQLITE_DONE){health.errors++;health.last_error=rc;}}
+static int checked_exec(sqlite3 *handle,const char *sql,int (*cb)(void*,int,char**,char**),void *ctx,char **error) {
+    int rc=sqlite3_exec(handle,sql,cb,ctx,error);db_error(rc);return rc;
+}
+static int checked_step(sqlite3_stmt *q) {
+    int rc=sqlite3_step(q);db_error(rc);
+    if(rc==SQLITE_DONE&&!sqlite3_stmt_readonly(q))health.last_write=(uint64_t)time(NULL);
+    return rc;
+}
+static int checked_prepare(sqlite3 *handle,const char *sql,int n,sqlite3_stmt **q,const char **tail) {
+    int rc=sqlite3_prepare_v2(handle,sql,n,q,tail);db_error(rc);return rc;
+}
+#define sqlite3_exec(...) checked_exec(__VA_ARGS__)
+#define sqlite3_step(...) checked_step(__VA_ARGS__)
+#define sqlite3_prepare_v2(...) checked_prepare(__VA_ARGS__)
+DatabaseHealth db_health(void){health.enabled=db!=NULL;return health;}
 
 static const char *schema =
     "PRAGMA journal_mode=WAL;"
@@ -24,6 +42,8 @@ static const char *schema =
     "CREATE TABLE IF NOT EXISTS names(name TEXT PRIMARY KEY, id TEXT NOT NULL, claimed TEXT);"
     "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);"
     "CREATE TABLE IF NOT EXISTS bans(id TEXT, ip TEXT, name TEXT, reason TEXT, at TEXT);"
+    "CREATE TABLE IF NOT EXISTS moderation_receipts(id TEXT PRIMARY KEY,at INTEGER NOT NULL);"
+    "CREATE TABLE IF NOT EXISTS mutes(id TEXT, ip TEXT, name TEXT, account_id TEXT DEFAULT '', reason TEXT, at TEXT, expires INTEGER DEFAULT 0);"
     "CREATE TABLE IF NOT EXISTS awards(name TEXT PRIMARY KEY, earned INTEGER DEFAULT 0, matches INTEGER DEFAULT 0,"
     " wins INTEGER DEFAULT 0, saved INTEGER DEFAULT 0, kills INTEGER DEFAULT 0, worlds INTEGER DEFAULT 0);";
 
@@ -32,6 +52,8 @@ static const char *upgrades[] = {
     "ALTER TABLE players ADD COLUMN rating INTEGER DEFAULT 1500",
     "ALTER TABLE match_players ADD COLUMN rating INTEGER",
     "ALTER TABLE match_players ADD COLUMN rating_change INTEGER",
+    "ALTER TABLE bans ADD COLUMN expires INTEGER DEFAULT 0",
+    "ALTER TABLE bans ADD COLUMN account_id TEXT DEFAULT ''",
     NULL
 };
 
@@ -39,7 +61,7 @@ int db_open(const char *path)
 {
     char *err = NULL;
     if (!path || !path[0]) return 0;
-    if (sqlite3_open(path, &db) != SQLITE_OK) { db = NULL; return -1; }
+    int opened=sqlite3_open(path,&db);if(opened!=SQLITE_OK){db_error(opened);sqlite3_close(db);db=NULL;return -1;}
     if (sqlite3_exec(db, schema, NULL, NULL, &err) != SQLITE_OK) {
         fprintf(stderr, "database: %s\n", err ? err : "?");
         sqlite3_free(err);
@@ -49,7 +71,7 @@ int db_open(const char *path)
     }
     {
         int i;
-        for (i = 0; upgrades[i]; i++) sqlite3_exec(db, upgrades[i], NULL, NULL, NULL);   /* (fails if there already) */
+        for (i = 0; upgrades[i]; i++) (sqlite3_exec)(db, upgrades[i], NULL, NULL, NULL);   /* (fails if there already) */
     }
     return 0;
 }
@@ -81,6 +103,7 @@ static void rate(MatchResult *r)
     double sum[2] = { 0, 0 };
     int cnt[2] = { 0, 0 }, p, before[MATCH_PLAYERS], played[MATCH_PLAYERS];
     for (p = 0; p < r->players; p++) {
+        played[p] = 0;                                   /* (bots: player_rating doesn't fill it in) */
         before[p] = r->bot[p] ? bot_rating(r->bot[p]) : player_rating(r->name[p], &played[p]);
         sum[r->team[p] & 1] += before[p];
         cnt[r->team[p] & 1]++;
@@ -100,7 +123,7 @@ static void rate(MatchResult *r)
     }
 }
 
-void db_close(void) { if (db) sqlite3_close(db); db = NULL; }
+void db_close(void) {if(db){int rc=sqlite3_close(db);db_error(rc);if(rc==SQLITE_OK)db=NULL;}}
 
 void db_chat(const char *name, const char *text)
 {
@@ -304,8 +327,9 @@ int db_server_key(uint8_t id[16], uint8_t secret[32])
     if (get_text("SELECT v FROM meta WHERE k = ?", "server_id", a, sizeof a) &&
         get_text("SELECT v FROM meta WHERE k = ?", "secret", b, sizeof b) && unhex(a, id, 16) && unhex(b, secret, 32))
         return 1;
-    net_random(id, 16);                                  /* the first run: made once, kept from now on */
-    net_random(secret, 32);
+    /* the first run: made once, kept from now on; only from the system's generator (a fallback-pool
+     * secret would be kept for good), otherwise server_open makes one for this run, or refuses */
+    if (net_random(id, 16) != 0 || net_random(secret, 32) != 0) return 0;
     hex(id, 16, a);
     hex(secret, 32, b);
     put_two("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", "server_id", a);
@@ -320,11 +344,11 @@ int db_ban_check(const uint8_t id[16], uint32_t ip)
     sqlite3_stmt *q;
     char h[40], a[20];
     int hit = 0;
-    if (!db || sqlite3_prepare_v2(db, "SELECT 1 FROM bans WHERE id = ? OR ip = ? LIMIT 1", -1, &q, NULL) != SQLITE_OK) return 0;
+    if (!db || sqlite3_prepare_v2(db, ip ? "SELECT 1 FROM bans WHERE (id = ? OR ip = ?) AND (expires=0 OR expires>strftime('%s','now')) LIMIT 1" : "SELECT 1 FROM bans WHERE id = ? AND (expires=0 OR expires>strftime('%s','now')) LIMIT 1", -1, &q, NULL) != SQLITE_OK) return 0;
     hex(id, 16, h);
     ip_str(ip, a);
     sqlite3_bind_text(q, 1, h, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(q, 2, a, -1, SQLITE_TRANSIENT);
+    if (ip) sqlite3_bind_text(q, 2, a, -1, SQLITE_TRANSIENT);
     hit = sqlite3_step(q) == SQLITE_ROW;
     sqlite3_finalize(q);
     return hit;
@@ -358,6 +382,79 @@ int db_ban_remove(const char *name)
     n = sqlite3_changes(db);
     sqlite3_finalize(q);
     return n > 0;
+}
+
+int db_moderation_check(const char *kind,const uint8_t key[16],uint32_t ip) {
+    if(!strcmp(kind,"ban"))return db_ban_check(key,ip);
+    if(!db||strcmp(kind,"mute"))return 0;
+    sqlite3_stmt *q;char id[33];hex(key,16,id);int hit=0;
+    if(sqlite3_prepare_v2(db,"SELECT 1 FROM mutes WHERE id=? AND (expires=0 OR expires>strftime('%s','now')) LIMIT 1",-1,&q,NULL)!=SQLITE_OK)return 0;
+    sqlite3_bind_text(q,1,id,-1,SQLITE_TRANSIENT);hit=sqlite3_step(q)==SQLITE_ROW;sqlite3_finalize(q);return hit;
+}
+int db_moderation_change(const char *action,const ModerationEntry *entry,const char *event_id) {
+    if(!db)return -1;
+    int removing=!strncmp(action,"un",2);const char *table=!strcmp(entry->kind,"ban")?"bans":!strcmp(entry->kind,"mute")?"mutes":NULL;
+    if(!table)return -1;
+    char sql[320],id[33];sqlite3_stmt *q;static const uint8_t zero[16];int has_key=memcmp(entry->key,zero,16)!=0;hex(entry->key,16,id);
+    if(sqlite3_exec(db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK)return -1;
+    snprintf(sql,sizeof sql,"DELETE FROM %s WHERE %s=?",table,has_key?"id":"name");
+    if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)goto fail;
+    sqlite3_bind_text(q,1,has_key?id:entry->name,-1,SQLITE_TRANSIENT);int rc=sqlite3_step(q);sqlite3_finalize(q);if(rc!=SQLITE_DONE)goto fail;
+    int changed=sqlite3_changes(db);
+    if(!removing) {
+        snprintf(sql,sizeof sql,"INSERT INTO %s(id,ip,name,account_id,reason,at,expires) VALUES(?,?,?,?,?,datetime('now'),?)",table);
+        if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)goto fail;
+        char address[20];ip_str(entry->ip,address);sqlite3_bind_text(q,1,id,-1,SQLITE_TRANSIENT);sqlite3_bind_text(q,2,address,-1,SQLITE_TRANSIENT);
+        sqlite3_bind_text(q,3,entry->name,-1,SQLITE_TRANSIENT);sqlite3_bind_text(q,4,entry->account,-1,SQLITE_TRANSIENT);sqlite3_bind_text(q,5,entry->reason,-1,SQLITE_TRANSIENT);
+        sqlite3_bind_int64(q,6,(sqlite3_int64)entry->expires);rc=sqlite3_step(q);sqlite3_finalize(q);if(rc!=SQLITE_DONE)goto fail;changed=1;
+    }
+    if(changed&&event_id&&event_id[0]) {
+        if(strlen(event_id)!=32||sqlite3_prepare_v2(db,"INSERT INTO moderation_receipts(id,at) VALUES(?,?)",-1,&q,NULL)!=SQLITE_OK)goto fail;
+        sqlite3_bind_text(q,1,event_id,-1,SQLITE_TRANSIENT);sqlite3_bind_int64(q,2,(sqlite3_int64)time(NULL));
+        rc=sqlite3_step(q);sqlite3_finalize(q);if(rc!=SQLITE_DONE)goto fail;
+    }
+    if(sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)!=SQLITE_OK)goto fail;
+    return changed?1:0;
+fail:sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);return -1;
+}
+int db_moderation_receipt(const char *event_id) {
+    sqlite3_stmt *q;if(!db)return -1;
+    if(sqlite3_prepare_v2(db,"SELECT 1 FROM moderation_receipts WHERE id=?",-1,&q,NULL)!=SQLITE_OK)return -1;
+    sqlite3_bind_text(q,1,event_id,-1,SQLITE_TRANSIENT);int rc=sqlite3_step(q);sqlite3_finalize(q);
+    return rc==SQLITE_ROW?1:rc==SQLITE_DONE?0:-1;
+}
+int db_moderation_list(const char *kind,ModerationEntry *out,int max,int offset) {
+    const char *table=!strcmp(kind,"ban")?"bans":!strcmp(kind,"mute")?"mutes":NULL;if(!db||!table)return 0;
+    char sql[256];sqlite3_stmt *q;int n=0;snprintf(sql,sizeof sql,"SELECT id,name,account_id,reason,expires FROM %s WHERE expires=0 OR expires>strftime('%%s','now') ORDER BY name COLLATE NOCASE,id LIMIT ? OFFSET ?",table);
+    if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)return 0;
+    sqlite3_bind_int(q,1,max);sqlite3_bind_int(q,2,offset);
+    while(n<max&&sqlite3_step(q)==SQLITE_ROW) {
+        ModerationEntry *e=&out[n];memset(e,0,sizeof *e);const char *id=(const char *)sqlite3_column_text(q,0);if(id&&strlen(id)==32)unhex(id,e->key,16);
+        snprintf(e->kind,sizeof e->kind,"%s",kind);snprintf(e->name,sizeof e->name,"%s",sqlite3_column_text(q,1));
+        snprintf(e->account,sizeof e->account,"%s",sqlite3_column_text(q,2)?(const char *)sqlite3_column_text(q,2):"");snprintf(e->reason,sizeof e->reason,"%s",sqlite3_column_text(q,3)?(const char *)sqlite3_column_text(q,3):"");
+        e->expires=(uint64_t)sqlite3_column_int64(q,4);n++;
+    }
+    sqlite3_finalize(q);return n;
+}
+
+int db_moderation_find(const char *kind,const char *name,ModerationEntry *out) {
+    const char *table=!strcmp(kind,"ban")?"bans":!strcmp(kind,"mute")?"mutes":NULL;
+    if(!db||!table)return 0;
+    char sql[256];sqlite3_stmt *q;int found=0;
+    snprintf(sql,sizeof sql,"SELECT id,name,account_id,reason,expires FROM %s WHERE name=? COLLATE NOCASE LIMIT 1",table);
+    if(sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)return -1;
+    sqlite3_bind_text(q,1,name,-1,SQLITE_TRANSIENT);
+    if(sqlite3_step(q)==SQLITE_ROW) {
+        memset(out,0,sizeof *out);
+        const char *id=(const char *)sqlite3_column_text(q,0);
+        if(id)unhex(id,out->key,16);
+        snprintf(out->kind,sizeof out->kind,"%s",kind);
+        snprintf(out->name,sizeof out->name,"%s",sqlite3_column_text(q,1));
+        snprintf(out->account,sizeof out->account,"%s",sqlite3_column_text(q,2)?(const char *)sqlite3_column_text(q,2):"");
+        snprintf(out->reason,sizeof out->reason,"%s",sqlite3_column_text(q,3)?(const char *)sqlite3_column_text(q,3):"");
+        out->expires=(uint64_t)sqlite3_column_int64(q,4);found=1;
+    }
+    sqlite3_finalize(q);return found;
 }
 
 int db_prune(int chat_days, int match_days)
@@ -395,7 +492,14 @@ int db_backup(const char *path)
     return rc;
 }
 
-#else   /* built without SQLite */
+#else
+int db_moderation_check(const char *k,const uint8_t id[16],uint32_t ip){(void)k;(void)id;(void)ip;return 0;}
+int db_moderation_change(const char *a,const ModerationEntry *e,const char *id){(void)a;(void)e;(void)id;return -1;}
+int db_moderation_receipt(const char *id){(void)id;return -1;}
+DatabaseHealth db_health(void){DatabaseHealth h={0};return h;}
+int db_moderation_list(const char *k,ModerationEntry *e,int n,int offset){(void)k;(void)e;(void)n;(void)offset;return 0;}
+int db_moderation_find(const char *k,const char *name,ModerationEntry *e){(void)k;(void)name;(void)e;return 0;}
+   /* built without SQLite */
 
 int  db_open(const char *path) { return path && path[0] ? -1 : 0; }
 void db_close(void) {}

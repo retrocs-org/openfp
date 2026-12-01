@@ -48,7 +48,7 @@ page_start('Maps', 'maps', 'Browse the maps included in OpenFP and the maps shar
     </div>
   <?php endif; ?>
 
-  <h2 id="community">Community maps</h2>
+  <h2 id="community">Community maps</h2><p><a href="/account/maps/">Publish or update your maps</a></p>
   <p>Share maps from the editor. Download one into your maps folder to play locally, or add
      <code>maps = gallery:NAME</code> to your server configuration.</p>
   <?php if ($maps === null): ?>
@@ -68,7 +68,8 @@ page_start('Maps', 'maps', 'Browse the maps included in OpenFP and the maps shar
           <p class="map-modes"><?= h(implode(' · ', array_map(static fn($key) => OFP_MAP_MODES[$key], $m['modes']))) ?></p>
           <?php if ($m['description'] !== ''): ?><p><?= h($m['description']) ?></p><?php endif; ?>
           <?php if ($m['contact'] !== ''): ?><p class="muted small">Contact <?= h($m['contact']) ?></p><?php endif; ?>
-          <p><a class="btn small" href="/api/?action=map&amp;id=<?= (int)$m['id'] ?>&amp;download=1">Download</a>
+          <p><a class="btn small" href="/maps/map/?id=<?= (int)$m['id'] ?>">Details &amp; revisions</a>
+             <a class="btn small" href="/api/?action=map&amp;id=<?= (int)$m['id'] ?>&amp;download=1">Download</a>
              <code class="small">gallery:<?= h($m['name']) ?></code></p>
         </article>
       <?php endforeach; ?>

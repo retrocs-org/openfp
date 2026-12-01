@@ -226,7 +226,7 @@ class ExtendedReleaseTests(Fixture):
 
     def test_private_files_are_excluded_and_blocked_if_already_committed(self):
         self.committed()
-        names = ("release-config.json", ".env.production", "signing.pem", "signing.p12", "id_ed25519", "credentials.json", ".aws/credentials")
+        names = ("release-config.json", ".env.production", "signing.pem", "signing.p12", "id_ed25519", "credentials.json", "server-owner.ini", "server-owner.ini.bak", ".aws/credentials")
         for name in names:
             self.write(name, "fixture private settings\n")
         self.assertFalse(set(names) & set(common.source_files(self.root)))
@@ -252,7 +252,7 @@ class ExtendedReleaseTests(Fixture):
         actual = Path(__file__).resolve().parents[1] / ".gitignore"
         (self.root / ".gitignore").write_bytes(actual.read_bytes())
         self.committed()
-        for name in (".env", ".env.production", "key.p12", "signing.pem", "id_ed25519", "credentials.json", "release-config.json", "data/maps/original/MapP1_t1.ofpmap"):
+        for name in (".env", ".env.production", "key.p12", "signing.pem", "id_ed25519", "credentials.json", "server-owner.ini", "server-owner.ini.bak", "release-config.json", "data/maps/original/MapP1_t1.ofpmap"):
             self.write(name, "fixture")
             self.assertEqual(git(self.root, "check-ignore", name), name)
         for name in (".env.example", "examples/release-config.json", "data/maps/original/README.txt"):

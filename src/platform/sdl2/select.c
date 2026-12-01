@@ -120,6 +120,16 @@ static void stat_box(SDL_Renderer *r, int x, int y, int w, const char *label, in
     ui_text(r, x + w - 4 - ui_text_width(buf, 1), y + 3, 1, ui_colors()->value, buf);
 }
 
+static void rate_box(SDL_Renderer *r, int x, int y, int w, int biome, int pick)
+{
+    char buf[16];
+    int rate = tank_fire_rate(biome, pick);
+    ui_box(r, x, y, w, 14);
+    ui_text_bold(r, x + 4, y + 3, 1, ui_colors()->label, "RATE");
+    snprintf(buf, sizeof buf, "%d.%d/S", rate / 10, rate % 10);
+    ui_text(r, x + w - 4 - ui_text_width(buf, 1), y + 3, 1, ui_colors()->value, buf);
+}
+
 static void icon_box(SDL_Renderer *r, int x, int y, int w, int icon, Rgb ic, int value)
 {
     char buf[16];
@@ -211,8 +221,8 @@ static void player_card(SDL_Renderer *r, const Theme *t, const SelectScreen *s, 
     for (i = 0; i < TANK_CLASS_COUNT; i++)                    /* which of the three */
         ui_fill(r, x + 92 - 18 + i * 14, y + 127, 6, 6, i == ch ? c->value : c->frame_dark);
     stat_box(r, x + 4, y + 136, 87, "SPEED", speed_rating(st), 2);
-    stat_box(r, x + 93, y + 136, 87, "LIVES", st->lives, 2);
-    stat_box(r, x + 4, y + 151, 87, "FUEL", st->fuel, 3);
+    stat_box(r, x + 93, y + 136, 87, "DAMAGE", tank_weapon_damage(ch), 2);
+    rate_box(r, x + 4, y + 151, 87, BIOME_CLASSIC, ch);
     stat_box(r, x + 93, y + 151, 87, "ARMOR", st->armor, 2);
     if (ready) {
         ui_fill(r, x + 4, y + 165, 176, 10, (Rgb){ 30, 70, 30 });
@@ -223,11 +233,11 @@ static void player_card(SDL_Renderer *r, const Theme *t, const SelectScreen *s, 
 }
 
 /* a tank to choose, on its own (the profile window): 184 x 150; arrows when it has the focus */
-void select_tank_card(SDL_Renderer *r, const Theme *t, SDL_Texture *tanks, int ch, int choices, int x, int y, int focus)
+void select_tank_card(SDL_Renderer *r, const Theme *t, SDL_Texture *tanks, int ch, int choices, int biome, int x, int y, int focus)
 {
     const HudColors *c = &t->hud;
     int cls = tank_chassis(ch);
-    const TankStats *st = &tank_stats[cls];
+    const TankStats *st = world_tank_stats(biome, (TankClass)cls);
     const char *name = ch == TANK_RHINO ? "RHINO" : t->tank_names[cls][0] ? t->tank_names[cls] : st->name;
     SDL_Rect src = { cls * THEME_CARD_W, 0, THEME_CARD_W, THEME_CARD_H };
     SDL_Rect dst = { x + 4, y + 18, THEME_CARD_W, THEME_CARD_H };
@@ -237,16 +247,18 @@ void select_tank_card(SDL_Renderer *r, const Theme *t, SDL_Texture *tanks, int c
     ui_fill(r, x + 2, y + 2, 180, 14, focus ? c->value : c->frame_dark);
     if (focus) ui_text(r, x + (184 - ui_text_width(name, 1)) / 2, y + 5, 1, (Rgb){ 20, 18, 10 }, name);   /* (dark on the bar) */
     else ui_text_shadow(r, x + (184 - ui_text_width(name, 1)) / 2, y + 5, 1, UI_WHITE, name);
-    if (tanks) render_tank_icon(r, tanks, ch, TEAM_PLAYER, x + 92, y + 70, 92);
+    if (tanks) render_tank_icon(r, tanks, ch, TEAM_PLAYER, x + 92, y + 60, 78);
     else if (t->cards) SDL_RenderCopy(r, t->cards, &src, &dst);
     if (focus) {                                         /* swipe for another */
-        ui_icon(r, ICON_LEFT, x + 6, y + 64, c->value);
-        ui_icon(r, ICON_RIGHT, x + 171, y + 64, c->value);
+        ui_icon(r, ICON_LEFT, x + 6, y + 57, c->value);
+        ui_icon(r, ICON_RIGHT, x + 171, y + 57, c->value);
     }
     for (i = 0; i < choices; i++)
-        ui_fill(r, x + 92 - (choices * 14 - 8) / 2 + i * 14, y + 124, 6, 6, i == ch ? c->value : c->frame_dark);
-    stat_box(r, x + 4, y + 104 + 28, 87, "SPEED", speed_rating(st), 2);
-    stat_box(r, x + 93, y + 104 + 28, 87, "ARMOR", st->armor, 2);
+        ui_fill(r, x + 92 - (choices * 14 - 8) / 2 + i * 14, y + 109, 6, 6, i == ch ? c->value : c->frame_dark);
+    stat_box(r, x + 4, y + 117, 87, "SPEED", speed_rating(st), 2);
+    stat_box(r, x + 93, y + 117, 87, "ARMOUR", st->armor, 2);
+    stat_box(r, x + 4, y + 132, 87, "DAMAGE", tank_weapon_damage(ch), 2);
+    rate_box(r, x + 93, y + 132, 87, biome, ch);
 }
 
 /* the same, smaller, for three or four players: 186 x 97, picture at half size */
@@ -260,9 +272,9 @@ static void player_card_small(SDL_Renderer *r, const Theme *t, const SelectScree
     SDL_Rect src = { ch * THEME_CARD_W, 0, THEME_CARD_W, THEME_CARD_H };
     SDL_Rect dst = { x + 4, y + 18, THEME_CARD_W / 2, THEME_CARD_H / 2 };
     char who[4] = { 'P', (char)('1' + p), 0, 0 }, buf[16];
-    static const char *lab[4] = { "SPEED", "LIVES", "FUEL", "ARMOR" };
+    static const char *lab[4] = { "SPEED", "ARMOUR", "DAMAGE", "RATE" };
     int val[4];
-    val[0] = speed_rating(st); val[1] = st->lives; val[2] = st->fuel; val[3] = st->armor;
+    val[0] = speed_rating(st); val[1] = st->armor; val[2] = tank_weapon_damage(ch); val[3] = tank_fire_rate(BIOME_CLASSIC, ch);
 
     ui_frame(r, x, y, 186, 97);
     ui_fill(r, x + 2, y + 2, 182, 93, (Rgb){ 14, 14, 18 });
@@ -272,7 +284,8 @@ static void player_card_small(SDL_Renderer *r, const Theme *t, const SelectScree
     ui_text_shadow(r, x + 28 + (154 - ui_text_width(name, 1)) / 2, y + 5, 1, UI_WHITE, name);
     SDL_RenderCopy(r, t->cards, &src, &dst);
     for (i = 0; i < 4; i++) {                                 /* the figures beside the picture */
-        snprintf(buf, sizeof buf, "%d", val[i]);
+        if (i == 3) snprintf(buf, sizeof buf, "%d.%d/S", val[i] / 10, val[i] % 10);
+        else snprintf(buf, sizeof buf, "%d", val[i]);
         ui_text_bold(r, x + 98, y + 19 + i * 12, 1, c->label, lab[i]);
         ui_text(r, x + 180 - ui_text_width(buf, 1), y + 19 + i * 12, 1, c->value, buf);
     }
@@ -323,7 +336,7 @@ void select_draw(SDL_Renderer *r, const Theme *t, const Style *styles, const Sel
     ui_backdrop(r, 0, 0, sw, sh);
     if (s->mode != MODE_SOLO) {
         int n = game_modes[s->mode].players, p;
-        const char *go = input_pad_count() ? "EVERYONE: FIRE (A) WHEN READY   B: BACK" : "EVERYONE: FIRE WHEN READY   ESC: BACK";
+        const char *go = input_menu_prompt(-1);
         if (n == 2) {                                        /* two cards side by side */
             shared_bar(r, t, styles, s, 6, 3, sw - 12);
             for (p = 0; p < 2; p++) player_card(r, t, s, p, 6 + p * 188, 21);
@@ -367,13 +380,13 @@ void select_draw(SDL_Renderer *r, const Theme *t, const Style *styles, const Sel
     ui_panel(r, cx, py, CARD_W, 62);
     px = cx + 9;
     stat_box(r, px, py + 6, 80, "SPEED", speed_rating(st), 2);
-    stat_box(r, px + 82, py + 6, 80, "LIVES", st->lives, 2);
+    stat_box(r, px + 82, py + 6, 80, "DAMAGE", tank_weapon_damage(s->choice), 2);
     icon_box(r, px + 8, py + 24, 36, ICON_MINE, UI_GREY, st->mines);
     for (i = 0; i < TANK_CLASS_COUNT; i++)                 /* which of the three */
         ui_fill(r, cx + CARD_W / 2 - 18 + i * 14, py + 28, 6, 6,
                 i == s->choice ? c->value : c->frame_dark);
     icon_box(r, px + 118, py + 24, 36, ICON_POW, c->frame, st->pows);
-    stat_box(r, px, py + 42, 80, "FUEL", st->fuel, 3);
+    rate_box(r, px, py + 42, 80, styles[s->style].biome, s->choice);
     stat_box(r, px + 82, py + 42, 80, "ARMOR", st->armor, 2);
 
     py += 66;

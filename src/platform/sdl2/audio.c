@@ -351,6 +351,7 @@ void audio_update(const Game *g, int listener)
         case EFF_SPARK:     play(S_HIT, near / 2, 230 + (int)(e->serial % 50)); break;
         case EFF_SPLAT:     play(S_SPLAT, near, 256); break;
         case EFF_CHEER:     play(S_PICKUP, near / 2, 256); break;
+        case EFF_SPLASH:    play(S_SPLASH, near, 190); break;   /* (lower: a whole tank going under) */
         case EFF_MUZZLE:
             switch (e->sub) {
             case SHOT_BULLET: play(S_MG, near * 2 / 3, 240 + (int)(e->serial % 40)); break;

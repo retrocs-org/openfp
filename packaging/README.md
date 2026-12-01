@@ -39,9 +39,16 @@ next to its own program, so a relocated install works too.
 The server's service runs as the user `ofp-server` in `/var/lib/ofp-server` (its
 database, log and backups go there with the relative paths in `server.cfg`), with the
 usual systemd hardening. `systemctl reload ofp-server` sends SIGHUP: settings and maps
-are read again and the log file reopened.
+are read again and the log file reopened. Public servers keep their scoped owner
+credential in a private `owner_file` under the state directory. The service
+installer preserves the default credential and its `.events` journal directory
+when moving an existing server and
+prints owner-login instructions before enabling a new unconnected public server.
 
 ```sh
+# Public servers: connect the owner once, as the service user.
+sudo install -d -o ofp-server -g ofp-server /var/lib/ofp-server
+(cd /var/lib/ofp-server && sudo -u ofp-server /usr/bin/ofp_server -c /etc/ofp-server/server.cfg --owner-login)
 sudo systemctl enable --now ofp-server
 journalctl -u ofp-server -f
 ```

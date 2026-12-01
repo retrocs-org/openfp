@@ -43,6 +43,20 @@ static void choose_vehicle_art(void)
 }
 #endif
 int art_world;
+/* Shallow water: the world's water and its ground in a checkerboard, every other pixel (built when the
+ * world's art is chosen: 2 KB, then drawn like any other tile). Its water joins the deep water's. */
+static uint8_t shallow_tiles[64][DEPTH][8];
+static void build_shallow_art(void)
+{
+    int i, plane, row;
+    for (i = 0; i < 64; i++)
+        for (plane = 0; plane < DEPTH; plane++)
+            for (row = 0; row < 8; row++) {
+                uint8_t checker = (uint8_t)(row & 1 ? 0xAA : 0x55);
+                shallow_tiles[i][plane][row] = (uint8_t)((ground_tiles[TILE_WATER * 64 + i][plane][row] & checker) |
+                                                         (ground_tiles[TILE_SAND * 64 + (i & 3)][plane][row] & (uint8_t)~checker));
+            }
+}
 static void choose_world_art(void)
 {
     art_world = game.biome < BIOME_COUNT ? game.biome : 0;
@@ -59,6 +73,7 @@ static void choose_world_art(void)
     ground_tiles = classic_tiles;
     art_world = 0;
 #endif
+    build_shallow_art();
 }
 
 /* Match an isolated two-by-two crown even when its top left tile is odd. */
@@ -98,6 +113,7 @@ static const UBYTE (*canopy_art(int cell_x, int cell_y, int quarter))[TILE_PX]
 
 void reset_match_view(void)
 {
+    objective_reset(&objective_feed);
     ai_local_reset();
     choose_world_art();
 #if defined(OFP_AMIGA_ONLINE) && !defined(OFP_AMIGA_AGA)
@@ -353,10 +369,13 @@ static void restore_tile_half(const View *view, int offset, int col, int row,
         if (canopy) overlay = canopy_art(cell_x + side, cell_y, large_tree);
         else if (structure) overlay = ground_structures[structure->type - 1][damaged][structure_quadrant + side];
 #ifndef OFP_AMIGA_AGA
-        if (quadrant >= TILE_ICE * 64 && quadrant < TILE_COUNT * 64)
+        if (quadrant >= TILE_ICE * 64 && quadrant < TILE_SHALLOW * 64)
             tile_pixels(offset + side, surface_tiles[quadrant / 64 - TILE_ICE][(quadrant + side) & 63], overlay);
         else
 #endif
+        if (quadrant >= TILE_SHALLOW * 64 && quadrant < (TILE_SHALLOW + 1) * 64)
+            tile_pixels(offset + side, shallow_tiles[(quadrant + side) & 63], overlay);
+        else
             tile_pixels(offset + side, ground_tiles[quadrant >= TILE_ICE * 64 ? TILE_SAND * 64 + ((quadrant + side) & 63) : quadrant + side], overlay);
     }
 }
@@ -505,7 +524,7 @@ View update_terrain(int player)
             uint32_t key = 0;
             const Structure *structure = NULL;
             int damaged = 0, large_tree = -1, canopy;
-            if (type != (index >> 4)) {
+            if ((unsigned)art_tile((int)type) != (index >> 4)) {
                 refresh_art(tile_x, tile_y);
                 index = art[tile_x];
             }
@@ -1113,9 +1132,9 @@ static void draw_blast(const View *view, const Effect *effect)
     unsigned age = effect->life - effect->ttl;
 #ifdef OFP_AMIGA_ONLINE
     if (settings.explosions == EXPLOSIONS_OFF) return;
-    if (settings.explosions == EXPLOSIONS_SIMPLE || fx_budget_quality >= 2) {
+    if (settings.explosions == EXPLOSIONS_SIMPLE || settings.reduced_flashes || fx_budget_quality >= 2) {
         int x = fx_to_int(effect->x), y = fx_to_int(effect->y);
-        int hot = age < (effect->life + 3u) / 4u;
+        int hot = !settings.reduced_flashes && age < (effect->life + 3u) / 4u;
         int radius = art == BATTLE_BLAST ? (hot ? 4 : 6) : (hot ? 2 : 3);
         if (age * 2u < effect->life &&
             x >= view->world_x - radius && x < view->world_x + view->width + radius &&
@@ -1324,3 +1343,71 @@ void draw_objects(const View *view)
     draw_capture_bars(view);
     draw_respawn(view);
 }
+
+#ifdef OFP_AMIGA_ONLINE
+/* Existing planar atlas art, sampled directly; ghosts restore their cells next frame. */
+void editor_art_preview(const View *view, int tile, int structure, int x, int y, int w, int h, int ghost) {
+    if (w < 1 || h < 1 || tile < 0 || tile >= TILE_COUNT)
+        return;
+    int aw = structure ? struct_info[structure].w * TILE_SIZE : TILE_SIZE,
+        ah = structure ? struct_info[structure].h * TILE_SIZE : TILE_SIZE;
+    if (structure && (struct_info[structure].flags & SF_GATE)) {
+        structure = 0;
+        tile = TILE_WALL;
+        aw = ah = TILE_SIZE;
+    }
+    int left = view ? view->left + x - view->world_x : x, top = view ? FIELD_TOP + y - view->world_y : y;
+    int clipx = view ? view->left : 0, clipy = view ? FIELD_TOP : 0,
+        right = view ? view->left + view->width : WIDTH,
+        bottom = view ? FIELD_TOP + view->rows * TILE_PX : HEIGHT;
+    if (left >= right || top >= bottom || left + w <= clipx || top + h <= clipy)
+        return;
+    WaitBlit();
+    if (view) {
+        int x0 = left < clipx ? clipx : left, y0 = top < clipy ? clipy : top,
+            x1 = left + w > right ? right : left + w, y1 = top + h > bottom ? bottom : top + h;
+        dirty_cells(view, x0 - view->left, y0 - FIELD_TOP, x1 - view->left - 1, y1 - FIELD_TOP - 1);
+    }
+    for (int yy = 0; yy < h; yy++) {
+        int dy = top + yy;
+        if (dy < clipy || dy >= bottom)
+            continue;
+        int sy = yy * ah / h;
+        for (int xx = 0; xx < w; xx++) {
+            int dx = left + xx;
+            if (dx < clipx || dx >= right || (ghost && ((dx + dy) & 1)))
+                continue;
+            int sx = xx * aw / w, pen = 0, bit = 0x80 >> (sx & 7);
+            const UBYTE(*pixels)[8];
+            if (structure) {
+                const UBYTE(*cell)[8] = ground_structures[structure - 1][0][(sy / 8) * 8 + sx / 8];
+                if (!(cell[0][sy & 7] & bit))
+                    continue;
+                pixels = cell + 1;
+            }
+#ifndef OFP_AMIGA_AGA
+            else if (tile >= TILE_ICE && tile <= TILE_CRATER)
+                pixels = surface_tiles[tile - TILE_ICE][(sy / 8) * 2 + sx / 8];
+#endif
+            else if (tile == TILE_SHALLOW)
+                pixels = (const UBYTE(*)[8])shallow_tiles[(sy / 8) * 2 + sx / 8];
+            else if (tile == TILE_BRIDGE || tile == TILE_WRECK)
+                pixels = ground_tiles[art_tile(tile) * 64 + (tile == TILE_BRIDGE ? 15 * 4 : 0) + (sy / 8) * 2 + sx / 8];
+            else
+                pixels = ground_tiles[tile * 64 + (tile == TILE_ROAD ? 15 * 4 : 0) + (sy / 8) * 2 + sx / 8];
+            for (int plane = 0; plane < DEPTH; plane++)
+                if (pixels[plane][sy & 7] & bit)
+                    pen |= 1 << plane;
+            int offset = dy * frame->BytesPerRow + dx / 8;
+            UBYTE mask = (UBYTE)(0x80 >> (dx & 7));
+            for (int plane = 0; plane < DEPTH; plane++) {
+                UBYTE *out = frame->Planes[plane] + offset;
+                if (pen & (1 << plane))
+                    *out |= mask;
+                else
+                    *out &= (UBYTE)~mask;
+            }
+        }
+    }
+}
+#endif

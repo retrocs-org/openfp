@@ -16,7 +16,7 @@
 #define MATCH_BOT_RAIDER 0x80        /* bot[] flag: skip the opening patrol */
 #define MATCH_BOT_SIEGE  0x40        /* bot[] flag: attack enemy guns on the way to the flag */
 
-typedef struct {
+typedef struct MatchSetup {
     uint32_t seed;
     uint8_t  biome;                  /* for a generated map */
     uint8_t  time;                   /* TIME_* for a generated map (a map file brings its own) */
@@ -43,6 +43,7 @@ typedef struct {
     uint8_t  bot_commands;            /* the input stream includes the bots' commands */
     uint8_t  legacy_weather;          /* old replay: preserve its original weather rules */
     uint8_t  leader_mask;             /* local starting leaders by player slot */
+    uint8_t  legacy_water;            /* old replay: deep water a wall unless its map said water=sinks */
 } MatchSetup;
 
 /* map_text: an .ofpmap, or NULL for a generated battlefield. 0 = ok. Every

@@ -86,11 +86,16 @@ static inline int tile_cost(const Game *g, int tx, int ty, int team)
     }
     if (tile_info[tt].flags & TF_SOLID)
         return tile_info[tt].hp ? 45 : 0;                /* a wall: shoot a gap */
-    c = tt == TILE_ROAD ? 6 : tt == TILE_TREE ? 12 :     /* (the roads: faster, so worth a little way round) */
+    c = tt == TILE_ROAD || tt == TILE_BRIDGE ? 6 : tt == TILE_TREE ? 12 :     /* (the roads: faster, so worth a little way round) */
+        tt == TILE_SHALLOW ? (g->biome == BIOME_VOLCANIC ? 24 : 17) :   /* (a ford: slow; a hot crust: worse) */
         tt == TILE_SAND && (g->weather == WEATHER_STORM || g->biome == BIOME_SWAMP) ? 12 : 10;   /* (heavy going: the more so) */
     if ((tile_info[row[tx - 1]].flags | tile_info[row[tx + 1]].flags |
          tile_info[g->map.type[ty - 1][tx]].flags | tile_info[g->map.type[ty + 1][tx]].flags) & TF_SOLID)
         c += 4;                                         /* keep a little clear of walls */
+    if (g->water_sinks &&
+        (map_water_depth(row[tx - 1]) == 2 || map_water_depth(row[tx + 1]) == 2 ||
+         map_water_depth(g->map.type[ty - 1][tx]) == 2 || map_water_depth(g->map.type[ty + 1][tx]) == 2))
+        c += 6;                                         /* and clearer still of water that sinks you */
     return c;
 }
 
@@ -332,7 +337,7 @@ static void pick_patrol(Game *g, AiState *a, int team)
         x = st->x + struct_info[st->type].w / 2;
         y = st->y + struct_info[st->type].h + 1;
         if (abs16(x - cx) > 50 || abs16(y - cy) > 50 || (x > b->x0 && x < b->x1 && y > b->y0 && y < b->y1)) continue;
-        if (y >= MAP_H - 1 || (tile_info[g->map.type[y][x]].flags & TF_SOLID) || g->map.type[y][x] == TILE_WATER) continue;
+        if (y >= MAP_H - 1 || (tile_info[g->map.type[y][x]].flags & TF_SOLID) || map_water_depth(g->map.type[y][x])) continue;
         {   /* trees within 6 tiles: wait under them (an ambush: unseen, as you're unseen there) */
             int dx2, dy2, best2 = 999;
             for (dy2 = -6; dy2 <= 6; dy2++)
@@ -495,10 +500,13 @@ InputBits ai_think(Game *g, int idx)
             if (best >= 0 && best_d < (hx - tx) * (hx - tx) + (hy - ty) * (hy - ty) && best_d < 45 * 45) a_pick = best;
         }
         a_hill = 0;
-        if ((g->extras & EXTRA_HILL) && g->hill_holder != (t->team & 1) && !t->has_flag) {
+        /* Legacy replays recalculate AI from the simulation RNG. Preserve their
+         * policy; command-recording games may safely use improved decisions. */
+        if ((g->extras & EXTRA_HILL) && !t->has_flag && (g->bot_commands || g->hill_holder != (t->team & 1))) {
             int mates = 0, me_k = 0, j;
             for (j = 0; j < g->num_tanks; j++)
-                if (g->tanks[j].ai && (g->tanks[j].team & 1) == (t->team & 1)) { if (&g->tanks[j] == t) me_k = mates; mates++; }
+                if (g->tanks[j].ai && (g->tanks[j].team & 1) == (t->team & 1) &&
+                    (!g->bot_commands || (g->tanks[j].active && !g->tanks[j].respawn && !g->tanks[j].out))) { if (&g->tanks[j] == t) me_k = mates; mates++; }
             if (mates > 1) a_hill = (me_k & 1) == 0;       /* every other one of us holds the hill */
             else a_hill = g->hill[1 - (t->team & 1)] > g->hill[t->team & 1] || g->hill_holder == 1 - (t->team & 1) ||
                           (g->tick / (60 * TICK_RATE)) % 2 == 0;   /* alone: a minute the hill, a minute the flag */
@@ -606,7 +614,7 @@ InputBits ai_think(Game *g, int idx)
     } else if (!siege && foe && near_camp(home, foe, sk->guard)) {
         mode = AIM_DEFEND;                               /* you're too close to our camp */
     } else if (a_hill) {
-        mode = AIM_HILL;                                 /* the hill isn't ours: take it, and stay */
+        mode = AIM_HILL;                                 /* hold an owned hill while the flag remains protected */
     } else if (raider || g->tick >= sk->raid_at) {
         mode = AIM_RAID;
     } else {

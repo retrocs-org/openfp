@@ -12,6 +12,21 @@ The desktop clients and dedicated server use CMake 3.16 or newer and a C99
 compiler. The archive includes the game data, generated Amiga graphics and
 vendored libraries.
 
+## Identifying a build
+
+The public version stays **0.1** until an explicit version change. About screens,
+`--version` output and network diagnostics also show the source revision, for
+example `0.1 / abcdef123456`. A tracked working-tree change adds `-modified`.
+Reconfigure CMake after changing the checkout to refresh this label. The Amiga
+Makefile refreshes it when building. Release builds use the commit recorded in
+the release receipt. This label does not change the network protocol or rules.
+
+A source download without Git metadata reports `unknown-source`. Supply the
+known revision with `-DOFP_SOURCE_REVISION=abcdef123456` for CMake or
+`SOURCE_REVISION=abcdef123456` for the Amiga Makefile. Packaging scripts also
+accept the `OFP_SOURCE_REVISION` environment variable. Include this label when
+reporting a problem; it distinguishes test builds with the same public version.
+
 ## Linux client (openSUSE Leap 16)
 
 openSUSE Leap 16 is the preferred Linux build and test platform for both the
@@ -67,6 +82,7 @@ file or keep your existing one when upgrading.
 ```sh
 cp -n server.cfg.example server.cfg
 ${EDITOR:-vi} server.cfg
+./build-server/ofp_server -c server.cfg --pair  # public servers: one-time cloud owner pairing
 ./build-server/ofp_server -c server.cfg --check
 ./build-server/ofp_server -c server.cfg
 ```
@@ -93,6 +109,15 @@ server binary and its systemd service together:
 ```sh
 sudo bash /root/openfp/scripts/refresh-openfp-server.sh
 ```
+
+Deploy website schema 27 first. The updater stages/checks the build while players
+remain connected, then drains the current round before replacing the binary and
+unit. Its systemd stop timeout is 35 minutes. A timeout/cancel resumes the old
+instance; failed startup restores the old binary/unit. For an older installed
+build without maintenance support, finish the round and stop it manually once;
+the updater refuses to send that build an unsupported signal. Run `--doctor`
+from the service working directory for a read-only health report.
+
 
 This pulls `main`, builds before stopping the service, checks the existing
 configuration, updates the binary and service, reloads systemd and starts the
@@ -167,6 +192,8 @@ Those Windows checks remain pending until performed on Windows.
 
 Requires a Mac with full Xcode, the tvOS SDK and, for the simulator, its tvOS
 runtime. The preview targets tvOS 15 or newer and an extended game controller.
+Each local player needs a gamepad, including for menu navigation. The Apple TV
+Remote is not supported. The title screen warns when no gamepad is connected.
 It shares the desktop client and uses the game's controller-driven keyboard.
 
 ```sh
@@ -207,7 +234,9 @@ sh tools/amiga/stage_music.sh build-amiga-ecs
 
 For the HTTPS public server list, install the AmiSSL 4.x developer SDK on the
 build host and add `AMISSLINC=/path/to/AmiSSL/Developer/include` to the `make`
-command. Install AmiSSL 4.10–4.12 and its certificates on the target Amiga.
+command. Install AmiSSL 4.10 or newer in the 4.x series, its matching CPU library
+and current CA certificates in `AmiSSL:Certs` on the target Amiga. Keep its
+system clock correct for certificate checks.
 Without those SDK headers, the executable can still join Private servers by
 address through the running TCP/IP stack, but cannot fetch the HTTPS list.
 
@@ -225,7 +254,29 @@ archive and its Aminet description in the packages directory.
 sh tools/amiga/package_lha.sh 0.1 build-amiga-ecs
 ```
 
+The Installer asks for the complete application drawer. Selecting an existing
+installation prompts before updating either binary. Profiles, custom maps,
+replays, existing map/music files and existing launcher/drawer icons are kept;
+missing bundled files are added. To replace a locally modified bundled asset,
+remove that individual file before reinstalling. Credits, the MIT licence,
+ReadMe and ThirdPartyNotices are updated. Close both clients before updating.
+The package builder renders the Installer's conditional copy list from the
+same map and PCM inventories used by the package, without rewriting source.
+
 Pass `--uploader EMAIL` before the version when you prepare an Aminet upload.
+
+Amiga packages use generic level-0 LHA headers, LH5 compression (LH0 for stored files)
+and literal `/` path separators for compatibility with OLHa 0.4.4 as well as
+Unix LHa. Generic headers omit optional Unix extensions that OLHa 0.4.4 does
+not skip. Packaging normalizes the writer's `0xFF` pathname bytes and recalculates
+only the affected header checksums, before generating the SHA-256 sidecar or
+staging the archive. The normalization preserves compressed contents, file CRCs, timestamps and the
+remaining header fields.
+Malformed headers, truncated data and unsafe or duplicate paths fail the check.
+`python3 scripts/amiga_archive.py check ARCHIVE.lha` checks this header policy;
+extractor CRC tests are separate. Native Amiga extractor testing is still a
+release runtime check, not implied by a host-side packaging test.
+
 
 ## Manual package builds without publishing
 
@@ -284,7 +335,7 @@ SDK downloads under `~/Development/tools/`, ready-to-test builds under
 | --- | --- | --- |
 | macOS | `macOS/OpenFirePower.app` | `macOS/openfp-client-macos-universal-0.1.{zip,dmg}` |
 | Windows | `Windows/OpenFirePower/openfirepower.exe` | `Windows/openfp-client-windows-x86_64-0.1.{zip,msi}` |
-| AmigaOS | `AmigaOS/ECS/OpenFirePowerOnline` and `OpenFirePower` | `AmigaOS/openfp-client-amigaos-m68k-0.1.lha` |
+| AmigaOS | `OpenFirePower/Install` directly under `~/Development/builds/`; test clients in `AmigaOS/ECS/` | `AmigaOS/openfp-client-amigaos-m68k-0.1.lha` |
 | Linux | `Linux/ARCH/OpenFirePower/Play` | `Linux/ARCH/openfp-client-linux-ARCH-0.1.tar.gz` |
 | Linux server | `Linux/ARCH/OpenFirePowerServer/ofp_server` | `Linux/ARCH/openfp-server-linux-ARCH-0.1.tar.gz` |
 
@@ -293,11 +344,29 @@ SDK downloads under `~/Development/tools/`, ready-to-test builds under
 with `shasum -a 256 -c FILENAME.sha256` (macOS) or
 `sha256sum -c FILENAME.sha256` (Linux).
 
+The unpacked Amiga installer is directly at
+`~/Development/builds/OpenFirePower/Install`, with its `Install.info` beside it.
+`OpenFirePower.info` and copies of `openfp-client-amigaos-m68k-0.1.lha`,
+`.lha.sha256` and `.readme` are directly under `~/Development/builds/`.
+Open `Builds:OpenFirePower/Install` in Workbench to install. The separate test
+clients and their `.info` launchers remain in `OpenFirePower/AmigaOS/ECS/`. Installer and drawer icons use the same
+palette-safe artwork as AmiRocket. Staging keeps existing drawer inodes and
+unrelated files/settings.
+
 `WORK`, `OFP_BUILD_DIR` and `OFP_PACKAGE_DIR` override intermediate, runnable and
-package directories respectively. Ready builds retain their existing executable,
+package directories respectively. `OFP_INSTALLER_DIR` overrides the Amiga
+installer parent directory; it defaults to `~/Development/builds/` for both
+`tools/package_amiga.sh` and `tools/amiga/package_lha.sh`. The release tool uses
+the parent of its configured project builds folder for the installer. Ready builds retain their existing executable,
 application-ID and settings filenames for compatibility; their visible name is
 **OpenFP**.
 
 The reviewed release tool uses its own isolated work directory and verifies the
 packages before copying them to the configured builds/packages directories.
 See [RELEASING.md](RELEASING.md) for that separate publication workflow.
+
+## One-command local client matrix
+
+Use `python3 tools/build_clients.py --plan`, then `python3 tools/build_clients.py`.
+See [Local client builds](LOCAL-CLIENT-BUILDS.md) for targets, SDKs, Linux VM setup,
+output layout, backups and the distinction from production release publication.

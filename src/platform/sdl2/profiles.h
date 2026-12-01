@@ -10,14 +10,16 @@
 
 #include <stdint.h>
 #include <SDL.h>
+#include "common/cloud.h"
 
 #define MAX_PROFILES 16
 #define MAX_SIGNED   4
 
+int         signin_save_failed(void);
 void        signin_shutdown(void);
 void        signin_init(void);                       /* load the profiles */
 void        signin_set_theme(const void *theme);     /* (a Theme: the tank cards in the profile window) */
-void        signin_set_tanks(SDL_Texture *tanks, int classic);
+void        signin_set_tanks(SDL_Texture *tanks, int classic, int biome);
 /* an event, before anything else sees it: 1 = it was for signing in (joining, the picker,
  * typing a name), and nothing else should act on it. pad: input_handle_event's PAD_* */
 int         signin_event(const SDL_Event *ev, int pad);
@@ -41,7 +43,9 @@ int         signin_avatar(int i);                    /* 0..9: data/avatars.png *
 int         signin_tank(int i);                      /* the tank they chose last */
 void        signin_set_tank(int i, int tank);        /* (kept for next time) */
 void        signin_assign_inputs(void);              /* players 1.. play with their own devices */
-void        signin_draw_bar(SDL_Renderer *r, int x, int y, int w);   /* the four slots */
+void signin_social_received(const uint8_t key[32],const CloudSocial *social);
+void signin_draw_sync(SDL_Renderer *r, int x, int y, int w);
+void signin_draw_bar(SDL_Renderer *r, int x, int y, int w);   /* the four slots */
 void        signin_draw_avatar(SDL_Renderer *r, int x, int y, int size, int avatar, const char *name);
 void        signin_draw_picker(SDL_Renderer *r, int sw, int sh);    /* over everything, when open */
 void        signin_test(const char *names);          /* (tests: "ANNA,BERT" signed in on KEYS 1, KEYS 2, PAD 1..) */

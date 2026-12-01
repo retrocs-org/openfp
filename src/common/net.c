@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 #include "common/net.h"
+#include "common/sha256.h"
 #if defined(__amigaos__)
 /* (AmigaOS: the sockets, the clock and sleeping are src/platform/amiga/net_amiga.c's, through
  *  bsdsocket.library: Roadshow, AmiTCP, Miami; the packing below is the same everywhere) */
@@ -13,6 +15,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>                                       /* BCryptGenRandom: link bcrypt */
 typedef int socklen_t;
 #else
 #include <errno.h>
@@ -262,28 +265,60 @@ int net_same(const NetAddr *a, const NetAddr *b)
     return a->v6 ? !memcmp(a->ip6, b->ip6, 16) : a->ip == b->ip;
 }
 
+#ifdef OFP_NET_TEST_CLOCK
+static int manual_clock;
+static uint32_t manual_now;
+void net_test_clock_set(uint32_t at) {
+    manual_clock = 1;
+    manual_now = at;
+}
+#endif
 uint32_t net_ms(void)
 {
-    static int have_offset;
-    static uint32_t offset;                              /* (tests: OFP_CLOCK_OFFSET=N starts the clock at N ms,
-                                                            e.g. weeks of uptime, or just before it wraps) */
-    if (!have_offset) { const char *o = getenv("OFP_CLOCK_OFFSET"); offset = o ? (uint32_t)strtoul(o, NULL, 10) : 0; have_offset = 1; }
+#ifdef OFP_NET_TEST_CLOCK
+    if (manual_clock)
+        return manual_now;
+#endif
+    uint32_t raw;
 #ifdef _WIN32
-    return (uint32_t)GetTickCount() + offset;
+    raw = (uint32_t)GetTickCount();
 #else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint32_t)(t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000)) + offset;
+    raw = (uint32_t)(t.tv_sec * 1000u + (uint32_t)(t.tv_nsec / 1000000));
 #endif
+    static int initialized, override;
+    static uint32_t first, offset;
+    if (!initialized) {
+        const char *o = getenv("OFP_CLOCK_OFFSET");
+        override = o && *o;
+        offset = override ? (uint32_t)strtoul(o, NULL, 10) : 0;
+        first = raw;
+        initialized = 1;
+    }
+    return override ? offset + (raw - first) : raw;
 }
-
 void net_sleep(int ms)
 {
+#ifdef OFP_NET_TEST_CLOCK
+    if (manual_clock) {
+        if (ms > 0)
+            manual_now += (uint32_t)ms;
+#ifdef _WIN32
+        SwitchToThread();
+#else
+        struct timespec delay = {0, 100000};
+        nanosleep(&delay, NULL);
+#endif
+        return;
+    }
+#endif
 #ifdef _WIN32
     Sleep((DWORD)ms);
 #else
     struct timespec t;
-    t.tv_sec = ms / 1000; t.tv_nsec = (long)(ms % 1000) * 1000000L;
+    t.tv_sec = ms / 1000;
+    t.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&t, NULL);
 #endif
 }
@@ -359,23 +394,72 @@ int net_compatible(uint32_t build, int oldest)
     return tanks == MAX_TANKS && proto >= NET_PROTOCOL_OLDEST && oldest <= NET_PROTOCOL;
 }
 
-void net_random(void *buf, int n)
+static int os_random(unsigned char *b, int n)
+{
+#if defined(_WIN32)
+    return BCryptGenRandom(NULL, b, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1;
+#elif defined(__amigaos__)
+    (void)b; (void)n;
+    return -1;                                              /* (AmigaOS 3.x has no system generator) */
+#else
+    size_t got = 0;
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (f) { got = fread(b, 1, (size_t)n, f); fclose(f); }
+    return got == (size_t)n ? 0 : -1;
+#endif
+}
+
+#ifdef __amigaos__
+void amiga_entropy(uint8_t out[32]);                        /* (amiga_clock.c: clocks, beam position, memory) */
+#endif
+
+/* Without a system generator: a 256-bit SHA-256 pool, stirred on every call with whatever varies
+ * (clocks, addresses, the call count). Its state never shrinks to a small number the way a
+ * 32-bit generator's does, and every output block is a hash of the whole pool. */
+static void pool_random(unsigned char *b, int n)
+{
+    static uint8_t pool[32];
+    static uint32_t calls;
+    struct {
+        uint8_t pool[32], extra[32];
+        uint32_t calls, ms, block;
+        unsigned long clk;
+        long when;
+        const void *where, *stack;
+    } in;
+    uint8_t out[32];
+    int at = 0;
+    memset(&in, 0, sizeof in);
+    memcpy(in.pool, pool, 32);
+    in.calls = ++calls;
+    in.ms = net_ms();
+    in.clk = (unsigned long)clock();
+    in.when = (long)time(NULL);
+    in.where = (const void *)pool;
+    in.stack = (const void *)&in;
+#ifdef __amigaos__
+    amiga_entropy(in.extra);
+#endif
+    sha256(&in, sizeof in, pool);                           /* (the pool moves on first: outputs never reveal it) */
+    while (at < n) {
+        int take = n - at < 32 ? n - at : 32;
+        memcpy(in.pool, pool, 32);
+        in.block = (uint32_t)at + 1u;
+        sha256(&in, sizeof in, out);
+        memcpy(b + at, out, (size_t)take);
+        at += take;
+    }
+    memset(out, 0, sizeof out);
+    memset(&in, 0, sizeof in);
+}
+
+int net_random(void *buf, int n)
 {
     unsigned char *b = (unsigned char *)buf;
-    int got = 0, i;
-#if !defined(_WIN32) && !defined(__amigaos__)
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (f) { got = (int)fread(b, 1, (size_t)n, f); fclose(f); }
-#endif
-    if (got < n) {                                          /* (no /dev/urandom: mix what we have) */
-        static uint32_t x = 0x9E3779B9u;
-        uint32_t t = net_ms();
-        for (i = got; i < n; i++) {
-            x ^= t + (uint32_t)i * 2654435761u + (uint32_t)(size_t)&x;
-            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-            b[i] = (unsigned char)(x >> 24);
-        }
-    }
+    if (n <= 0) return 0;
+    if (os_random(b, n) == 0) return 0;
+    pool_random(b, n);
+    return -1;
 }
 
 /* ---- packing -------------------------------------------------------------------- */

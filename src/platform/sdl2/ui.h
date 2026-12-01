@@ -30,6 +30,7 @@ void ui_text(SDL_Renderer *r, int x, int y, int scale, Rgb c, const char *s);
 void ui_text_bold(SDL_Renderer *r, int x, int y, int scale, Rgb c, const char *s);
 void ui_text_shadow(SDL_Renderer *r, int x, int y, int scale, Rgb c, const char *s);
 int  ui_text_width(const char *s, int scale);      /* bold text is 1 px wider */
+Rgb ui_focus(SDL_Renderer *r, int x, int y, int w, int h, int selected, int enabled);
 void ui_fill(SDL_Renderer *r, int x, int y, int w, int h, Rgb c);
 void ui_backdrop(SDL_Renderer *r, int x, int y, int w, int h);   /* tiled theme backdrop */
 void ui_frame(SDL_Renderer *r, int x, int y, int w, int h);      /* 2 px bevelled frame only */

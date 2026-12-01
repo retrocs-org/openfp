@@ -32,7 +32,7 @@ Replay rec, watch;
 int recording;
 uint32_t watch_tick, watch_next;
 int watch_speed = 2, watch_paused;     /* speed: halves (1 half, 2 normal, 4 twice, 8 four times) */
-char replay_names[MAX_REPLAYS][32];
+char replay_names[MAX_REPLAYS][64];
 int nreplays;
 void rec_begin(const MatchSetup *ms, const char *map);   /* (below: our matches, recorded) */
 const char *my_map_text(void);               /* (below: the editor's map) */
@@ -70,7 +70,8 @@ void editor_cursor(const View *view);        /* (below: the map editor's) */
 uint8_t art_at(int x, int y)
 {
     static const uint8_t groups[TILE_COUNT] = {
-        0, 1, 2, 0, 3, 0, 4, 0, 5, 6, 0, 7, 8, 9, 10
+        0, 1, 2, 0, 3, 0, 4, 0, 5, 6, 0, 7, 8, 9, 10, 2,  /* (shallow water: joined to the deep) */
+        1, 2                                              /* (a bridge: with the roads; a broken one: in the water) */
     };
     const Map *map = &game.map;
     int tile = map->type[y][x], group = groups[tile], column = 0;
@@ -82,7 +83,7 @@ uint8_t art_at(int x, int y)
         if (y == map->h - 1 || groups[map->type[y + 1][x]] == group) column |= 4;
         if (x == 0 || groups[map->type[y][x - 1]] == group) column |= 8;
     }
-    return (uint8_t)((tile << 4) | column);
+    return (uint8_t)((art_tile(tile) << 4) | column);   /* (a bridge drawn as road, a broken one as rubble) */
 }
 
 void refresh_art(int x, int y)

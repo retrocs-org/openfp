@@ -5,9 +5,12 @@
 #include "platform/amiga/amiga_music.h"
 #include "platform/amiga/menu_settings.h"
 
-#define SETTINGS_FILE "PROGDIR:OpenFirePower.cfg"
-#define SETTINGS_TEMP "PROGDIR:OpenFirePower.cfg.new"
-#define SETTINGS_BACKUP "PROGDIR:OpenFirePower.cfg.bak"
+#ifndef OFP_AMIGA_SETTINGS_FILE
+#define OFP_AMIGA_SETTINGS_FILE "PROGDIR:OpenFirePower.cfg"
+#endif
+#define SETTINGS_FILE OFP_AMIGA_SETTINGS_FILE
+#define SETTINGS_TEMP SETTINGS_FILE ".new"
+#define SETTINGS_BACKUP SETTINGS_FILE ".bak"
 
 enum { KEY_LAYOUT_VERSION = 4 };
 
@@ -105,6 +108,8 @@ void amiga_settings_load(AmigaMenuSettings *s)
         else if (!strcmp(line, "music_volume") && n >= 0 && n <= VOLUME_MAX) saved_music = n;
         else if (!strcmp(line, "effects_volume") && n >= 0 && n <= VOLUME_MAX) saved_effects = n;
         else if (!strcmp(line, "auto_effects")) s->auto_effects = n != 0;
+        else if (!strcmp(line, "high_contrast")) s->high_contrast = n != 0;
+        else if (!strcmp(line, "reduced_flashes")) s->reduced_flashes = n != 0;
         else if (!strcmp(line, "weather_off")) s->weather_off = n != 0;
         else if (!strcmp(line, "explosions") && n >= 0 && n < EXPLOSION_STYLES) s->explosions = n;
         else if (!strcmp(line, "ground_fires_off")) s->ground_fires_off = n != 0;
@@ -123,6 +128,8 @@ void amiga_settings_load(AmigaMenuSettings *s)
                 int j; for(j=0;j<64&&hex_digit(value[j])>=0;j++) {}
                 if(j==64) strcpy(s->profile[i].session,value);
             }
+            if (line[0] == 'b' && i < AMIGA_PROFILES && s->profile[i].nfriends<24 && value[0] && strlen(value)<16 && strspn(value,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")==strlen(value))strcpy(s->profile[i].friends[s->profile[i].nfriends++],value);
+            if (line[0] == 'q' && i < AMIGA_PROFILES && strlen(value)==64 && strspn(value,"0123456789abcdef")==64) strcpy(s->profile[i].cloud_revision,value);
             if (line[0] == 'd' && i < AMIGA_PROFILES) s->profile[i].cloud_dirty = n != 0;
             if (line[0] == 'w' && i < AMIGA_PROFILES && n >= 0) s->profile[i].wins = n;      /* (its record) */
             if (line[0] == 'm' && i < AMIGA_PROFILES && n >= 0) s->profile[i].matches = n;
@@ -191,6 +198,7 @@ int amiga_settings_save(const AmigaMenuSettings *s)
             s->replay_n, s->marks);
     fprintf(file, "volume_steps=%d\nmusic_volume=%d\neffects_volume=%d\nweather_off=%d\n",
             VOLUME_MAX, s->music, s->effects, s->weather_off);
+    fprintf(file, "high_contrast=%d\nreduced_flashes=%d\n", s->high_contrast, s->reduced_flashes);
     fprintf(file, "auto_effects=%d\n", s->auto_effects);
     fprintf(file, "explosions=%d\nground_fires_off=%d\nsurface_fx_off=%d\n", s->explosions, s->ground_fires_off, s->surface_fx_off);
     for (i = 0; i < 2; i++) {
@@ -205,7 +213,8 @@ int amiga_settings_save(const AmigaMenuSettings *s)
         fprintf(file, "p%d=%s\nw%d=%d\nm%d=%d\n", i, pr->name, i, pr->wins, i, pr->matches);
         fprintf(file, "f%d=%d\nr%d=%d\ni%d=%d\nt%d=%d\nc%d=%x,%x,%x,%x,%x,%x\n", i, pr->face, i, pr->rating,
                 i, pr->input > 0, i, pr->steer > 0, i, pr->keys[0], pr->keys[1], pr->keys[2], pr->keys[3], pr->keys[4], pr->keys[5]);
-        if (pr->session[0]) fprintf(file,"a%d=%s\nd%d=%d\n",i,pr->session,i,pr->cloud_dirty);
+        if (pr->session[0]) fprintf(file,"a%d=%s\nd%d=%d\nq%d=%s\n",i,pr->session,i,pr->cloud_dirty,i,pr->cloud_revision);
+        for(j=0;j<pr->nfriends;j++)fprintf(file,"b%d=%s\n",i,pr->friends[j]);
         if (pr->tank >= 0) fprintf(file, "v%d=%d\n", i, pr->tank);
         if (s->profile[i].has_key) {
             fprintf(file, "k%d=", i);

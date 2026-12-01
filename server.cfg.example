@@ -9,7 +9,7 @@
 # ---- who you are ------------------------------------------------------------------------
 name            = OpenFP server   # the name on the server list: make it yours
 motd            = Welcome! Have fun, and play fair.   # shown when players join
-admin_password  =                 # set one: then /login PASSWORD in chat gives the admin commands
+admin_password  =                 # private/code servers only; public servers use the owner/cloud admin list
 admin_plain_login = no            # yes: also /login PASSWORD sent in the clear (games before 0.1's challenge)
 
 # ---- who can play -----------------------------------------------------------------------
@@ -23,6 +23,9 @@ countdown       = 10              # seconds from "everyone's ready" to the match
 start_after     = 30              # start this long after enough are ready, without waiting for everyone (0: wait)
 
 # ---- the public server list and the web site ----------------------------------------------
+owner_file      = server-owner.ini # private scoped credential; pair with a setup PIN using --pair
+# Pending moderation reports use owner_file.events; match reports use owner_file.matches/.
+# Interrupted setup uses owner_file.pairing. Keep these private and back them up with the database.
 public          = yes             # on the server list; code: not listed, but a join code for friends
                                   # (the log says it); no: only by its address
 stun_server     = stun.l.google.com:19302   # code: how the internet sees this server, so players can get in
@@ -34,6 +37,13 @@ share_matches   = yes             # results, leaderboards and ratings on the web
 share_replays   = yes             # and their replays (to watch in the browser)
 allow_watching  = yes             # spectators in the game, and "Watch live" on the web site
 spectator_delay = 30              # seconds behind: nobody scouts for a friend by watching
+
+# ---- inactive players (seconds; 0 disables) --------------------------------------------------
+afk_lobby       = 180             # away players become unready and stop blocking starts/hosting
+afk_match       = 0               # opt in: e.g. 300 returns inactive players to lobby, with Join/Watch available
+afk_warning     = 30              # private chat warning before timeout (at most half the timeout)
+# Keepalives do not count as activity. Loading/catch-up/spectators are exempt.
+# All AFK intervals are capped at 86400 seconds; see docs/NETWORK.md.
 
 # ---- how matches go -----------------------------------------------------------------------
 mode            = versus          # versus (side against side), or together (all against the computer)
@@ -57,11 +67,15 @@ map             =                 # one map file for every match
 maps            =                 # a folder of .ofpmap files, played in turn
 rotation        = order           # order, random, or vote (the players choose in the lobby)
 
-# Public servers require registered cloud accounts. Generate credentials on the website:
-# php inc/cloud-server.php retrocs-main
-# Add the printed hash to config.inc.php and these values here (do not publish the secret).
-cloud_server =
-cloud_secret =
+# Public servers accept only cloud accounts authenticated by the public-web account service.
+# Public servers need a cloud owner; get a PIN from Account > My servers: ofp_server -c server.cfg --pair
+# Account passwords stay on the website; owner_file stores a scoped credential.
+# --pair resumes interrupted setup; --doctor checks health without binding/writing state.
+# SIGUSR1 drains this round and exits; SIGUSR2 cancels maintenance.
+# The owner manages cloud administrators on the website Account page.
+# Private/code servers accept local and cloud profiles without an owner credential.
+# A configured join password is required for everyone, including owner/admins.
+
 
 # ---- computer players -----------------------------------------------------------------------
 allow_bots      = yes             # computer players in a match (0-7; fill_bots: up to what the map holds)
@@ -84,6 +98,7 @@ backup_dir      = backups         # a copy of the database every backup_every ho
 backup_every    = 24
 backup_keep     = 7
 status_file     = status.json     # what's on now, for monitoring (rewritten every few seconds)
+diagnostics_file = diagnostics.json # private shareable snapshot every 30 s; blank disables
 metrics_file    =                 # Prometheus text format, for node_exporter's textfile collector
 
 # ---- telling a chat (Rocket.Chat, Slack, Discord, Mattermost: an incoming webhook) ---------------

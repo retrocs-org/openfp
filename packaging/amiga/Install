@@ -1,41 +1,34 @@
 ; SPDX-License-Identifier: MIT
-; OpenFirePower for the Amiga: the Workbench Installer script.
-; Requires a 68040 or 68060. Installs the 16-colour build on any chipset.
-
+; Native Installer template. scripts/amiga_installer.py expands the bundled asset list.
 (set @app-name "OpenFP")
 (set #cpu (database "cpu"))
 (if (and (<> #cpu "68040") (<> #cpu "68060"))
   (exit (cat "OpenFP requires a 68040 or 68060 CPU. This Amiga has a " #cpu ".")))
-
-(welcome
-  (cat "OpenFP tank combat\n\n"
-       "Installing the 16-colour version for OCS, ECS and AGA.\n"
-       "It needs AmigaOS 3.0 or newer. On the network, also bsdsocket.library (a TCP/IP stack)."))
-
-(set #where
-  (askdir
-    (prompt "Where should the OpenFP drawer go?")
-    (help @askdir-help)
-    (default @default-dest)))
-(set @default-dest (tackon #where "OpenFP"))
-
-(makedir @default-dest (infos) (prompt "Making the OpenFP drawer") (help @makedir-help))
-
-(copyfiles
-  (prompt "Copying the 16-colour game")
-  (help @copyfiles-help)
-  (source (tackon "bin" "ECS"))
-  (dest @default-dest)
-  (all)
-  (infos))
-(copyfiles (prompt "Copying the maps") (help @copyfiles-help) (source "maps") (dest (tackon @default-dest "maps")) (all))
-(copyfiles (prompt "Copying the soundtrack") (help @copyfiles-help) (source "music") (dest (tackon @default-dest "music")) (all))
-(copyfiles (prompt "Copying the credits") (help @copyfiles-help) (source "Credits") (dest @default-dest))
-(copyfiles (prompt "Copying the ReadMe") (help @copyfiles-help) (source "ReadMe") (dest @default-dest) (infos))
-(copyfiles (prompt "Copying the licence") (help @copyfiles-help) (source "LICENSE") (dest @default-dest))
-(makedir (tackon @default-dest "replays"))
-
-(exit
-  (cat "OpenFP is in " @default-dest ".\n\n"
-       "Double-click OpenFirePower (two players at one Amiga)"
-       " or OpenFirePowerOnline (menus, worlds, the network)."))
+(welcome "OpenFP tank combat\n\nClose both OpenFP clients before installing or updating.\n16 colours on OCS, ECS and AGA; AmigaOS 3.0+, 68040/68060.\nOnline: TCP/IP. Public listings and cloud accounts: AmiSSL 4.10+ (4.x), certificates and a correct clock.")
+(set @default-dest
+  (askdir (prompt "Choose the OpenFP application drawer")
+    (help "Choose an existing OpenFP drawer to update it, or a new drawer. Profiles, custom maps, replays and existing icons are kept.")
+    (default "SYS:Games/OpenFP")))
+(if (or (= (exists (tackon @default-dest "OpenFirePower") (noreq)) 1)
+        (= (exists (tackon @default-dest "OpenFirePowerOnline") (noreq)) 1))
+  (if (= (askchoice (prompt "OpenFP is already here. Update its game files?")
+      (help "Existing settings, maps, music, replays and icon layouts are preserved. Missing bundled assets are added.")
+      (choices "Update OpenFP" "Cancel") (default 0)) 1)
+    (exit "Nothing changed." (quiet))))
+(if (= (exists @default-dest (noreq)) 0)
+  (makedir @default-dest (infos) (prompt "Making the OpenFP drawer") (help @makedir-help)))
+(copyfiles (source "bin/ECS/OpenFirePower") (dest @default-dest) (help "Copy the local game"))
+(copyfiles (source "bin/ECS/OpenFirePowerOnline") (dest @default-dest) (help "Copy the online/menu client"))
+(if (= (exists (tackon @default-dest "OpenFirePower.info") (noreq)) 0)
+  (copyfiles (source "bin/ECS/OpenFirePower.info") (dest @default-dest) (help "Add a missing launcher icon")))
+(if (= (exists (tackon @default-dest "OpenFirePowerOnline.info") (noreq)) 0)
+  (copyfiles (source "bin/ECS/OpenFirePowerOnline.info") (dest @default-dest) (help "Add a missing launcher icon")))
+; @BUNDLED_ASSETS@
+(copyfiles (source "Credits") (dest @default-dest) (help "Copy the credits"))
+(copyfiles (source "ThirdPartyNotices") (dest @default-dest) (help "Copy third-party licence notices"))
+(copyfiles (source "LICENSE") (dest @default-dest) (help "Copy the licence"))
+(copyfiles (source "ReadMe") (dest @default-dest) (help "Copy the ReadMe"))
+(if (= (exists (tackon @default-dest "ReadMe.info") (noreq)) 0)
+  (copyfiles (source "ReadMe.info") (dest @default-dest) (help "Add a missing ReadMe icon")))
+(if (= (exists (tackon @default-dest "replays") (noreq)) 0) (makedir (tackon @default-dest "replays")))
+(exit (cat "OpenFP is ready in " @default-dest ".\n\nOpenFirePower: local two-player game.\nOpenFirePowerOnline: menus, editor, replays and networking.\nExisting maps/music were kept; remove an individual bundled file before reinstalling to replace it."))

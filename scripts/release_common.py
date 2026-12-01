@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Release inputs, exact inventories and build records (Python 3.9+)."""
+import contextlib
+import time
 import hashlib
 import json
 import os
@@ -89,13 +91,55 @@ def redact(text):
     return re.sub(r"(?:github_pat_|gh[pousr]_|glpat-)[A-Za-z0-9_-]+", "[redacted]", text)
 
 
-def run(argv, root, env=None, capture=False, inherit=True):
+BUILD_LOG = None
+BUILD_VERBOSE = False
+
+
+@contextlib.contextmanager
+def build_log(work, verbose=False):
+    global BUILD_LOG, BUILD_VERBOSE
+    work.mkdir(parents=True, exist_ok=True)
+    path = work / "build.log"
+    require(not path.is_symlink(), "Symlinked build log")
+    previous = BUILD_LOG, BUILD_VERBOSE
+    try:
+        with path.open("w") as log:
+            BUILD_LOG, BUILD_VERBOSE = log, verbose
+            try:
+                yield
+            except BaseException:
+                log.flush()
+                atomic(work / "failed-build.log", path.read_bytes())
+                raise
+    finally:
+        BUILD_LOG, BUILD_VERBOSE = previous
+
+
+def run(argv, root, env=None, capture=False, inherit=True, input_data=None):
     require(isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv), "Commands must be argument arrays")
     merged = os.environ.copy() if inherit else {}
     merged.update(env or {})
+    if BUILD_LOG is not None and not capture:
+        require(input_data is None, "Build input streaming is unsupported")
+        started = time.monotonic()
+        print("Running " + Path(argv[0]).name + "...", flush=True)
+        try:
+            with subprocess.Popen(argv, cwd=str(root), env=merged, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                for line in iter(child.stdout.readline, b""):
+                    output = redact(line.decode("utf-8", "replace"))
+                    BUILD_LOG.write(output)
+                    BUILD_LOG.flush()
+                    if BUILD_VERBOSE:
+                        print(output, end="", flush=True)
+                code = child.wait()
+        except OSError as exc:
+            raise ReleaseError("Cannot run " + Path(argv[0]).name) from exc
+        print(Path(argv[0]).name + ": " + format(time.monotonic() - started, ".1f") + " s", flush=True)
+        require(code == 0, "Command failed: " + Path(argv[0]).name + " (" + str(code) + "); see build.log")
+        return ""
     try:
         result = subprocess.run(argv, cwd=str(root), env=merged, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, check=False)
+                                stderr=subprocess.STDOUT, check=False, input=input_data)
     except OSError as exc:
         raise ReleaseError("Cannot run " + Path(argv[0]).name) from exc
     output = redact(result.stdout.decode("utf-8", "replace"))
@@ -152,7 +196,7 @@ DEFAULT = {
     "env": {}, "target_settings": {},
     "credentials": {}, "source_branch": "",
     "macos": {"identity": "-", "notary_profile": "", "require_notarization": False},
-    "aminet": {"uploader": "", "author": "OpenFirePower contributors", "category": "game/actio"},
+    "aminet": {"uploader": "", "author": "OpenFP contributors", "category": "game/actio", "replaces": []},
 }
 TARGET_NAMES = {"macos", "windows", "amiga", "linux-x86_64", "linux-aarch64"}
 
@@ -224,8 +268,10 @@ def config(root, path=None):
     require(isinstance(data["macos"]["identity"], str) and data["macos"]["identity"] and
             isinstance(data["macos"]["notary_profile"], str) and isinstance(data["macos"]["require_notarization"], bool),
             "Invalid macOS signing policy")
-    require(not (set(data["aminet"]) - {"uploader", "author", "category"}), "Unknown Aminet setting")
+    require(not (set(data["aminet"]) - {"uploader", "author", "category", "replaces"}), "Unknown Aminet setting")
     require(data["aminet"]["category"] == "game/actio", "Aminet category for this project is game/actio")
+    from aminet_policy import validate_replaces
+    validate_replaces(data['aminet']['replaces'])
     return data
 
 
@@ -241,7 +287,7 @@ def private_file(name):
     if name == "examples/release-config.json":
         return False
     return (lower == ".env" or (lower.startswith(".env.") and not lower.endswith(".example")) or
-            lower in {"config.inc.php", "server.cfg", "release-config.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+            any(part.lower().endswith(".events") or part.lower().startswith("server-owner.ini.") for part in p.parts) or lower in {"diagnostics.json", "diagnostics.json.bak", "server-owner.ini", "config.inc.php", "server.cfg", "release-config.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
                       ".netrc", ".npmrc", ".pypirc", "credentials.json", "service-account.json", "service_account.json"} or
             p.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".mobileprovision", ".provisionprofile",
                                 ".db", ".sqlite", ".sqlite3"} or lower.endswith((".db-wal", ".db-shm")) or
@@ -342,3 +388,22 @@ def tree_hashes(folder):
                 hashes[p.relative_to(folder).as_posix()] = sha(p)
     require(hashes, "Empty ready-to-test build")
     return hashes
+
+
+def output_config(root, cfg, output):
+    """Keep assets in a dedicated ignored output, state in its release/ child."""
+    if output is None:
+        return cfg
+    p = Path(output).expanduser()
+    p = p if p.is_absolute() else root / p
+    require(not p.is_symlink() and not any(a.is_symlink() for a in p.parents), "Output must not use symlinks")
+    p = p.resolve()
+    require(p != root and p not in root.parents, "Output cannot contain the source tree")
+    if root in p.parents:
+        rel = p.relative_to(root)
+        require(len(rel.parts) >= 2 and rel.parts[0] == "outputs" and rel != Path("outputs/release"),
+                "In-tree assets must use a named outputs/ subdirectory; outputs/release is reserved")
+    for key in ("builds", "packages", "tools", "work"):
+        other = Path(cfg[key])
+        require(p != other and p not in other.parents and other not in p.parents, "Output overlaps " + key)
+    return {**cfg, "output": str(p), "work": str(p / "release")}

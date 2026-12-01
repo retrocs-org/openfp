@@ -1,15 +1,18 @@
 /* SPDX-License-Identifier: MIT
  * The map editor: conquest's capture points (P), an arena's spawn points (O), an arena (N), the
  * modes it's made for (L): placed, taken away, saved and opened again (the real editor code). */
+#include "common/editor_library.h"
+#include "common/recovery.h"
+#include "common/soundtrack.h"
+#include "core/match.h"
+#include "platform/sdl2/editor.h"
+#include "platform/sdl2/maps.h"
+#include "platform/sdl2/render.h"
+#include "platform/sdl2/ui.h"
+#include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <SDL.h>
-#include "platform/sdl2/editor.h"
-#include "core/match.h"
-#include "platform/sdl2/maps.h"
-#include "common/recovery.h"
-#include "common/soundtrack.h"
 static Game g; static Editor e; static char buf[400000];
 static void key(int k) { editor_update(&e, 0, k, -1, -1, 0, 0); }
 static void at(int x, int y, int k) { e.cx = x; e.cy = y; key(k); }
@@ -55,7 +58,7 @@ static int check_weather(void)
     for (i = 0; i < 4; i++) click(62, 55);   /* Classic -> Moon -> Winter -> Desert -> Jungle */
     ok &= e.option_world == BIOME_JUNGLE && e.option_mode == MAP_MODE_FLAG && e.option_auto_mode;
     click(62, 70); click(62, 70);           /* Any -> Clear -> Thunderstorm */
-    click(62, 160);
+    click(62, 175);
     ok &= strstr(e.msg, "MODE SET TO CAPTURE THE FLAG") != NULL;
     key(SDLK_ESCAPE);
     ok &= g.biome == BIOME_JUNGLE && g.map.mode == MAP_MODE_FLAG && g.map.has_weather && g.map.weather == WEATHER_STORM;
@@ -65,7 +68,7 @@ static int check_weather(void)
     ok &= e.option_world == BIOME_CLASSIC && e.option_mode == MAP_MODE_FLAG && e.option_weather == 0;
     click(62, 70);
     ok &= e.msel == 0 && e.option_weather == 0;
-    click(62, 160);
+    click(62, 175);
     key(SDLK_ESCAPE);
     ok &= g.biome == BIOME_CLASSIC && !g.map.has_weather && g.map.weather == WEATHER_CLEAR;
     printf("editor world and weather controls: %s\n", ok ? "ok" : "FAILED");
@@ -82,16 +85,16 @@ static int check_soundtrack(void)
     ok = e.option_music == 1 && g.map.music == 0;
     press(IN_MINE); click(62, 70);
     ok &= e.option_music == 0; /* Cancel leaves the map untouched. */
-    click(62, 100); click(62, 160); key(SDLK_ESCAPE);
+    click(62, 100); click(62, 175); key(SDLK_ESCAPE);
     ok &= g.map.music == 1;
     key(SDLK_c); /* Erasing terrain keeps the chosen soundtrack. */
     ok &= g.map.music == 1;
-    key(SDLK_ESCAPE); click(62, 70); click(62, 115); click(62, 160);
+    key(SDLK_ESCAPE); click(62, 70); click(62, 115); click(62, 175);
     click(242, 119); key(SDLK_ESCAPE); /* Resize also keeps the choice. */
     ok &= g.map.music == 1;
     key(SDLK_ESCAPE); click(62, 70); click(62, 55);
     ok &= e.option_world == BIOME_DESERT && e.option_music == 0;
-    click(62, 160); key(SDLK_ESCAPE);
+    click(62, 175); key(SDLK_ESCAPE);
     ok &= g.biome == BIOME_DESERT && g.map.music == 0;
     printf("editor soundtrack choices: %s\n", ok ? "ok" : "FAILED");
     return ok;
@@ -104,13 +107,17 @@ static int check_return_and_jump(void)
     key(SDLK_TAB);                         /* Roads, so an accidental paint would change the draft. */
     tool = e.tool;
     key(SDLK_F7);
-    ok = e.checking && e.check.errors == 2;
+    ok = e.checking && e.check.errors == 2 && e.check_overlay;
     press(IN_DOWN);
     ok &= e.check_row == 1 && map_issue_has_location(&g.map, &e.check.issues[1]);
     x = e.check.issues[1].x;
     y = e.check.issues[1].y;
+    press(IN_LEFT);                        /* Toggle route overlay without leaving the report. */
+    ok &= e.checking && !e.check_overlay;
+    press(IN_RIGHT);
+    ok &= e.checking && e.check_overlay;
     click(60, 199);
-    ok &= !e.checking && e.cx == x && e.cy == y && e.tool == tool;
+    ok &= e.check_overlay && !e.checking && e.cx == x && e.cy == y && e.tool == tool;
     view_x = e.view_x;
     view_y = e.view_y;
     editor_resume_test(&e, IN_DOWN | IN_FIRE | IN_MINE, 100, 100, left);
@@ -118,7 +125,9 @@ static int check_return_and_jump(void)
     ok &= e.cx == x && e.cy == y && e.view_x == view_x && e.view_y == view_y && e.tool == tool && !e.dirty;
     editor_update(&e, 0, 0, 100, 100, 0, 0);
     press(IN_FIRE);
-    ok &= e.dirty;
+    ok &= e.dirty &&
+          (!e.check_overlay ||
+           e.check.errors == 2); /* Old routes are discarded; a fresh empty check may complete immediately. */
     g.map.arena = 1;
     key(SDLK_F7);
     ok &= e.checking && e.check.count && !map_issue_has_location(&g.map, &e.check.issues[0]);
@@ -134,6 +143,7 @@ static int check_custom(void)
     static Game battle;
     MatchSetup setup = {0};
     int i, ok, x0, y0;
+    Base preserved[2];
     const char *saved;
     editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_CLASSIC);
     ok = g.map.size == SIZE_LARGE && g.biome == BIOME_CLASSIC && g.map.custom_bases && g.map.num_st == 0 && g.map.players == 4;
@@ -149,12 +159,14 @@ static int check_custom(void)
     key(SDLK_ESCAPE);
     click(62, 70);                          /* Options */
     click(62, 130);                         /* Classic -> Capture the Flag */
+    memcpy(preserved, g.bases, sizeof preserved);
     click(62, 115);                         /* Large -> Huge */
     click(62, 145);                         /* Huge stays at 8 */
-    click(62, 160);                         /* Apply, then confirm resize */
+    click(62, 175);                         /* Apply, then confirm resize */
     click(242, 119);
     key(SDLK_ESCAPE);
     ok &= g.map.size == SIZE_HUGE && g.map.players == 8 && g.map.mode == MAP_MODE_FLAG;
+    ok &= !memcmp(preserved, g.bases, sizeof preserved);
     for (i = 0; i < 3; i++) key(SDLK_TAB);
     x0 = e.cx; y0 = e.cy;
     key(SDLK_F6);
@@ -165,9 +177,11 @@ static int check_custom(void)
     click(140, 64);
     ok &= e.cx < x0 && e.cy < y0 && !e.overview && g.map.num_st == 0;
     click(90, 206);
-    drag_zone(84, 84, 39, 39);          /* Resize Team 1's lower corner. */
+    drag_zone(55, 55, 39, 39);          /* Resize Team 1's lower corner. */
     drag_zone(21, 21, 27, 27);          /* Move the whole area. */
     ok &= g.bases[TEAM_PLAYER].x0 == 9 && g.bases[TEAM_PLAYER].x1 < 55;
+    click(20, 52);
+    drag_zone(85, 85, 110, 110); /* Move preserved Team 2 into the expanded space. */
     key(SDLK_ESCAPE);
     click(327, 206);
     detail(42, "River Watch");
@@ -191,12 +205,12 @@ static int check_custom(void)
     key(SDLK_ESCAPE);
     click(62, 70);
     click(62, 130);                         /* Flag -> Conquest */
-    click(62, 160);
+    click(62, 175);
     ok &= g.map.mode == MAP_MODE_FLAG;      /* Existing flag blocks the mode change */
     key(SDLK_ESCAPE); key(SDLK_ESCAPE);
     key(SDLK_DELETE);
     key(SDLK_ESCAPE);
-    click(62, 70); click(62, 130); click(62, 160); key(SDLK_ESCAPE);
+    click(62, 70); click(62, 130); click(62, 175); key(SDLK_ESCAPE);
     ok &= g.map.mode == MAP_MODE_CONQUEST;
     for (i = 0; i < 16; i++) key(SDLK_e);    /* MG nest (no flag tool in Conquest) */
     e.cx = 76; e.cy = 76; press(IN_FIRE);
@@ -254,7 +268,9 @@ static int check_surfaces(void)
     g.biome=BIOME_WINTER;g.map.mode=MAP_MODE_FLAG;
     click(366,35);click(366,35);click(366,35);click(366,35); /* return to Ground */
     key(SDLK_PAGEDOWN);e.cx=40;e.cy=40;press(IN_FIRE);ok &= g.map.type[40][40]==TILE_WATER;
-    key(SDLK_PAGEDOWN);e.cx=41;e.cy=40;press(IN_FIRE);ok &= g.map.type[40][41]==TILE_ICE;
+    key(SDLK_PAGEDOWN);e.cx=44;e.cy=44;press(IN_FIRE);ok &= g.map.type[44][44]==TILE_SHALLOW;
+    key(SDLK_PAGEDOWN);key(SDLK_PAGEDOWN);   /* (past the Shore brush) */
+    e.cx=41;e.cy=40;press(IN_FIRE);ok &= g.map.type[40][41]==TILE_ICE;
     g.biome=BIOME_MOON;
     click(366,35);click(366,35);click(366,35);click(366,35);
     key(SDLK_PAGEDOWN);e.cx=42;e.cy=40;press(IN_FIRE);ok &= g.map.type[40][42]==TILE_CRATER;
@@ -264,8 +280,882 @@ static int check_surfaces(void)
     printf("World-filtered editor surfaces: %s\n",ok?"ok":"FAILED");return ok;
 }
 
+static void editor_shot(const char *name) {
+    const char *directory = getenv("OFP_EDITOR_SHOTS");
+    if (!directory)
+        return;
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO))
+        exit(2);
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 384, 216, 32, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
+    if (!renderer)
+        exit(2);
+    Theme theme = {0};
+    Style styles[STYLE_MAX] = {{0}};
+    if (theme_load(renderer, &theme, "default"))
+        exit(2);
+    int n = styles_load(renderer, styles, STYLE_MAX), selected = 0;
+    if (!n)
+        exit(2);
+    for (int i = 0; i < n; i++)
+        if (styles[i].biome == g.biome) {
+            selected = i;
+            break;
+        }
+    if (render_init(renderer) || ui_init(renderer))
+        exit(2);
+    ui_set_theme(&theme);
+    ui_set_logical(renderer, 384, 216, 0);
+    Tank saved_camera = g.tanks[0];
+    g.tanks[0].x = g.tanks[0].prev_x = FX(e.cx * TILE_SIZE + 8);
+    g.tanks[0].y = g.tanks[0].prev_y = FX(e.cy * TILE_SIZE + 8);
+    editor_draw(renderer, &theme, &styles[selected], &e);
+    g.tanks[0] = saved_camera;
+    SDL_RenderPresent(renderer);
+    char path[1200];
+    snprintf(path, sizeof path, "%s/%s.bmp", directory, name);
+    if (SDL_SaveBMP(surface, path))
+        exit(2);
+    ui_shutdown();
+    render_shutdown();
+    styles_free(styles, n);
+    theme_free(&theme);
+    SDL_DestroyRenderer(renderer);
+    SDL_FreeSurface(surface);
+}
+
+static int check_editing_tools(void) {
+    int ok = 1;
+    static Map before;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_DESERT);
+    key(SDLK_ESCAPE);
+    click(62, 130);
+    click(62, 145);
+    click(62, 55);
+    click(242, 119);
+    ok &= !e.menu && g.map.custom_bases && g.map.mode == MAP_MODE_FLAG &&
+          map_custom_count(&g.map, 0, ST_GARAGE) == 2 && map_custom_count(&g.map, 1, ST_GARAGE) == 2;
+    key(SDLK_u);
+    ok &= !g.map.num_st && !e.dirty;
+    key(SDLK_r);
+    ok &= map_custom_count(&g.map, 0, ST_GARAGE) == 2;
+    key(SDLK_TAB);
+    e.cx = 60;
+    e.cy = 45;
+    editor_update(&e, IN_FIRE, 0, -1, -1, 0, 0);
+    e.cx = 61;
+    editor_update(&e, IN_FIRE, 0, -1, -1, 0, 0);
+    editor_update(&e, 0, 0, -1, -1, 0, 0);
+    ok &= g.map.type[45][60] == TILE_ROAD && g.map.type[45][61] == TILE_ROAD;
+    key(SDLK_u);
+    ok &= g.map.type[45][60] == TILE_SAND && g.map.type[45][61] == TILE_SAND;
+    key(SDLK_r);
+    at(60, 45, SDLK_m);
+    at(61, 46, SDLK_m);
+    key(SDLK_v);
+    ok &= e.paste;
+    e.cx = 0;
+    e.cy = 40;
+    key(0);
+    before = g.map;
+    key(SDLK_RETURN);
+    ok &= e.paste && !memcmp(&before, &g.map, sizeof before);
+    e.cx = 70;
+    e.cy = 50;
+    key(0);
+    editor_shot("paste-preview");
+    key(SDLK_RETURN);
+    ok &= !e.paste && g.map.type[50][70] == TILE_ROAD;
+    key(SDLK_u);
+    ok &= g.map.type[50][70] == TILE_SAND;
+    key(SDLK_ESCAPE);
+    click(62, 130);
+    click(62, 130);
+    key(SDLK_ESCAPE);
+    key(SDLK_ESCAPE);
+    ok &= e.symmetry == 1 && !e.menu;
+    e.cx = 20;
+    e.cy = 45;
+    press(IN_FIRE);
+    ok &= g.map.type[45][20] == TILE_ROAD && g.map.type[45][g.map.w - 21] == TILE_ROAD;
+    key(SDLK_u);
+    ok &= g.map.type[45][20] == TILE_SAND && g.map.type[45][g.map.w - 21] == TILE_SAND;
+    key(SDLK_ESCAPE);
+    click(62, 145);
+    editor_shot("bot-tests");
+    ok &= e.bot_open;
+    before = g.map;
+    press(IN_FIRE);
+    key(0);
+    key(0);
+    press(IN_DOWN);
+    press(IN_DOWN);
+    press(IN_DOWN);
+    press(IN_FIRE);
+    key(SDLK_ESCAPE);
+    ok &= !e.bot_open && !memcmp(&before, &g.map, sizeof before);
+    printf(
+        "editing tools: template, stroke undo, atomic preview, symmetry and cancellable snapshot test: %s\n",
+        ok ? "ok" : "FAILED");
+    return ok;
+}
+
+static void more_tools(int row) {
+    key(SDLK_ESCAPE);
+    click(62, 130);
+    click(62, 160);
+    click(62, 55 + row * 15);
+}
+static void start_shape(int kind) {
+    key(SDLK_ESCAPE);
+    click(62, 130);
+    click(62, 160);
+    click(62, 145);
+    click(62, 55 + kind * 15);
+}
+static int new_tools_test(void) {
+    int ok = 1;
+    char error[64];
+    static Map before;
+    g.biome = BIOME_DESERT;
+    ok &= !map_edit_template(&g, MAP_MODE_CONQUEST, 4, SIZE_LARGE, error);
+    map_place_structure(&g.map, ST_BUNKER, 55, 55, TEAM_ENEMY);
+    ok &= mapfile_save(&g.map, g.bases, BIOME_DESERT, "Editor Tools", buf, sizeof buf) > 0;
+    editor_open(&e, &g, buf, NULL, 0, 77, BIOME_DESERT);
+    key(SDLK_TAB);
+    e.cx = 45;
+    e.cy = 45;
+    start_shape(0);
+    ok &= e.shape_stage == 1;
+    e.cx = 45;
+    e.cy = 45;
+    press(IN_FIRE);
+    e.cx = 50;
+    key(0);
+    editor_shot("shape-line");
+    press(IN_FIRE);
+    ok &= !e.shape_stage && g.map.type[45][48] == TILE_ROAD;
+    key(SDLK_u);
+    ok &= g.map.type[45][48] == TILE_SAND;
+    key(SDLK_r);
+    e.cx = 45;
+    e.cy = 50;
+    start_shape(1);
+    e.cx = 45;
+    e.cy = 50;
+    press(IN_FIRE);
+    e.cx = 50;
+    e.cy = 54;
+    key(0);
+    press(IN_FIRE);
+    ok &= g.map.type[50][48] == TILE_ROAD && g.map.type[52][48] == TILE_SAND;
+    key(SDLK_u);
+    ok &= g.map.type[50][48] == TILE_SAND;
+    e.cx = 70;
+    e.cy = 50;
+    start_shape(2);
+    e.cx = 70;
+    e.cy = 50;
+    press(IN_FIRE);
+    e.cx = 74;
+    key(0);
+    press(IN_FIRE);
+    ok &= g.map.type[50][74] == TILE_ROAD && g.map.type[46][70] == TILE_ROAD;
+    key(SDLK_u);
+    at(55, 55, SDLK_m);
+    at(56, 56, SDLK_m);
+    more_tools(2);
+    ok &= e.paste && e.paste_move;
+    e.cx = 60;
+    e.cy = 55;
+    key(0);
+    before = g.map;
+    editor_shot("building-move-preview");
+    key(SDLK_ESCAPE);
+    ok &= !e.paste && !memcmp(&before, &g.map, sizeof before);
+    more_tools(2);
+    e.cx = 60;
+    e.cy = 55;
+    key(0);
+    press(IN_FIRE);
+    ok &= !g.map.sid[55][55] && g.map.sid[55][60];
+    key(SDLK_u);
+    ok &= g.map.sid[55][55] && !g.map.sid[55][60];
+    at(55, 55, SDLK_m);
+    at(56, 56, SDLK_m);
+    more_tools(3);
+    e.cx = 60;
+    e.cy = 55;
+    key(0);
+    press(IN_FIRE);
+    ok &= g.map.sid[55][55] && g.map.sid[55][60];
+    key(SDLK_u);
+    at(55, 55, SDLK_m);
+    at(56, 56, SDLK_m);
+    more_tools(1);
+    ok &= e.paste && !g.map.sid[55][55];
+    press(IN_MINE);
+    key(SDLK_u);
+    ok &= g.map.sid[55][55];
+    at(55, 55, SDLK_m);
+    at(56, 56, SDLK_m);
+    more_tools(4);
+    ok &= !g.map.sid[55][55];
+    key(SDLK_u);
+    at(45, 45, SDLK_m);
+    at(50, 45, SDLK_m);
+    key(SDLK_e);
+    more_tools(5);
+    ok &= g.map.type[45][48] == TILE_RUBBLE;
+    key(SDLK_u);
+    ok &= g.map.type[45][48] == TILE_ROAD;
+    key(SDLK_ESCAPE);
+    click(62, 70);
+    click(62, 115);
+    click(62, 175);
+    editor_shot("resize-expand");
+    click(242, 119);
+    key(SDLK_ESCAPE);
+    ok &= g.map.size == SIZE_HUGE && g.map.sid[55][55] && g.map.type[45][48] == TILE_ROAD;
+    key(SDLK_ESCAPE);
+    click(62, 70);
+    click(62, 115);
+    click(62, 175);
+    editor_shot("resize-crop");
+    before = g.map;
+    click(242, 119);
+    ok &= e.confirm && !memcmp(&before, &g.map, sizeof before);
+    key(SDLK_ESCAPE);
+    key(SDLK_ESCAPE);
+    key(SDLK_ESCAPE);
+    key(SDLK_u);
+    ok &= g.map.size == SIZE_LARGE;
+    ok &= !editor_save(&e);
+    key(SDLK_ESCAPE);
+    click(62, 145);
+    press(IN_FIRE);
+    for (int i = 0; i < 5000; i++)
+        key(0);
+    for (int i = 0; i < 4; i++)
+        press(IN_DOWN);
+    press(IN_FIRE);
+    press(IN_DOWN);
+    press(IN_DOWN);
+    press(IN_FIRE);
+    ok &= strstr(e.msg, "BASELINE A KEPT") != NULL;
+    e.bot_row = 0;
+    press(IN_FIRE);
+    ok &= e.heatmap && !e.heat_stale;
+    editor_shot("compare-baseline");
+    key(SDLK_ESCAPE);
+    key(SDLK_ESCAPE);
+    key(SDLK_TAB);
+    e.cx = 70;
+    e.cy = 50;
+    press(IN_FIRE);
+    ok &= e.dirty && e.heat_stale;
+    ok &= !editor_save(&e);
+    key(SDLK_ESCAPE);
+    click(62, 145);
+    press(IN_FIRE);
+    for (int i = 0; i < 5000; i++)
+        key(0);
+    for (int i = 0; i < 4; i++)
+        press(IN_DOWN);
+    press(IN_FIRE);
+    editor_shot("compare-results");
+    e.bot_row = 3;
+    press(IN_FIRE);
+    ok &= strstr(e.msg, "REPORT SAVED") != NULL;
+    key(SDLK_ESCAPE);
+    key(SDLK_ESCAPE);
+    printf("new editor tools: visual shapes, atomic selection operations, resize preservation and paired "
+           "saved comparisons: %s\n",
+           ok ? "ok" : "FAILED");
+    return ok;
+}
+static void file_choice(int row) {
+    key(SDLK_ESCAPE);
+    click(62, 55);
+    click(62, 55 + 15 * row);
+}
+static void library_name(const char *name) {
+    while (e.library_name[0])
+        key(SDLK_BACKSPACE);
+    editor_text(&e, name);
+    press(IN_FIRE);
+}
+#define EDITOR_CHECK(expr)                                                                                   \
+    do {                                                                                                     \
+        if (!(expr)) {                                                                                       \
+            fprintf(stderr, "editor library check failed at line %d: %s\n", __LINE__, #expr);                \
+            ok = 0;                                                                                          \
+        }                                                                                                    \
+    } while (0)
+static int library_and_navigation_test(void) {
+    int ok = 1;
+    EditorLibraryEntry entries[EDITOR_LIBRARY_MAX];
+    for (int kind = 1; kind <= 2; kind++) {
+        int n = editor_library_list(maps_editor_dir(), kind, entries);
+        for (int i = 0; i < n; i++)
+            editor_library_delete(maps_editor_dir(), &entries[i]);
+    }
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_DESERT);
+    key(SDLK_TAB);
+    start_shape(3);
+    e.cx = 70;
+    e.cy = 60;
+    press(IN_FIRE);
+    e.cx = 74;
+    e.cy = 64;
+    key(0);
+    editor_shot("filled-rectangle");
+    press(IN_FIRE);
+    EDITOR_CHECK(g.map.type[62][72] == TILE_ROAD);
+    key(SDLK_u);
+    EDITOR_CHECK(g.map.type[62][72] == TILE_SAND);
+    key(SDLK_r);
+    e.cx = 72;
+    e.cy = 62;
+    key(SDLK_i);
+    EDITOR_CHECK(e.tool == 1);
+    map_place_structure(&g.map, ST_BUNKER, 55, 55, TEAM_ENEMY);
+    e.cx = 55;
+    e.cy = 55;
+    key(SDLK_i);
+    EDITOR_CHECK(e.tool != 1 && e.category == 3);
+    at(55, 55, SDLK_m);
+    at(56, 56, SDLK_m);
+    file_choice(5);
+    EDITOR_CHECK(e.library == EDITOR_PREFAB);
+    press(IN_LEFT);
+    EDITOR_CHECK(e.naming == 1);
+    library_name("Bridge guard");
+    EDITOR_CHECK(!e.naming && e.library_count == 1);
+    editor_shot("prefab-library");
+    key(SDLK_ESCAPE);
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_DESERT);
+    file_choice(5);
+    press(IN_FIRE);
+    EDITOR_CHECK(e.paste && !e.library);
+    e.cx = 70;
+    e.cy = 70;
+    press(IN_FIRE);
+    EDITOR_CHECK(g.map.sid[70][70] != 0);
+    key(SDLK_u);
+    EDITOR_CHECK(!g.map.sid[70][70]);
+
+    g.map.type[80][80] = TILE_ROAD;
+    file_choice(4);
+    EDITOR_CHECK(e.library == EDITOR_VERSION);
+    press(IN_LEFT);
+    library_name("Before river");
+    EDITOR_CHECK(e.library_count == 1);
+    editor_shot("named-versions");
+    key(SDLK_ESCAPE);
+    at(80, 80, SDLK_DELETE);
+    file_choice(4);
+    press(IN_FIRE);
+    EDITOR_CHECK(e.library_confirm == 2);
+    press(IN_LEFT);
+    press(IN_FIRE);
+    EDITOR_CHECK(!e.library && e.dirty && !e.path[0] && g.map.type[80][80] == TILE_ROAD);
+    file_choice(2);
+    EDITOR_CHECK(e.naming == 3);
+    library_name("Independent map");
+    char original[1024], copy[1024], sidecar[1100];
+    snprintf(original, sizeof original, "%s", e.path);
+    EDITOR_CHECK(e.user && !e.dirty);
+    snprintf(sidecar, sizeof sidecar, "%s.origin", original);
+    maps_write(sidecar, "original identity");
+    snprintf(sidecar, sizeof sidecar, "%s.private", original);
+    maps_write(sidecar, "private identity");
+    file_choice(2);
+    library_name("Independent map");
+    snprintf(copy, sizeof copy, "%s", e.path);
+    EDITOR_CHECK(strcmp(copy, original) != 0);
+    snprintf(sidecar, sizeof sidecar, "%s.origin", copy);
+    FILE *f = fopen(sidecar, "rb");
+    EDITOR_CHECK(!f);
+    if (f)
+        fclose(f);
+    snprintf(sidecar, sizeof sidecar, "%s.private", copy);
+    f = fopen(sidecar, "rb");
+    EDITOR_CHECK(!f);
+    if (f)
+        fclose(f);
+    snprintf(sidecar, sizeof sidecar, "%s.origin", original);
+    char *identity = maps_read(sidecar);
+    EDITOR_CHECK(identity && !strcmp(identity, "original identity"));
+    free(identity);
+    remove(sidecar);
+    snprintf(sidecar, sizeof sidecar, "%s.private", original);
+    remove(sidecar);
+    file_choice(2);
+    while (e.library_name[0])
+        key(SDLK_BACKSPACE);
+    press(IN_FIRE);
+    EDITOR_CHECK(e.naming == 3 && !strcmp(e.path, copy));
+    key(SDLK_ESCAPE);
+    file_choice(3);
+    EDITOR_CHECK(e.library == 3 && e.library_count >= 2);
+    editor_shot("recent-maps");
+    key(SDLK_ESCAPE);
+    /* Same centre tile must be hit at every zoom; navigation must not paint. */
+    key(SDLK_EQUALS);
+    EDITOR_CHECK(e.zoom == 2);
+    key(SDLK_h);
+    EDITOR_CHECK(e.grid);
+    editor_update(&e, 0, 0, 145, 99, 0, 0);
+    int x = e.cx, y = e.cy;
+    editor_shot("zoom-200-grid");
+    key(SDLK_MINUS);
+    EDITOR_CHECK(e.zoom == 0);
+    editor_update(&e, 0, 0, 144, 99, 0, 0);
+    EDITOR_CHECK(abs(e.cx - x) <= 1 && abs(e.cy - y) <= 1);
+    key(SDLK_MINUS);
+    EDITOR_CHECK(e.zoom == 1);
+    editor_shot("zoom-50-grid");
+    int count = g.map.num_st, tool = e.tool;
+    click(330, 177);
+    EDITOR_CHECK(g.map.num_st == count && e.tool == tool && e.cx == (330 - 314) * g.map.w / 40 &&
+                 e.cy == (177 - 155) * g.map.h / 40);
+    key(SDLK_EQUALS);
+    EDITOR_CHECK(e.zoom == 0);
+    remove(copy);
+    remove(original);
+    for (int kind = 1; kind <= 2; kind++) {
+        int n = editor_library_list(maps_editor_dir(), kind, entries);
+        for (int i = 0; i < n; i++)
+            editor_library_delete(maps_editor_dir(), &entries[i]);
+    }
+    printf("editor prefabs, versions, separate copies, recent maps, filled tools and zoom: %s\n",
+           ok ? "ok" : "FAILED");
+    return ok;
+}
+
+#undef EDITOR_CHECK
+
+static int inspector_test(void) {
+    int ok = 1;
+    char error[64];
+    static Map before;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_DESERT);
+    ok &= !map_edit_template(&g, MAP_MODE_FLAG, 4, SIZE_LARGE, error);
+    MapObjectInfo info;
+    int garage = map_object_at(&g.map, 7, 8);
+    e.cx = 8;
+    e.cy = 9;
+    before = g.map;
+    key(SDLK_F3);
+    ok &= e.inspector && e.inspect_index == garage;
+    editor_shot("inspector-garage");
+    /* All edit shortcuts and painting gestures are read-only in this view. */
+    key(SDLK_DELETE);
+    key(SDLK_g);
+    key(SDLK_c);
+    key(SDLK_b);
+    key(SDLK_k);
+    key(SDLK_p);
+    key(SDLK_u);
+    press(IN_FIRE);
+    press(IN_RIGHT);
+    press(IN_FIRE);
+    editor_update(&e, 0, 0, 145, 99, SDL_BUTTON(SDL_BUTTON_LEFT), 0);
+    editor_update(&e, 0, 0, 150, 105, SDL_BUTTON(SDL_BUTTON_LEFT), 0);
+    editor_update(&e, 0, 0, 150, 105, 0, 0);
+    editor_update(&e, 0, 0, 145, 99, SDL_BUTTON(SDL_BUTTON_RIGHT), 0);
+    editor_update(&e, 0, 0, 145, 99, 0, 0);
+    ok &= !memcmp(&before, &g.map, sizeof before) && !e.dirty;
+    press(IN_MINE);
+    ok &= !e.inspector && !memcmp(&before, &g.map, sizeof before);
+    /* Menu entry works with a controller; selecting a drivable floor identifies the full building. */
+    e.cx = 8;
+    e.cy = 9;
+    key(SDLK_ESCAPE);
+    click(62, 130);
+    click(62, 160);
+    click(62, 160);
+    ok &= e.inspector && e.inspect_index == garage && e.cx == 8 && e.cy == 9;
+    map_set(&g.map, 8, 11, TILE_WALL);
+    before = g.map;
+    key(0);
+    ok &= map_object_inspect(&g.map, garage, &info) && info.exit_blocked;
+    editor_shot("inspector-blocked-exit");
+    key(SDLK_EQUALS);
+    ok &= e.zoom == 2;
+    editor_shot("inspector-200");
+    key(SDLK_MINUS);
+    key(SDLK_MINUS);
+    ok &= e.zoom == 1;
+    editor_shot("inspector-50");
+    ok &= !memcmp(&before, &g.map, sizeof before);
+    /* Renderer and hit test share the zoom camera, even when selecting another building. */
+    int gun = map_place_structure(&g.map, ST_T_ROCKET, 55, 55, TEAM_INDEPENDENT);
+    e.cx = 55;
+    e.cy = 55;
+    editor_scroll(&e, 0, 0);
+    press(IN_FIRE);
+    ok &= e.inspect_index == gun;
+    editor_shot("inspector-rocket");
+    int mx = 145, my = 99;
+    click(mx, my);
+    ok &= e.inspect_index == gun;
+    int tool = e.tool;
+    click(330, 177);
+    ok &= e.tool == tool && e.inspector;
+    press(IN_FIRE);
+    ok &= e.inspect_index == map_object_at(&g.map, e.cx, e.cy);
+    key(SDLK_F3);
+    ok &= !e.inspector;
+    e.cx = 45;
+    e.cy = 45;
+    key(SDLK_F3);
+    press(IN_FIRE);
+    ok &= e.inspect_index == -1;
+    editor_shot("inspector-empty");
+    key(SDLK_ESCAPE);
+    ok &= !e.inspector;
+    before = g.map;
+    key(ED_KEY_MENU);
+    for (int i = 0; i < 5; i++)
+        press(IN_DOWN);
+    press(IN_FIRE);
+    for (int i = 0; i < 7; i++)
+        press(IN_DOWN);
+    press(IN_FIRE);
+    for (int i = 0; i < 7; i++)
+        press(IN_DOWN);
+    press(IN_FIRE);
+    ok &= e.inspector;
+    press(IN_MINE);
+    ok &= !e.inspector && !memcmp(&before, &g.map, sizeof before);
+    printf("editor object inspector: selection, readonly controls, exit markers and all zoom levels: %s\n",
+           ok ? "ok" : "FAILED");
+    return ok;
+}
+/* Menu rows are 15 px apart from y 52; these click a row's middle. */
+#define MENU_X_FOR_TEST 42
+static int row_y(int row) { return 52 + row * 15 + 5; }
+static void menu_path(const int *rows, int n) { key(SDLK_ESCAPE); for (int i = 0; i < n; i++) click(62, row_y(rows[i])); }
+static int feature_round_test(void)
+{
+    int ok = 1, x, y;
+    editor_open(&e, &g, NULL, NULL, 0, 91, BIOME_CLASSIC);
+    /* Fill: F and the Draw Shapes menu both use the shared, bounded fill; one undo step each */
+    for (y = 40; y <= 50; y++)
+        for (x = 50; x <= 60; x++) map_set(&g.map, x, y, (x == 50 || y == 40 || x == 60 || y == 50) ? TILE_WALL : TILE_SAND);
+    map_set(&g.map, 70, 70, TILE_ROAD);
+    at(70, 70, SDLK_i);                                  /* eyedropper: the road tool */
+    at(55, 45, SDLK_f);
+    ok &= g.map.type[45][55] == TILE_ROAD && g.map.type[41][51] == TILE_ROAD && g.map.type[45][50] == TILE_WALL &&
+          strstr(e.msg, "FILLED 81") != NULL;
+    key(SDLK_u);
+    ok &= g.map.type[45][55] == TILE_SAND && g.map.type[41][51] == TILE_SAND;
+    { static const int fill_rows[] = {5, 7, 6, 5}; menu_path(fill_rows, 4); }   /* Tools > More > Shapes > Fill Area */
+    ok &= !e.menu && e.shape_stage == 3;
+    e.cx = 52; e.cy = 42; key(0);                        /* the live preview: the pocket, valid */
+    ok &= e.shape_valid == 1;
+    press(IN_FIRE);
+    ok &= g.map.type[48][58] == TILE_ROAD && e.shape_stage == 0;
+    printf("editor fill (F key, menu, preview, undo): %s\n", ok ? "ok" : "FAILED");
+    /* Turret coverage: Canvas View cycles off / camp tanks / fortress tanks */
+    {
+        int before = ok;
+        for (y = 60; y < 70; y++) for (x = 20; x < 40; x++) map_set(&g.map, x, y, TILE_SAND);
+        map_place_structure(&g.map, ST_T_CANNON, 25, 64, TEAM_ENEMY);
+        static const int view_rows[] = {5, 7, 6, 7, 3};  /* ... > Shapes > Canvas View > Turret Coverage */
+        menu_path(view_rows, 5);
+        key(0);
+        ok &= e.coverage == 1 && strstr(e.msg, "REACH CAMP TANKS") != NULL;
+        click(62, row_y(3));
+        key(0);
+        ok &= e.coverage == 2 && strstr(e.msg, "REACH FORTRESS TANKS") != NULL;
+        click(62, row_y(3));
+        ok &= e.coverage == 0;
+        key(SDLK_ESCAPE); key(SDLK_ESCAPE);
+        printf("editor turret coverage overlay: %s\n", ok == before ? "ok" : "FAILED");
+    }
+    /* Test & Validate: your side, bots with and against you, their level; fitted to the map */
+    {
+        int before = ok;
+        MatchSetup ms;
+        const char *text;
+        static const int test_rows[] = {3};
+        game_init(&g, 77, BIOME_DESERT);                 /* (a playable map: camps with their garages) */
+        mapfile_save(&g.map, g.bases, BIOME_DESERT, "Test options", buf, sizeof buf);
+        editor_open(&e, &g, buf, NULL, 0, 77, BIOME_DESERT);
+        menu_path(test_rows, 1);
+        ok &= e.menu != 0;
+        click(62, row_y(2));                             /* play as: fortress */
+        click(62, row_y(3)); click(62, row_y(3));        /* bots with you: 2 */
+        click(62, row_y(4));                             /* bots against you: 2 */
+        click(62, row_y(5));                             /* level: normal -> hard */
+        text = editor_test_map(&e);
+        ok &= text && editor_test_setup(&e, text, &ms) == 0;
+        ok &= ms.players == 5 && ms.team[0] == TEAM_ENEMY && !ms.bot[0] && ms.bot[1] == AI_HARD &&
+              ms.team[1] == TEAM_ENEMY && ms.team[2] == TEAM_ENEMY && ms.team[3] == TEAM_PLAYER && ms.team[4] == TEAM_PLAYER;
+        for (int k = 0; k < 5; k++) click(62, row_y(3));   /* 7 with you: more than the fortress's garages hold */
+        text = editor_test_map(&e);
+        ok &= text && editor_test_setup(&e, text, &ms) == 0;
+        {
+            int mine = 0, room[2];
+            for (int k = 0; k < ms.players; k++) mine += ms.team[k] == TEAM_ENEMY;
+            match_room_sides(&ms, text, room);
+            ok &= mine == room[TEAM_ENEMY] && ms.players == mine + 2;
+        }
+        click(62, row_y(2));                             /* back to the defaults: camp, 0 with, 1 against, normal */
+        click(62, row_y(3));
+        for (int k = 0; k < 7; k++) click(62, row_y(4));
+        click(62, row_y(5)); click(62, row_y(5));
+        text = editor_test_map(&e);
+        ok &= text && editor_test_setup(&e, text, &ms) == 0 && ms.players == 2 && ms.team[0] == TEAM_PLAYER &&
+              ms.team[1] == TEAM_ENEMY && ms.bot[1] == AI_NORMAL;
+        ok &= click(62, row_y(1)) == ED_PLAY_HERE;       /* test from the cursor, from this menu */
+        printf("editor test-run options: %s\n", ok == before ? "ok" : "FAILED");
+    }
+    /* Random map: amounts and symmetry; the same seed and settings rebuild the same map */
+    {
+        int before = ok, water = 0, k;
+        uint32_t seed;
+        static Map first;
+        static const int random_rows[] = {0, 6};         /* File > Random Map */
+        editor_open(&e, &g, NULL, NULL, 0, 5, BIOME_JUNGLE);
+        menu_path(random_rows, 2);
+        for (k = 0; k < 13; k++) click(62, row_y(2));    /* water 100% -> 200% -> 25% + shores ... 200% + shores -> 0% */
+        click(62, row_y(7));                             /* symmetry on */
+        click(62, row_y(0));                             /* generate (a clean map: no question) */
+        for (y = 0; y < g.map.h; y++) for (x = 0; x < g.map.w; x++) water += g.map.type[y][x] == TILE_WATER;
+        ok &= water == 0 && strstr(e.msg, "RANDOM MAP, SEED") != NULL && e.dirty;
+        {
+            int mirrored = 1;
+            for (y = 40; y < 60; y++)
+                for (x = 40; x < 60; x++) {
+                    int t = g.map.type[y][x], u = g.map.type[g.map.h - 1 - y][g.map.w - 1 - x];
+                    if (t != u && t != TILE_BUILDING && u != TILE_BUILDING && t != TILE_FLOOR && u != TILE_FLOOR) mirrored = 0;
+                }
+            ok &= mirrored;
+        }
+        seed = e.seed;
+        first = g.map;
+        ok &= !e.menu;                                   /* (the new map in view) */
+        key(SDLK_g);                                     /* edited: G asks first */
+        ok &= e.confirm == SDLK_g;
+        click(MENU_X_FOR_TEST + 200, 120);               /* CONTINUE */
+        ok &= e.seed != seed && memcmp(&first, &g.map, sizeof first);
+        menu_path(random_rows, 2);
+        e.seed = seed;
+        click(62, row_y(1));                             /* the seed: build it (edited: confirm first) */
+        ok &= e.confirm != 0;
+        click(MENU_X_FOR_TEST + 200, 120);               /* CONTINUE */
+        ok &= e.seed == seed && !memcmp(&first, &g.map, sizeof first);
+        for (k = 0; k < 4; k++) click(62, row_y(2));     /* back to the defaults: 100%, no symmetry */
+        click(62, row_y(7));
+        key(SDLK_ESCAPE); key(SDLK_ESCAPE);
+        printf("editor random map controls (amounts, symmetry, seed rebuild): %s\n", ok == before ? "ok" : "FAILED");
+    }
+    /* Triggers: add one, draw its zone, change what and when, pick a place, type a message, save, undo, delete */
+    {
+        int before = ok, k;
+        static const int trig_rows[] = {4};
+        game_init(&g, 77, BIOME_DESERT);
+        mapfile_save(&g.map, g.bases, BIOME_DESERT, "Events", buf, sizeof buf);
+        editor_open(&e, &g, buf, NULL, 0, 77, BIOME_DESERT);
+        menu_path(trig_rows, 1);                         /* the main menu's TRIGGERS */
+        ok &= e.trig_open == 1 && !e.menu;
+        click(50, 140);                                  /* ADD A TRIGGER: a message after 10 s, then its page */
+        ok &= g.map.num_triggers == 1 && e.trig_open == 2 && g.map.triggers[0].cond == TRIG_TIME &&
+              g.map.triggers[0].cval == 10 && g.map.triggers[0].act == TRIGA_MESSAGE;
+        press(IN_RIGHT);                                 /* WHEN: a side enters a zone (zone 1, not drawn yet) */
+        {
+            char text[40]; int tx, ty;
+            ok &= g.map.triggers[0].cond == TRIG_ENTER && g.map.triggers[0].cval == 1 &&
+                  map_trigger_problem(&g.map, g.biome, 0, text, &tx, &ty) && strstr(text, "ZONE ISN'T SET");
+        }
+        press(IN_MINE);                                  /* back to the list, then ZONES */
+        click(50, 152);
+        ok &= e.trig_open == 3;
+        click(50, 40);                                   /* zone 1: draw it */
+        ok &= e.trig_pick == 2 && !e.trig_open;
+        e.cx = 30; e.cy = 30; press(IN_FIRE);
+        ok &= e.trig_pick == 3;
+        e.cx = 35; e.cy = 34; press(IN_FIRE);
+        ok &= !e.trig_pick && e.trig_open == 3 && g.map.zones[0].used && g.map.zones[0].x == 30 && g.map.zones[0].y == 30 &&
+              g.map.zones[0].w == 6 && g.map.zones[0].h == 5;
+        click(50, 52);                                   /* zone 2: start, then cancel with Esc */
+        ok &= e.trig_pick == 2;
+        key(SDLK_ESCAPE);
+        ok &= !e.trig_pick && e.trig_open == 3 && !g.map.zones[1].used;
+        press(IN_MINE);
+        click(50, 40);                                   /* trigger 1 again: build, at a picked place */
+        ok &= e.trig_open == 2;
+        click(50, 36 + 4 * 14 + 3);                      /* DO: message -> destroy (Fire steps forward) */
+        click(50, 36 + 4 * 14 + 3); click(50, 36 + 4 * 14 + 3);   /* -> destroy zone -> build */
+        ok &= g.map.triggers[0].act == TRIGA_BUILD && g.map.triggers[0].aval == ST_T_CANNON;
+        click(50, 36 + 7 * 14 + 3);                      /* AT: pick it on the map */
+        ok &= e.trig_pick == 1 && !e.trig_open;
+        e.cx = 40; e.cy = 41; press(IN_FIRE);
+        ok &= e.trig_open == 2 && g.map.triggers[0].ax == 40 && g.map.triggers[0].ay == 41;
+        /* a second trigger: a message, typed */
+        press(IN_MINE);
+        click(50, 140);                                  /* ADD again (the action rows stay put below the list) */
+        ok &= g.map.num_triggers == 2 && e.trig_open == 2 && e.trig_edit == 1;
+        click(50, 36 + 6 * 14 + 3);                      /* TEXT */
+        ok &= e.trig_text_edit;
+        for (k = 0; k < 40; k++) key(SDLK_BACKSPACE);
+        editor_text(&e, "Bridge is out!");
+        key(SDLK_RETURN);
+        ok &= !e.trig_text_edit && !strcmp(g.map.triggers[1].text, "Bridge is out!");
+        press(IN_MINE); press(IN_MINE);                  /* back to the list, closed */
+        ok &= !e.trig_open;
+        if (editor_save(&e) != 0) ok = 0;
+        else {
+            FILE *f = fopen(e.path, "rb");
+            size_t n2 = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
+            if (f) fclose(f);
+            buf[n2] = 0;
+            ok &= strstr(buf, "\nzone=1 30 30 6 5\n") && strstr(buf, "\ntrigger=enter 1 any -> build cannon fortress 40 41\n") &&
+                  strstr(buf, "\ntrigger=time 10 -> message any Bridge is out!\n");
+            remove(e.path);
+        }
+        key(SDLK_u);                                     /* undo: the message as it was */
+        ok &= strcmp(g.map.triggers[1].text, "Bridge is out!") != 0;
+        key(SDLK_r);
+        menu_path(trig_rows, 1);
+        key(SDLK_DELETE);                                /* the first trigger, removed */
+        ok &= g.map.num_triggers == 1 && g.map.triggers[0].act == TRIGA_MESSAGE;
+        press(IN_MINE);
+        key(SDLK_u);
+        ok &= g.map.num_triggers == 2 && g.map.triggers[0].act == TRIGA_BUILD;
+        printf("editor triggers (zones, fields, picking, text, save, undo, delete): %s\n", ok == before ? "ok" : "FAILED");
+    }
+    return ok;
+}
+
+/* Water: the Shore brush (deep water, a shallow ring the brush's half wide, rock left alone, one undo),
+ * and Options > Deep Water, applied and saved as the map's water= line */
+static int check_water(void)
+{
+    int ok = 1, x, y, k;
+    static const int options_row[] = {1};
+    char text[MAPFILE_MAX];
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;                          /* (the original's mode: no shallow water) */
+    for (y = 50; y <= 70; y++) for (x = 50; x <= 70; x++) map_set(&g.map, x, y, TILE_SAND);
+    map_set(&g.map, 63, 60, TILE_ROCK);
+    click(366, 35); click(366, 35); click(366, 35); click(366, 35);   /* (round to Ground) */
+    for (k = 0; k < 3; k++) key(SDLK_PAGEDOWN);          /* sand, water, shallow, shore */
+    e.brush = 3; e.cx = 60; e.cy = 60;
+    press(IN_FIRE);
+    ok &= g.map.type[59][59] == TILE_WATER && g.map.type[61][61] == TILE_WATER && g.map.type[60][60] == TILE_WATER;
+    ok &= g.map.type[60][57] == TILE_SHALLOW && g.map.type[58][60] == TILE_SHALLOW && g.map.type[62][62] == TILE_SHALLOW;
+    ok &= g.map.type[60][63] == TILE_ROCK;               /* (rock: not shore) */
+    ok &= g.map.type[60][64] == TILE_SAND && g.map.type[57][57] == TILE_SAND;   /* (2 wide, the corners round) */
+    key(SDLK_u);
+    ok &= g.map.type[60][60] == TILE_SAND && g.map.type[60][57] == TILE_SAND;
+    menu_path(options_row, 1);
+    ok &= e.menu && e.option_bridges_fixed == 0;
+    click(62, row_y(7));                                 /* Bridges: stay broken */
+    ok &= e.option_bridges_fixed == 1 && !g.map.bridges_fixed;   /* (not until Apply) */
+    click(62, row_y(8));                                 /* Apply */
+    ok &= g.map.bridges_fixed && e.dirty;
+    ok &= mapfile_save_draft(&g.map, g.bases, (Biome)g.biome, "Water", text, sizeof text) && strstr(text, "\nbridges=fixed");
+    key(SDLK_ESCAPE);                                    /* (Apply leaves the main menu open) */
+    key(SDLK_u);
+    ok &= !g.map.bridges_fixed;                          /* (undone with the rest) */
+    printf("editor water: shore brush and bridges option: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+/* the command palette and long menus: / and a few letters reach any row or tool; Options scrolls to its Back */
+static int check_palette(void)
+{
+    int ok = 1, zoom, k;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    key(SDLK_SLASH); editor_text(&e, "/");               /* (the / itself is not searched for) */
+    ok &= e.palette && !e.palette_query[0];
+    editor_text(&e, "shore");
+    key(SDLK_RETURN);
+    ok &= !e.palette && !e.menu && e.msg[0] && !strcmp(e.msg, "SHORE");
+    zoom = e.zoom;
+    key(SDLK_SLASH); editor_text(&e, "zoom in"); key(SDLK_RETURN);
+    ok &= e.zoom > zoom;                                  /* a command: run */
+    key(SDLK_SLASH); editor_text(&e, "options bridges"); key(SDLK_RETURN);
+    ok &= e.menu == 3 && e.msel == 7 && e.option_world == g.biome;   /* a value: Options open there, loaded */
+    key(SDLK_ESCAPE); key(SDLK_ESCAPE);
+    key(SDLK_SLASH); editor_text(&e, "qqzz"); key(SDLK_RETURN);
+    ok &= e.palette;                                      /* (nothing found: stays open) */
+    key(SDLK_BACKSPACE); key(SDLK_BACKSPACE); key(SDLK_BACKSPACE); key(SDLK_BACKSPACE);
+    ok &= !e.palette_query[0];
+    key(SDLK_ESCAPE);
+    ok &= !e.palette && !e.menu;
+    key(SDLK_ESCAPE); click(62, 70);                      /* Options: down past Apply to its Back */
+    for (k = 0; k < 9; k++) press(IN_DOWN);
+    ok &= e.msel == 9;
+    press(IN_FIRE);
+    ok &= e.menu == 1;                                    /* (back in the main menu) */
+    key(SDLK_ESCAPE);
+    printf("editor command palette and scrolling menus: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+/* the Path brush (road on land, a bridge over deep water, the ford left), the Smooth brush, the Bridge tool */
+static int check_path_smooth(void)
+{
+    int ok = 1, x, y, k, road = 0, bridge = 0;
+    editor_open(&e, &g, NULL, NULL, 0, 77, BIOME_JUNGLE);
+    g.map.mode = MAP_MODE_FLAG;
+    for (y = 50; y <= 80; y++) for (x = 50; x <= 80; x++) map_set(&g.map, x, y, TILE_SAND);
+    for (y = 50; y <= 80; y++) { map_set(&g.map, 64, y, TILE_SHALLOW); map_set(&g.map, 65, y, TILE_WATER); map_set(&g.map, 66, y, TILE_WATER); }
+    map_set(&g.map, 58, 60, TILE_ROCK);
+    key(SDLK_SLASH); editor_text(&e, "path"); key(SDLK_RETURN);
+    ok &= !strcmp(e.msg, "PATH");
+    e.brush = 1; e.cx = 55; e.cy = 60; press(IN_FIRE);   /* from here ... */
+    ok &= e.shape_stage == 2;
+    e.cx = 75; e.cy = 64; key(0); press(IN_FIRE);         /* ... to there */
+    ok &= e.shape_stage == 0 && strstr(e.msg, "ROAD LAID") != NULL;
+    for (y = 58; y <= 66; y++) for (x = 54; x <= 76; x++) { road += g.map.type[y][x] == TILE_ROAD; bridge += g.map.type[y][x] == TILE_BRIDGE; }
+    ok &= g.map.type[60][55] == TILE_ROAD && g.map.type[60][58] == TILE_ROAD;   /* (through the rock) */
+    ok &= bridge >= 2 && bridge <= 4 && road >= 20;
+    {   /* four ways joined: every road tile (but the ends) has two road or bridge neighbours along the way */
+        int lonely = 0;
+        for (y = 58; y <= 66; y++) for (x = 55; x <= 75; x++) {
+            int t = g.map.type[y][x], n = 0;
+            if (t != TILE_ROAD && t != TILE_BRIDGE) continue;
+            n += map_get(&g.map, x + 1, y) == TILE_ROAD || map_get(&g.map, x + 1, y) == TILE_BRIDGE || map_get(&g.map, x + 1, y) == TILE_SHALLOW;
+            n += map_get(&g.map, x - 1, y) == TILE_ROAD || map_get(&g.map, x - 1, y) == TILE_BRIDGE || map_get(&g.map, x - 1, y) == TILE_SHALLOW;
+            n += map_get(&g.map, x, y + 1) == TILE_ROAD || map_get(&g.map, x, y + 1) == TILE_BRIDGE;
+            n += map_get(&g.map, x, y - 1) == TILE_ROAD || map_get(&g.map, x, y - 1) == TILE_BRIDGE;
+            lonely += n == 0;
+        }
+        ok &= !lonely;
+    }
+    for (y = 58; y <= 66; y++) ok &= g.map.type[y][64] == TILE_SHALLOW;   /* (the ford: as it was) */
+    key(SDLK_u);
+    ok &= g.map.type[60][55] == TILE_SAND && g.map.type[60][58] == TILE_ROCK;   /* (one undo) */
+    /* Smooth: a lone rock in sand goes, a sand hole in a rock field fills */
+    for (y = 68; y <= 76; y++) for (x = 68; x <= 76; x++) map_set(&g.map, x, y, x >= 72 ? TILE_ROCK : TILE_SAND);
+    map_set(&g.map, 69, 70, TILE_ROCK); map_set(&g.map, 74, 72, TILE_SAND);
+    key(SDLK_SLASH); editor_text(&e, "smooth"); key(SDLK_RETURN);
+    e.brush = 3; e.cx = 71; e.cy = 71; press(IN_FIRE);
+    ok &= g.map.type[70][69] == TILE_SAND && g.map.type[72][74] == TILE_ROCK && e.dirty;
+    ok &= g.map.type[71][72] == TILE_ROCK && g.map.type[71][71] == TILE_SAND;   /* (a straight edge stays) */
+    /* Bridge: over water only */
+    key(SDLK_SLASH); editor_text(&e, "tool bridge"); key(SDLK_RETURN);
+    e.brush = 1; e.cx = 65; e.cy = 52; press(IN_FIRE);
+    e.cx = 60; e.cy = 52; press(IN_FIRE);
+    ok &= g.map.type[52][65] == TILE_BRIDGE && g.map.type[52][60] == TILE_SAND;
+    for (k = 0; k < 2; k++) key(SDLK_u);
+    printf("editor path, smooth and bridge tools: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
+
 int main(void) {
     int surfaces_ok=check_surfaces();
+    surfaces_ok &= check_path_smooth();
+    surfaces_ok &= check_palette();
+    surfaces_ok &= check_water();
     int ok = 1, k; FILE *f; size_t n;
     ok &= check_weather();
     ok &= check_soundtrack();
@@ -308,7 +1198,7 @@ int main(void) {
         b0 = g.biome;
         press(IN_DOWN); press(IN_FIRE);             /* Options */
         press(IN_RIGHT);                            /* World */
-        click(62, 160);                              /* Apply */
+        click(62, 175);                              /* Apply */
         printf("WORLD, right: %d -> %d\n", b0, g.biome); ok &= g.biome != b0;
         press(IN_MINE);
         printf("B: the menu %s\n", e.menu ? "STILL OPEN" : "closed"); ok &= !e.menu;
@@ -333,6 +1223,9 @@ int main(void) {
         printf("draft restored: pending %d dirty %d path %s tile %d expected %d\n", e.recovery_pending, e.dirty, e.path, g.map.type[60][60], TILE_WALL);
         ok &= !e.recovery_pending && e.dirty && !e.path[0] && g.map.type[60][60] == TILE_WALL;
         ok &= editor_test_map(&e) == NULL; /* recovery is not permission to publish an unfinished map */
+        at(60, 60, SDLK_DELETE);
+        key(SDLK_u);
+        ok &= e.dirty && g.map.type[60][60] == TILE_WALL;
         f = fopen(manual, "r"); check[0] = 0;
         if (f) { fgets(check, sizeof check, f); fclose(f); }
         printf("manual map: %s\n", check); ok &= !strcmp(check, "manual-map-unchanged");
@@ -342,6 +1235,11 @@ int main(void) {
         remove(manual);
         printf("unfinished draft recovery and manual-map preservation: %s\n", ok ? "ok" : "FAILED");
     }
+    ok &= check_editing_tools();
+    ok &= new_tools_test();
+    ok &= library_and_navigation_test();
+    ok &= inspector_test();
+    ok &= feature_round_test();
     ok &= surfaces_ok;
     printf(ok ? "editor: ok\n" : "editor: FAILED\n");
     return !ok;

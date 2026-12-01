@@ -11,6 +11,7 @@
 
 enum { P_FLASH, P_RING, P_FIRE, P_SMOKE, P_SPARK, P_DEBRIS, P_EMBER };
 static int explosion_style = EXPLOSIONS_FULL, fires_on = 1;
+static int reduced_flashes;
 static int shake_on = 1;                             /* EFFECTS: FULL (shake and flashes) or CALM */
 
 typedef struct {
@@ -159,7 +160,7 @@ static void burst(float x, float y, float k, int with_scorch)
         }
         return;
     }
-    if (shake_on) {                                      /* white-hot flash (EFFECTS: CALM, none: no sudden */
+    if (shake_on && !reduced_flashes) {                                      /* white-hot flash (EFFECTS: CALM, none: no sudden */
         p = emit(P_FLASH, x, y, 0.08f);                  /*  bright flashes, for eyes sensitive to them) */
         p->size = 6 * k + 3;
     }
@@ -223,7 +224,8 @@ static void splash(float x, float y, float k)
 
 static int wet(const Game *g, float x, float y)
 {
-    return map_get(&g->map, (int)x >> TILE_SHIFT, (int)y >> TILE_SHIFT) == TILE_WATER;
+    int t = map_get(&g->map, (int)x >> TILE_SHIFT, (int)y >> TILE_SHIFT);
+    return t == TILE_WATER || (t == TILE_SHALLOW && g->biome != BIOME_VOLCANIC);
 }
 
 static void spawn(const Game *g, const Effect *e)
@@ -276,7 +278,7 @@ static void spawn(const Game *g, const Effect *e)
             p = emit(P_SPARK, x, y, frand(0.15f, 0.4f));
             p->vx = sinf(a) * s; p->vy = -cosf(a) * s; p->drag = 4;
         }
-        if (shake_on) {                                  /* (CALM: no flash; the sparks still show the hit) */
+        if (shake_on && !reduced_flashes) {                                  /* (CALM: no flash; the sparks still show the hit) */
             p = emit(P_FLASH, x, y, 0.06f);
             p->size = 4 + 3 * k;
         }
@@ -299,6 +301,27 @@ static void spawn(const Game *g, const Effect *e)
             p->vx = frand(-40, 40); p->vy = frand(-40, 40); p->vz = frand(20, 50);
             p->size = 1; p->c0 = col(120, 10, 8, 255);
         }
+        break;
+    case EFF_SPLASH:                                         /* a tank goes under */
+        if (g->biome == BIOME_VOLCANIC) {                    /* (into the lava: fire and smoke, not spray) */
+            for (i = 0; i < 18; i++) {
+                p = emit(P_EMBER, x + frand(-8, 8), y + frand(-8, 8), frand(0.8f, 2.0f));
+                p->vx = frand(-14, 14); p->vy = frand(-40, -12); p->drag = 0.5f;
+            }
+            for (i = 0; i < 4; i++) {
+                p = emit(P_SMOKE, x + frand(-6, 6), y + frand(-6, 6), frand(1.0f, 2.0f));
+                p->size = 3; p->grow = 10; p->vy = frand(-14, -6); p->drag = 1;
+                p->c0 = col(40, 34, 30, 170);
+            }
+        } else {
+            splash(x, y, 2.0f);
+            splash(x + frand(-6, 6), y + frand(-6, 6), 1.2f);
+            for (i = 0; i < 8; i++) {                        /* bubbles, a while after */
+                p = emit(P_RING, x + frand(-7, 7), y + frand(-7, 7), frand(0.5f, 1.6f));
+                p->size = 0.5f; p->grow = frand(3, 6); p->c0 = col(220, 235, 255, 200);
+            }
+        }
+        shake += 1.0f * k;
         break;
     case EFF_CHEER:                                          /* a man safe home */
         for (i = 0; i < 5; i++) {
@@ -393,6 +416,11 @@ void fx_update(const Game *g, float dt)
     }
     shake *= expf(-9.0f * dt);
     if (shake > 6) shake = 6;
+}
+
+void fx_set_reduced_flashes(int on) {
+    int i; reduced_flashes = on != 0;
+    if (on) for (i = 0; i < MAX_PARTICLES; i++) if (parts[i].kind == P_FLASH) parts[i].alive = 0;
 }
 
 void fx_set_shake(int on) { shake_on = on; }

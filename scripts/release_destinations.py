@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Publication adapters. Importing this module never contacts a service."""
 import ftplib
+from datetime import datetime, timezone
 from release_assets import package_name
 import hashlib
 import http.client
@@ -13,6 +14,9 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from release_common import ReleaseError, atomic, canonical, read_json, require, run, sha
 from release_credentials import credential
+from release_policy import verify_tag
+from aminet_policy import published_metadata, validate_archive, validate_submission, validate_update
+from release_stage import publication_stage, verify_files
 
 
 class HTTP:
@@ -113,7 +117,8 @@ class GitHub:
         require(len(set(names)) == len(names), "Duplicate GitHub asset names")
         require(set(names) <= set(self.m["files"]), "Unexpected GitHub release asset")
         for asset in assets:
-            require(asset.get("state") == "uploaded" and asset.get("digest") == "sha256:" + self.m["files"][asset["name"]],
+            require(asset.get("state") == "uploaded" and asset.get("digest") == "sha256:" + self.m["files"][asset["name"]] and
+                    asset.get("size") == self.m["sizes"][asset["name"]],
                     "Unknown or conflicting GitHub asset digest: " + asset["name"])
         return {a["name"]: a for a in assets}
 
@@ -137,8 +142,20 @@ class GitHub:
 
     def preflight(self):
         repo = self.api.request("GET", self.base)
-        require(repo["full_name"].lower() == self.path.lower() and repo.get("permissions", {}).get("push"),
-                "GitHub token lacks access to the configured repository")
+        require(repo.get("full_name", "").lower() == self.path.lower() and
+                repo.get("html_url", "").rstrip("/").lower() == self.m["github"].lower() and isinstance(repo.get("id"), int),
+                "GitHub repository identity differs")
+        if not repo.get("permissions", {}).get("push"):
+            # Installation tokens have repository access, not the user's push role.
+            allowed = False
+            for page in range(1, 101):
+                result = self.api.request("GET", "https://api.github.com/installation/repositories?per_page=100&page=" + str(page))
+                batch = result.get("repositories", [])
+                allowed = any(r.get("id") == repo["id"] and r.get("full_name", "").lower() == self.path.lower() and
+                              r.get("html_url", "").rstrip("/").lower() == self.m["github"].lower() for r in batch)
+                if allowed or len(batch) < 100:
+                    break
+            require(allowed, "GitHub token lacks installation access to the configured repository")
         release = self.release()
         if release:
             present = self.assets(release)
@@ -159,12 +176,16 @@ class GitHub:
             # Construct the known endpoint instead of trusting an API-returned upload host.
             url = "https://uploads.github.com/repos/" + self.path + "/releases/" + str(release["id"]) + "/assets?name=" + quote(name, safe="")
             asset = self.upload.request("POST", url, file=self.folder / name)
-            require(asset.get("name") == name and asset.get("state") == "uploaded" and asset.get("digest") == "sha256:" + expected,
+            require(asset.get("name") == name and asset.get("state") == "uploaded" and asset.get("digest") == "sha256:" + expected and asset.get("size") == self.m["sizes"][name],
                     "GitHub uploaded asset digest mismatch: " + name)
         require(set(self.assets(release)) == set(self.m["files"]), "GitHub release is missing assets")
-        if release.get("draft"):
-            result = self.api.request("PATCH", self.base + "/releases/" + str(release["id"]), data={"draft": False})
-            require(result.get("draft") is False, "GitHub release is still a draft")
+        result = self.api.request("PATCH", self.base + "/releases/" + str(release["id"]),
+                                  data={"draft": False, "prerelease": False, "make_latest": "true"})
+        require(result.get("draft") is False and result.get("prerelease") is False, "GitHub release is not a normal public release")
+        latest = self.api.request("GET", self.base + "/releases/latest")
+        require(latest.get("id") == release["id"] and latest.get("tag_name") == self.m["tag"] and
+                latest.get("draft") is False and latest.get("prerelease") is False,
+                "GitHub did not mark this normal release as latest")
 
 
 class GitLab:
@@ -216,11 +237,18 @@ class GitLab:
                 self.api.request("PUT", url, file=self.folder / name)
                 got = self.api.request("GET", url, digest=True)
             require(got == expected, "GitLab download verification failed: " + name)
+        released_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if not self.release():
-            self.api.request("POST", self.base + "/releases", data={"tag_name": self.m["tag"],
+            self.api.request("POST", self.base + "/releases", data={"tag_name": self.m["tag"], "released_at": released_at,
                 "name": self.m["title"], "description": self.m["notes"], "assets": {"links": [
                     {"name": name, "url": url, "link_type": "package"} for name, url in self.links().items()]}})
-        require(self.release() is not None, "GitLab release verification failed")
+        else:
+            self.api.request("PUT", self.base + "/releases/" + quote(self.m["tag"], safe=""), data={"released_at": released_at})
+        result = self.release()
+        require(result is not None and result.get("upcoming_release") is not True, "GitLab release is missing or upcoming")
+        latest = self.api.request("GET", self.base + "/releases/permalink/latest")
+        require(latest.get("tag_name") == self.m["tag"] and latest.get("upcoming_release") is not True,
+                "GitLab did not select this normal release as latest")
 
 
 def local_tag(root, manifest):
@@ -229,6 +257,7 @@ def local_tag(root, manifest):
         resolved = run(["git", "rev-parse", manifest["tag"] + "^{commit}"], root, capture=True).strip()
         kind = run(["git", "cat-file", "-t", "refs/tags/" + manifest["tag"]], root, capture=True).strip()
         require(resolved == manifest["commit"] and kind == "tag", "Local release tag conflicts or is not annotated")
+        require(run(["git", "rev-parse", "refs/tags/" + manifest["tag"]], root, capture=True).strip() == manifest["tag_object"]["oid"], "Local annotated tag object conflicts")
     return bool(result)
 
 
@@ -240,13 +269,17 @@ def remote_tag(root, url, manifest):
     refs = {x[1]: x[0] for x in pairs}
     require(len(refs) == len(pairs), "Duplicate remote tag response")
     if refs:
-        require(ref in refs and refs.get(ref + "^{}") == manifest["commit"], "Remote tag conflicts or is not annotated; tags are never moved")
+        require(ref in refs and refs.get(ref + "^{}") == manifest["commit"] and
+                refs[ref] == manifest["tag_object"]["oid"], "Remote tag conflicts or is not the exact annotated object; tags are never moved")
     return refs
 
 
 def push_tag(root, url, manifest):
+    verify_tag(manifest)
     if not local_tag(root, manifest):
-        run(["git", "tag", "-a", manifest["tag"], manifest["commit"], "-m", manifest.get("tag_message", manifest["title"])], root)
+        oid = run(["git", "hash-object", "-w", "-t", "tag", "--stdin"], root, capture=True, input_data=manifest["tag_object"]["content"].encode()).strip()
+        require(oid == manifest["tag_object"]["oid"], "Git wrote a different tag object")
+        run(["git", "update-ref", "refs/tags/" + manifest["tag"], oid, ""], root, capture=True)
     if not remote_tag(root, url, manifest):
         run(["git", "push", "--porcelain", "--no-follow-tags", "--no-force", "--no-mirror", url, "refs/tags/" + manifest["tag"] + ":refs/tags/" + manifest["tag"]], root)
     require(remote_tag(root, url, manifest), "Remote tag was not verified")
@@ -279,22 +312,28 @@ class Aminet:
     HOST = "main.aminet.net"
     DIRECTORY = "/new"
 
-    def __init__(self, manifest, folder, receipt_path, ftp_factory=ftplib.FTP):
+    def __init__(self, manifest, folder, receipt_path, ftp_factory=ftplib.FTP, metadata_fetcher=published_metadata):
         self.m, self.folder, self.path, self.ftp_factory = manifest, folder, receipt_path, ftp_factory
         self.value = manifest.get("aminet")
+        self.metadata_fetcher = metadata_fetcher
 
     def preflight(self):
         require(self.value and re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", self.value.get("uploader", "")),
                 "Prepare Aminet files with --uploader EMAIL before selecting Aminet")
         require(self.value.get("host") == self.HOST and self.value.get("directory") == self.DIRECTORY, "Unexpected Aminet destination")
-        require(set(self.value.get("files", {})) == {package_name("client", "amigaos", "m68k", self.m["version"], ext) for ext in ("lha", "readme")}, "Unexpected Aminet inventory")
+        require(set(self.value.get("files", {})) == {"OpenFP.lha", "OpenFP.readme"}, "Unexpected Aminet inventory")
         for name, expected in self.value["files"].items():
-            require(sha(self.folder / name) == expected and self.m["files"].get(name) == expected, "Aminet files changed")
+            require(sha(self.folder / name) == expected, "Aminet files changed")
+        fields = validate_submission(self.folder, self.m['version'], self.value.get('replaces', []))
+        require(fields['Uploader'] == self.value['uploader'], 'Aminet Uploader: differs from the prepared contact')
         if self.path.exists():
             receipt = read_json(self.path)
             require(receipt.get("manifest_sha256") == hashlib.sha256(canonical(self.m)).hexdigest(), "Aminet receipt belongs to another manifest")
-            require(receipt.get("state") == "submitted", "Aminet upload may be partial. Inspect the receipt and incoming server before manual recovery; no resubmission was attempted")
+            require(receipt.get("state") == "submitted_awaiting_moderation", "Aminet upload may be partial. Inspect the receipt and incoming server before manual recovery; no resubmission was attempted")
             return
+        validate_archive(self.folder / 'OpenFP.lha')
+        for path in ['game/actio/OpenFP.lha'] + self.value.get('replaces', []):
+            validate_update(self.metadata_fetcher(path), self.m['version'])
         # Read-only connection test. The submission connection also checks the incoming names.
         with self.ftp_factory(self.HOST, timeout=60) as ftp:
             ftp.login("anonymous", self.value["uploader"])
@@ -313,8 +352,8 @@ class Aminet:
             raise ReleaseError("Cannot list Aminet incoming directory") from exc
 
     def publish(self):
+        self.preflight()
         if self.path.exists():
-            self.preflight()
             return
         receipt = {"manifest_sha256": hashlib.sha256(canonical(self.m)).hexdigest(), "host": self.HOST,
                    "directory": self.DIRECTORY, "state": "started", "files": self.value["files"], "uploaded": []}
@@ -330,7 +369,7 @@ class Aminet:
                     ftp.storbinary("STOR " + name, f)
                 receipt["uploaded"].append(name)
                 atomic(self.path, canonical(receipt))
-        receipt["state"] = "submitted"
+        receipt["state"] = "submitted_awaiting_moderation"
         atomic(self.path, canonical(receipt))
 
 
@@ -351,9 +390,10 @@ def publish(root, manifest, folder, work, destinations, confirmed, verify, adapt
         if adapters and name in adapters:
             selected[name] = adapters[name]
         elif name == "aminet":
-            selected[name] = Aminet(manifest, folder, work / "aminet-receipt.json")
+            selected[name] = Aminet(manifest, folder if manifest.get("kind") == "aminet-existing" else work / "aminet", work / "aminet-receipt.json")
         else:
             selected[name] = (GitHub if name == "github" else GitLab)(manifest, folder, tokens[name])
+    require(manifest.get("kind") != "aminet-existing" or destinations == ["aminet"], "An existing-release manifest is Aminet-only")
     local_tag(root, manifest)
     if any(n != "aminet" for n in destinations):
         run(["git", "var", "GIT_COMMITTER_IDENT"], root, capture=True)
@@ -362,9 +402,16 @@ def publish(root, manifest, folder, work, destinations, confirmed, verify, adapt
         adapter.preflight()
         if name != "aminet":
             remote_tag(root, manifest[name + "_git"], manifest)
+    if manifest.get("kind") != "aminet-existing":
+        staged = publication_stage(manifest, folder, work)
+        for name, adapter in selected.items():
+            if name in ("github", "gitlab"):
+                adapter.folder = staged
     for name, adapter in selected.items():
         # Revalidate even a completed destination, so changed remote assets are never silently trusted.
         verify(publication=True)
+        if name != "aminet":
+            verify_files(staged, manifest["files"], manifest["sizes"])
         receipt.start(name)
         if name != "aminet":
             push_tag(root, manifest[name + "_git"], manifest)

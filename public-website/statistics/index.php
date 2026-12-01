@@ -11,6 +11,7 @@ page_start('Statistics', 'statistics', 'OpenFP leaderboards, daily challenges an
 <section class="wrap statistics-head">
   <h1>Statistics</h1>
   <p class="lead">Player rankings, daily challenges and the latest battles.</p>
+  <p><a href="/statistics/ai/">AI tournaments</a></p>
   <nav class="section-nav" aria-label="Statistics sections">
     <?php foreach ($views as $key => $label): ?>
       <a href="/statistics/?view=<?= h($key) ?>"<?= $valid && $view === $key ? ' aria-current="page"' : '' ?>><?= h($label) ?></a>

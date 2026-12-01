@@ -36,6 +36,10 @@ typedef enum {
     TILE_ICE,      /* enhanced Winter: drivable, very little grip */
     TILE_OIL,      /* enhanced terrestrial worlds: slippery road spill */
     TILE_CRATER,   /* dry lunar chasm, impassable but shots pass over */
+    TILE_SHALLOW,  /* enhanced worlds: shallow water (a ford, a shore), drivable but slow;
+                      on Volcanic a cooling lava crust that also wears the armour down */
+    TILE_BRIDGE,   /* enhanced worlds: a deck over deep water; shots across it break it */
+    TILE_WRECK,    /* a broken bridge: deep water (it sinks tanks), but a tank waiting beside it rebuilds it */
     TILE_COUNT
 } TileType;
 
@@ -117,6 +121,37 @@ typedef struct {
     char description[161], author[41], contact[81];
 } MapDetails;
 
+/* Scripted events (zone= and trigger= lines): when a condition comes true, an action happens. All
+ * whole numbers and the match's own state, so every machine and every replay sees the same thing.
+ *
+ *   zone=ID X Y W H                     ID 1..16: a rectangle of tiles
+ *   trigger=CONDITION [repeat] -> ACTION
+ *     conditions: time SECONDS | enter ZONE SIDE | destroyed X Y | rescued SIDE COUNT
+ *                 | kills SIDE COUNT | after TRIGGER [SECONDS]
+ *     actions:    message SIDE TEXT | destroy X Y | destroy zone ZONE | build TYPE SIDE X Y
+ *                 | weather NAME | win SIDE | draw
+ *   SIDE: camp, fortress or any. "repeat": again each time the condition comes true anew. */
+#define MAP_ZONES        16
+#define MAP_TRIGGERS     32
+#define MAP_TRIGGER_TEXT 40
+enum { TRIG_TIME, TRIG_ENTER, TRIG_DESTROYED, TRIG_RESCUED, TRIG_KILLS, TRIG_AFTER, TRIG_CONDITIONS };
+enum { TRIGA_MESSAGE, TRIGA_DESTROY, TRIGA_DESTROY_ZONE, TRIGA_BUILD, TRIGA_WEATHER, TRIGA_WIN, TRIGA_DRAW,
+       TRIG_ACTIONS };
+enum { TRIG_SIDE_CAMP, TRIG_SIDE_FORTRESS, TRIG_SIDE_ANY, TRIG_SIDES };   /* (camp = TEAM_PLAYER, fortress = TEAM_ENEMY) */
+typedef struct { uint8_t used, x, y, w, h; } MapZone;                     /* (zones[id - 1]) */
+typedef struct {
+    uint8_t  cond, cond_side, act, act_side, repeat;
+    uint16_t cval;                 /* seconds; zone id; count; trigger number (after) */
+    uint16_t cdelay;               /* after: seconds later */
+    uint8_t  cx, cy;               /* destroyed: the building on this tile */
+    uint8_t  ax, ay, aval;         /* destroy / build: the tile; build: StructType; weather: WEATHER_*; zone id */
+    char     text[MAP_TRIGGER_TEXT];
+} MapTrigger;
+extern const char *const trigger_condition_names[TRIG_CONDITIONS];   /* "time", "enter", ... */
+extern const char *const trigger_action_names[TRIG_ACTIONS];         /* "message", "destroy", "destroy zone", ... */
+extern const char *const trigger_side_names[TRIG_SIDES];             /* "camp", "fortress", "any" */
+int trigger_buildable(int structure_type);   /* what "build" may put down: no garages, helipads or flags */
+
 typedef struct {
     uint8_t   type[MAP_H][MAP_W];
     uint8_t   hp[MAP_H][MAP_W];
@@ -141,7 +176,15 @@ typedef struct {
     uint8_t   players;                /* players= : how many it's made for (0: as many as fit) */
     int16_t   spawn_tx[8], spawn_ty[8];
     MapDetails details;
+    MapZone    zones[MAP_ZONES];
+    MapTrigger triggers[MAP_TRIGGERS];
+    uint8_t    num_triggers;
+    /* deep water (water= line, from maps made while it was a choice): MAP_WATER_SINKS on a replay
+     * from then, tanks sink; now with enhanced rules they always do (Game.water_sinks) */
+    uint8_t    water;
+    uint8_t    bridges_fixed;           /* bridges=fixed: no rebuilding a broken bridge */
 } Map;
+enum { MAP_WATER_BARRIER, MAP_WATER_SINKS };
 
 /* An aligned two-by-two canopy is a single large crown in the imported maps. */
 static inline int map_canopy_block(const Map *m, int tx, int ty)
@@ -173,6 +216,12 @@ int      map_area_is(const Map *m, int x0, int y0, int w, int h, int margin, Til
 /* Non-zero if an axis-aligned box (centre x,y, half-size) touches a solid tile. */
 int      map_box_solid(const Map *m, fx x, fx y, fx half);
 int      map_box_solid_for_team(const Map *m, fx x, fx y, fx half, int team);
+/* the same, but deep water is not in the way (a map where tanks can drive in and sink) */
+int      map_box_solid_wading(const Map *m, fx x, fx y, fx half, int team);
+/* how far into the shore a tile is: 0 dry land, 1 shallow, 2 deep (lava, on Volcanic) */
+int      map_water_depth(int tile);   /* (a broken bridge: deep) */
+/* a bridge tile's run: 1 east-west, 2 north-south, 0 neither (a lone deck or a junction) */
+int      map_bridge_axis(const Map *m, int tx, int ty);
 
 /* Terrain families. A map style (tile art) names the biome it generates;
  * the biome only changes how the generator mixes the same tile types. */
@@ -224,6 +273,17 @@ typedef struct {
 
 /* Procedural map with a home base for each team. */
 void     worldgen_generate(Map *m, uint32_t seed, Biome biome, Base bases[2]);
+/* The map editor's random map: how much of each, in percent of the world's usual amounts (100: as
+ * ever, 0..200), and 180-degree symmetry (each half the other turned round, the bases in mirrored
+ * corners). Applies to the next worldgen_generate() only; matches never set it, so their random
+ * battlefields are unchanged. NULL clears it. */
+typedef struct {
+    uint8_t water, forest, rocks, roads, buildings;   /* lakes and rivers; trees; rock clusters; roads; compounds and outposts */
+    uint8_t symmetric;
+    uint8_t shores;    /* shallow water round the lakes and rivers, a tile or two wide (not Classic, the Moon) */
+} WorldgenStyle;
+#define WORLDGEN_STYLE_DEFAULT { 100, 100, 100, 100, 100, 0, 0 }
+void     worldgen_set_next_style(const WorldgenStyle *style);
 
 /* Home bases are 34 x 26 tiles. worldgen_bases() builds both on a map that
  * came from somewhere else (a map file): player's camp with its top-left at
@@ -249,10 +309,12 @@ void     worldgen_protect_camp(Map *m, const Base *b);   /* no enemy guns or bar
  *   base=player 4 94          top-left of each home base
  *   base=enemy 90 6
  *   time=night                day, dusk or night (day if left out)
+ *   bridges=fixed             bridges, once broken, stay broken (left out: tanks can rebuild them)
  *   tiles                     then MAP_H lines of MAP_W characters:
  *   ....==~~^^TT,#:x          . sand  = road  ~ water  ^ rock  T bush
  *                             , flattened bush  # wall  : rubble  x ruins
- *                             I ice  o oil spill  O dry crater (enhanced worlds only)
+ *                             I ice  o oil spill  O dry crater  w shallow water  H bridge  h broken bridge
+ *                             (enhanced worlds only)
  *   struct=bunker enemy 40 52 one line per building or gun: type, side (player, enemy or independent), x, y
  *   end
  *
@@ -294,6 +356,8 @@ unsigned mapfile_save(const Map *m, const Base bases[2], Biome biome, const char
 /* Editor recovery accepts unfinished garage counts; playable map loading stays strict. */
 int mapfile_load_draft(Map *m, Base bases[2], Biome *biome, char *name, int name_len, const char *text, uint32_t seed);
 unsigned mapfile_save_draft(const Map *m, const Base bases[2], Biome biome, const char *name, char *out, unsigned cap);
-#define  MAPFILE_MAX (MAP_H * (MAP_W + 1) + MAX_STRUCTS * 40 + 512)
+unsigned mapfile_trigger_line(const MapTrigger *t, char *out, unsigned cap);   /* "time 30 -> draw" (0: not one) */
+int      mapfile_trigger_read(MapTrigger *t, const char *line);                  /* 0 = read */
+#define  MAPFILE_MAX (MAP_H * (MAP_W + 1) + MAX_STRUCTS * 40 + 512 + MAP_ZONES * 32 + MAP_TRIGGERS * 112)
 
 #endif

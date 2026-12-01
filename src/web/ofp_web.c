@@ -19,7 +19,8 @@ EXPORT("ofp_free")  void ofp_free(void *p) { free(p); }
 EXPORT("ofp_start")
 int ofp_start(int seed, int biome, int time, int garages, int versus, int ai, int players, const unsigned char *per,
               int time_limit, int rule, int weather, const char *map, int extras, int map_size, int tanks, int bot_commands,
-              int classic_clear, int world_rules, int lives, int relaxed_pace, int rocket_tanks, int leaders, int surface_rules, int powerups, int arena_spawns)
+              int classic_clear, int world_rules, int lives, int relaxed_pace, int rocket_tanks, int leaders, int surface_rules, int powerups, int arena_spawns,
+              int water_rules)
 {
     MatchSetup ms;
     int p;
@@ -36,6 +37,7 @@ int ofp_start(int seed, int biome, int time, int garages, int versus, int ai, in
     ms.legacy_rules = world_rules != 1;
     ms.legacy_surfaces = surface_rules != 1;
     ms.legacy_arena_spawns = arena_spawns != 1;
+    ms.legacy_water = water_rules != 1;                  /* (older recordings: deep water a wall) */
     ms.no_powerups = surface_rules == 1 && !powerups;
     ms.lives = (uint8_t)lives;
     ms.relaxed_pace = (uint8_t)relaxed_pace;
@@ -110,6 +112,9 @@ EXPORT("ofp_tank") int ofp_tank(int i, int f)
     case 0: return (int)(t->x >> 16);   case 1: return (int)(t->y >> 16);   case 2: return t->angle;
     case 3: return t->team;             case 4: return t->active && !t->respawn;   case 5: return t->cls;
     case 6: return t->has_flag;         case 7: return t->armor;             case 8: return (int)t->score;
+    case 9:return t->rocket_launcher;case 10:return t->saved;case 11:return t->lost;
+    case 12:return t->flags_captured;case 13:return t->cp_captures;case 14:return t->objective_ticks/TICK_RATE;
+    case 15:return t->damage_dealt;case 16:return t->shots_fired;case 17:return t->shots_hit;
     default: return 0;
     }
 }

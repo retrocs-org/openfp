@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * src/platform/amiga/local/title.c: TRAINING, and the title screen.
  * A part of the Amiga client, its own translation unit: what the parts share is in internal.h. */
+#include "common/build_info.h"
 #include "platform/amiga/local/internal.h"
+#include "common/endurance.h"
 #include "platform/amiga/local/pacing.h"
 
 static void demo_tick(void)
@@ -143,7 +145,7 @@ int run_detailed_benchmark(void)
     int scenario, method, saved_solo = solo, saved_look = original_look;
     unsigned last_fps = 0;
     if (!report) { strcpy(online_status, "CANNOT WRITE BENCHMARK.TXT"); return -1; }
-    fprintf(report, "OpenFP %s / 16 colours / two tanks / CPU flags %04x\n", OFP_VERSION, SysBase->AttnFlags);
+    fprintf(report, "OpenFP %s / 16 colours / two tanks / CPU flags %04x\n", OFP_BUILD_LABEL, SysBase->AttnFlags);
     fprintf(report, "Free memory at start: Chip %lu bytes; Fast %lu bytes\n", (unsigned long)AvailMem(MEMF_CHIP), (unsigned long)AvailMem(MEMF_FAST));
     fprintf(report, "Times are microseconds per displayed frame; includes one simulation tick.\n");
     for (method = 1; method <= 3; method++) for (scenario = 0; scenario < 3; scenario++) {
@@ -196,82 +198,47 @@ int run_detailed_benchmark(void)
     return 0;
 }
 
-/* Run against a private test server, never automatically against the public listing. */
+typedef struct { uint32_t last_draw, assignment, tick; } AmigaEndurance;
+/* Uses the same official-tick/reconnect checks as the desktop test. */
+static int amiga_endurance_pump(void *ctx, const Game *g, const NetClient *c,
+                                unsigned cycle, unsigned long *chip, unsigned long *fast)
+{
+    AmigaEndurance *d = ctx;
+    (void)cycle;
+    online_events();
+    if (quit || online_escape) return 1;
+    *chip = AvailMem(MEMF_CHIP); *fast = AvailMem(MEMF_FAST);
+    if (c->state == NC_RUNNING && g->num_tanks &&
+        (d->assignment != c->assignment || g->tick < d->tick)) {
+        reset_match_view();
+        d->assignment = c->assignment;
+    }
+    d->tick = g->tick;
+    if (c->state == NC_RUNNING && g->num_tanks && net_ms() - d->last_draw >= ONLINE_DRAW_MS) {
+        d->last_draw = net_ms();
+        solo = 1; original_look = g->biome == BIOME_CLASSIC;
+        online_set_playing(1);
+        update_music(1); draw_frame();
+    }
+    music_update();
+    return 0;
+}
+
 int run_stability_test(const char *host, int port, int cycles)
 {
-#ifdef OFP_ART_PREVIEW
-    (void)host; (void)port; (void)cycles;
-    puts("The native stack diagnostic requires AmigaOS.");
-    return -1;
-#else
-    FILE *report = fopen("PROGDIR:stability.txt", "w");
-    uint8_t key[32];
-    ULONG base_chip = 0, base_fast = 0, low_margin = ~0UL;
-    unsigned char stack_marker;
-    unsigned char *stack_low, *stack_paint_end;
-    int cycle, failed = 0;
-    struct Task *task = FindTask(NULL);
+    FILE *report;
+    AmigaEndurance context = { 0, 0, 0 };
+    int result;
+    EnduranceOptions options = { host, "AmigaStress", getenv("OFP_TEST_SERVER_PASSWORD"), "amigaos",
+        (uint16_t)port, (unsigned)cycles, 35u * 60u * 1000u, 3u * TICK_RATE };
+    if (port < 1 || port > 65535) return -1;
+    report = fopen("PROGDIR:stability.csv", "w");
     if (!report) return -1;
-    if (cycles < 2) cycles = 2;
-    if (cycles > 1000) cycles = 1000;
-    /* This diagnostic owns the task. Paint only unused stack below a 4 KB guard;
-     * the scan records the deepest use during the whole run, including nested calls. */
-    stack_low = (unsigned char *)task->tc_SPLower;
-    stack_paint_end = (unsigned char *)((ULONG)&stack_marker - 4096u);
-    if (stack_paint_end > stack_low && stack_paint_end < (unsigned char *)task->tc_SPUpper)
-        memset(stack_low, 0xa5, (size_t)(stack_paint_end - stack_low));
-    else stack_paint_end = stack_low;
-    net_random(key, sizeof key);
-    fprintf(report, "OpenFP %s native stability test: %d cycles\n", OFP_VERSION, cycles);
-    fprintf(report, "cycle joined running map-bytes chip-free fast-free sampled-stack-margin untouched-stack\n");
-    for (cycle = 0; cycle < cycles; cycle++) {
-        uint32_t start = net_ms(), running_at = 0;
-        int joined = 0, reached_running = 0, loaded = 0, music_id;
-        MatchSetup ms = {0};
-        unsigned char marker;
-        ULONG margin = (ULONG)&marker - (ULONG)task->tc_SPLower;
-        if (margin < low_margin) low_margin = margin;
-        if (netc_open(&online, host, (uint16_t)port, "AmigaStress", "", key, TANK_MEDIUM, 0) != 0) failed = 1;
-        else while (net_ms() - start < 30000u) {
-            int state = netc_step(&online);
-            if (state == NC_FAILED) break;
-            if (state >= NC_LOBBY && !joined) { joined = 1; netc_ready(&online, 1, TANK_MEDIUM); }
-            loaded = (int)online.map_got;
-            if (state == NC_RUNNING && !reached_running) { reached_running = 1; running_at = net_ms(); }
-            if (reached_running && net_ms() - running_at >= 1000u) break;
-            music_update(); Delay(1);
-        }
-        if (!joined || !reached_running) failed = 1;
-        netc_close(&online); netc_close(&online); /* close is intentionally idempotent */
-        ms.seed = 1987u + (unsigned)cycle; ms.biome = (uint8_t)(cycle % BIOME_COUNT);
-        if (ms.biome == BIOME_SCIFI) ms.biome = BIOME_CLASSIC;
-        ms.players = 2; ms.versus = 1; ms.team[1] = TEAM_ENEMY; ms.cls[0] = ms.cls[1] = TANK_MEDIUM;
-        if (match_start(&game, &ms, NULL) != 0) failed = 1;
-        solo = 1; original_look = 1; reset_match_view();
-        music_id = ms.biome;
-        music_volume(7); music_play(music_id);
-        { int frame_no; for (frame_no = 0; frame_no < 4; frame_no++) { demo_tick(); music_update(); draw_frame(); } }
-        music_play(-1); music_close(); wait_for_display();
-        {
-            ULONG chip = AvailMem(MEMF_CHIP), fast = AvailMem(MEMF_FAST);
-            unsigned char *untouched = stack_low;
-            while (untouched < stack_paint_end && *untouched == 0xa5) untouched++;
-            /* The first cycle warms sockets, graphics and timer libraries. */
-            if (cycle == 0) { base_chip = chip; base_fast = fast; }
-            fprintf(report, "%d %d %d %d %lu %lu %lu %lu\n", cycle + 1, joined, reached_running, loaded,
-                    (unsigned long)chip, (unsigned long)fast, (unsigned long)margin,
-                    (unsigned long)(untouched - stack_low));
-            fflush(report);
-        }
-        if (failed) break;
-    }
-    fprintf(report, "finished %d/%d; chip delta %ld; fast delta %ld; minimum sampled stack margin %lu; %s\n",
-            cycle < cycles ? cycle + 1 : cycle, cycles,
-            (long)(AvailMem(MEMF_CHIP) - base_chip), (long)(AvailMem(MEMF_FAST) - base_fast),
-            (unsigned long)low_margin, failed ? "FAILED" : "COMPLETED (inspect memory trend)");
-    fclose(report);
-    return failed ? -1 : 0;
-#endif
+    reset_match_view();
+    result = endurance_run(&game, &online, &options, report, amiga_endurance_pump, &context);
+    if (fclose(report)) result = -1;
+    online_set_playing(0); music_play(-1);
+    return result;
 }
 
 /* TRAINING: the training ground, one player, nothing that fights back (not in the profile's record) */
@@ -338,6 +305,8 @@ void menu_accept(void)
         case MAIN_QUIT: quit = 1; break;
         case MAIN_P1: case MAIN_P2: main_profile_action(menu_row - MAIN_P1); break;
         }
+    } else if (menu_page == MENU_RESULTS) {
+        match_results_action();
     } else if (menu_page == MENU_PLAY) {
         switch (menu_row) {
         case 0: menu_change(MENU_LOCAL); break;
@@ -376,7 +345,11 @@ void menu_accept(void)
         case SET_BACK: menu_change(MENU_MAIN); break;
         }
     } else if (menu_page == MENU_REPLAYS) {
-        if (menu_row < nreplays) watch_start(replay_names[menu_row]);
+        if(replay_filters)replay_filter_step(1);
+        else if (menu_row < nreplays) watch_start(replay_names[menu_row]);
+        else if (menu_row == nreplays) replay_name_begin();
+        else if (menu_row == nreplays + 1) replay_star();
+        else if(menu_row==nreplays+2)replay_filter_toggle();
         else menu_change(MENU_TOOLS);
     } else if (menu_page == MENU_ABOUT) {
         menu_change(MENU_MAIN);

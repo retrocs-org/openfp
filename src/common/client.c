@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: MIT */
+#include "common/build_info.h"
+#include "common/client.h"
+#include "common/replay.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "common/client.h"
 #ifndef __amigaos__
 #include "common/http.h"
 #endif
@@ -13,33 +15,54 @@
 
 #define NC_GIVE_UP_MS 12000
 
-int netc_open(NetClient *c, const char *host, uint16_t port, const char *name, const char *password,
-              const uint8_t key[32], int cls, int steer)
+static void client_identity(NetClient *c, const char *name, const char *password,
+                            const uint8_t key[32], int cls, int steer)
 {
     memset(c, 0, sizeof *c);
     if (key) memcpy(c->key, key, 32); else net_random(c->key, 32);
-    c->want_cls = (uint8_t)cls;
-    c->steer = (uint8_t)steer;
-    c->slot = -1;
-    c->winner = -1;
-    c->delay = NET_DELAY;
-    c->mine_hi = NET_DELAY;
+    c->want_cls = (uint8_t)cls; c->steer = (uint8_t)steer;
+    c->slot = c->winner = -1; c->delay = NET_DELAY; c->mine_hi = NET_DELAY;
     snprintf(c->my_name, sizeof c->my_name, "%s", name && name[0] ? name : "Player");
     snprintf(c->password, sizeof c->password, "%s", password ? password : "");
-    if (net_init() != 0 || net_resolve(host, port, &c->server) != 0) {
-        c->state = NC_FAILED;
-        snprintf(c->status, sizeof c->status, "can't find %s", host);
-        return -1;
-    }
+}
+static int client_socket(NetClient *c)
+{
     if ((c->sock = net_open(0)) < 0) { c->state = NC_FAILED; snprintf(c->status, sizeof c->status, "no network"); return -1; }
-    c->socket_open = 1;
-    c->state = NC_CONNECTING;
-    /* Computing the rules fingerprint can take longer than the connect timeout. */
-    net_rules();
-    c->heard = net_ms();
+    c->socket_open = 1; c->state = NC_CONNECTING;
+    net_rules(); c->heard = net_ms();
     snprintf(c->status, sizeof c->status, "calling the server");
     return 0;
 }
+int netc_open(NetClient *c, const char *host, uint16_t port, const char *name, const char *password,
+              const uint8_t key[32], int cls, int steer)
+{
+    client_identity(c, name, password, key, cls, steer);
+    if (net_init() != 0 || net_resolve(host, port, &c->server) != 0) {
+        c->state = NC_FAILED; snprintf(c->status, sizeof c->status, "can't find %s", host); return -1;
+    }
+    return client_socket(c);
+}
+int netc_retry(NetClient *c)
+{
+    NetAddr server = c->server;
+    char name[NET_NAME], password[64], cache[512]; uint8_t key[32];
+    int cls = c->want_cls, steer = c->steer, portrait = c->portrait, side = c->side, watching = c->watching;
+    int wait = c->wait_for_place;
+    if (!netc_can_retry(c)) return -1;
+    memcpy(key, c->key, sizeof key); memcpy(name, c->my_name, sizeof name);
+    memcpy(password, c->password, sizeof password); memcpy(cache, c->cache_dir, sizeof cache);
+    /* A dropout is not a voluntary BYE: preserve the server's reconnect grace.
+     * Reuse the resolved endpoint so no DNS request can block the menu. */
+    if (c->socket_open) net_close(c->sock);
+    free(c->map);
+    client_identity(c, name, password, key, cls, steer);
+    c->server = server; c->portrait = portrait; c->side = side; c->watching = watching;
+    c->wait_for_place = wait; memcpy(c->cache_dir, cache, sizeof cache);
+    memset(password, 0, sizeof password); memset(key, 0, sizeof key);
+    return client_socket(c);
+}
+
+static void send_raw(NetClient *c, const uint8_t *p, int n);
 
 void netc_close(NetClient *c)
 {
@@ -49,7 +72,7 @@ void netc_close(NetClient *c)
         pk_init(&k, b, sizeof b);
         pk_header(&k, NM_BYE);
         pk_u8(&k, 0);
-        net_send(c->sock, &c->server, b, k.n);
+        send_raw(c, b, k.n);
         net_close(c->sock);
     }
     free(c->map);
@@ -71,7 +94,7 @@ void netc_diagnostics(const NetClient *c, char *out, size_t cap)
         "Map bytes: %lu / %lu\nMap retries: %d / cache: %s\n"
         "Match world: %d / lobby world: %d\nOfficial tick: %lu / played: %lu\n"
         "Catch-up: %d ticks / desync: %lu\nStatus: %.95s\n",
-        OFP_VERSION, (unsigned)c->state < sizeof states / sizeof states[0] ? states[c->state] : "UNKNOWN",
+        OFP_BUILD_LABEL, (unsigned)c->state < sizeof states / sizeof states[0] ? states[c->state] : "UNKNOWN",
         c->server_name, address, NET_PROTOCOL, (unsigned)net_rules(), c->server_protocol,
         c->id > 0 ? "received" : "not confirmed", (unsigned long)(c->heard ? now - c->heard : 0), c->rtt, c->delay,
         (unsigned long)c->map_got, (unsigned long)c->map_len, c->map_fails, c->map_cached ? "yes" : "no",
@@ -91,7 +114,16 @@ int netc_save_diagnostics(const NetClient *c, const char *path)
     return ok ? 0 : -1;
 }
 
-static void send_pack(NetClient *c, Pack *k) { if (!k->bad && c->socket_open) net_send(c->sock, &c->server, k->p, k->n); }
+/* to the server: after the WELCOME, every packet but a HELLO ends with the session token it gave us */
+static void send_raw(NetClient *c, const uint8_t *p, int n)
+{
+    uint8_t b[NET_MAX_PACKET + NET_SESSION];
+    if (!c->socket_open || n < 4 || n > NET_MAX_PACKET) return;
+    memcpy(b, p, (size_t)n);
+    if (c->session_on && p[3] != NM_HELLO) { memcpy(b + n, c->session, NET_SESSION); n += NET_SESSION; }
+    net_send(c->sock, &c->server, b, n);
+}
+static void send_pack(NetClient *c, Pack *k) { if (!k->bad) send_raw(c, k->p, k->n); }
 
 /* what the server knows us by: a verifier made from our key and the server's id
  * (so each server sees a different one), and the id of that */
@@ -215,7 +247,9 @@ int netc_lobby_can_start(const NetClient *c)
 
 int netc_lobby_bots(const NetClient *c)
 {
-    int open = (c->match_capacity ? c->match_capacity : MATCH_PLAYERS) - c->nlobby;
+    int people = 0;
+    for (int i = 0; i < c->nlobby; i++) people += !c->lobby[i].afk;
+    int open = (c->match_capacity ? c->match_capacity : MATCH_PLAYERS) - people;
     return open <= 0 ? 0 : c->bots < open ? c->bots : open;
 }
 
@@ -278,6 +312,18 @@ static void send_out_chat(NetClient *c)
     pk_u32(&k, c->out_cseq);
     pk_str(&k, c->out_text, NET_CHAT - 1);
     send_pack(c, &k);
+}
+
+static void send_brief_request(NetClient *c)
+{
+    uint8_t bytes[16];Pack out;
+    pk_init(&out,bytes,sizeof bytes);pk_header(&out,NM_BRIEFREQ);pk_u32(&out,++c->brief_seq);send_pack(c,&out);
+    c->brief_sent=net_ms();
+}
+void netc_briefing(NetClient *c,int open)
+{
+    c->brief_open=open!=0;
+    if(open){c->brief_ready=0;send_brief_request(c);}
 }
 
 void netc_ready(NetClient *c, int ready, int cls)
@@ -501,6 +547,10 @@ static void handle(NetClient *c, uint8_t *buf, int n)
             uint32_t seq = uk_u32(&k);
             if (k.bad) return;
             if (c->state == NC_CONNECTING) c->chat_seq = seq;   /* the chat from here on */
+            if (k.cap - k.n >= NET_SESSION) {           /* (protocol 41 servers: our session token) */
+                uk_bytes(&k, c->session, NET_SESSION);
+                c->session_on = !k.bad;
+            } else if (c->state == NC_CONNECTING) c->session_on = 0;   /* (an older server: none) */
         }
         if (c->state == NC_CONNECTING) {
             c->state = NC_LOBBY;
@@ -508,6 +558,22 @@ static void handle(NetClient *c, uint8_t *buf, int n)
             netc_leaders(c);
         }
         break;
+    case NM_BRIEF: {
+        MatchBriefing brief={0};uint32_t seq=uk_u32(&k);
+        if(!c->brief_open || seq!=c->brief_seq || c->state!=NC_LOBBY)return;
+        brief.key=uk_u32(&k);brief.seed=uk_u32(&k);uk_str(&k,brief.name,sizeof brief.name);
+        brief.width=(uint16_t)uk_u16(&k);brief.height=(uint16_t)uk_u16(&k);brief.seconds=(uint16_t)uk_u16(&k);
+        brief.biome=(uint8_t)uk_u8(&k);brief.extras=(uint8_t)uk_u8(&k);brief.lives=(uint8_t)uk_u8(&k);
+        brief.time_rule=(uint8_t)uk_u8(&k);brief.versus=(uint8_t)uk_u8(&k);brief.arena=(uint8_t)uk_u8(&k);
+        uk_bytes(&k,brief.tiles,sizeof brief.tiles);brief.count=(uint8_t)uk_u8(&k);
+        if(k.bad||!brief.width||!brief.height||brief.biome>=BIOME_COUNT||brief.count>BRIEF_MARKERS)return;
+        for(int i=0;i<BRIEF_GRID*BRIEF_GRID;i++)if(brief.tiles[i]>=TILE_COUNT)return;
+        for(int i=0;i<brief.count;i++){
+            brief.marker[i].x=(uint8_t)uk_u8(&k);brief.marker[i].y=(uint8_t)uk_u8(&k);brief.marker[i].kind=(uint8_t)uk_u8(&k);
+            if(brief.marker[i].x>=BRIEF_GRID||brief.marker[i].y>=BRIEF_GRID||brief.marker[i].kind<BM_CAMP||brief.marker[i].kind>BM_SPAWN)return;
+        }
+        if(!k.bad){c->briefing=brief;c->brief_ready=1;}break;
+    }
     case NM_LOBBY: {
         int i, cnt;
         c->server_state = (int)uk_u8(&k);
@@ -524,7 +590,7 @@ static void handle(NetClient *c, uint8_t *buf, int n)
             p->side = (int)uk_u8(&k);
             p->rtt = (int)uk_u16(&k);
             p->portrait = 0;
-            p->admin = 0;
+            p->admin = p->afk = 0;
         }
         if (k.bad) return;
         c->nlobby = cnt;
@@ -579,6 +645,18 @@ static void handle(NetClient *c, uint8_t *buf, int n)
                         if (k2.cap - k2.n >= 2) {
                             unsigned admins = uk_u16(&k2);
                             for (i = 0; i < cnt; i++) c->lobby[i].admin = (admins >> i) & 1u;
+                        }
+                        if (k2.cap - k2.n >= 2) {
+                            unsigned away = uk_u16(&k2);
+                            for (i = 0; i < cnt; i++) c->lobby[i].afk = (away >> i) & 1u;
+                        }
+                        if (k2.cap - k2.n >= 4) {
+                            uint32_t leave = uk_u32(&k2);
+                            if (leave && leave == c->assignment &&
+                                (c->state == NC_RUNNING || c->state == NC_LOADING)) {
+                                netc_leave_match(c);
+                                snprintf(c->status, sizeof c->status, "AFK: returned to server lobby");
+                            }
                         }
                     }
                 }
@@ -683,7 +761,11 @@ static void handle(NetClient *c, uint8_t *buf, int n)
         free(c->map);
         c->map = len ? (char *)calloc(1, len + 1) : NULL;
         memset(c->tick_id, 0, sizeof c->tick_id);
-        c->mine_hi = (uint32_t)c->delay; c->have = c->used = 0; c->winner = -1;
+        c->mine_hi = (uint32_t)c->delay;
+        c->have = c->used = 0;
+        c->winner = -1;
+        c->end_pending = 0;
+        c->end_tick = 0;
         c->map_cached = 0;
         if (len && c->map && c->cache_dir[0]) {          /* had it before? then no download */
             char path[700];
@@ -763,10 +845,24 @@ static void handle(NetClient *c, uint8_t *buf, int n)
     }
     case NM_END: {
         uint32_t w = uk_u8(&k);
+        if (k.bad)
+            return;
         if (c->state == NC_RUNNING || c->state == NC_LOADING) {
-            c->winner = w == 255 ? -1 : (int)w;
-            c->state = NC_ENDED;
-            snprintf(c->status, sizeof c->status, "match over");
+            if (k.cap - k.n && k.cap - k.n < 8)
+                return;
+            if (k.cap - k.n >= 8) {
+                uint32_t tick = uk_u32(&k), assignment = uk_u32(&k);
+                if (k.bad || assignment != c->assignment || tick > REPLAY_MAX_TICKS || tick < c->used)
+                    return;
+                c->winner = w == 255 ? -1 : (int)w;
+                c->end_tick = tick;
+                c->end_pending = 1;
+                snprintf(c->status, sizeof c->status, "finishing match");
+            } else {
+                c->winner = w == 255 ? -1 : (int)w;
+                c->state = NC_ENDED;
+                snprintf(c->status, sizeof c->status, "match over");
+            }
         }
         break;
     }
@@ -825,6 +921,12 @@ static void handle(NetClient *c, uint8_t *buf, int n)
 
 int netc_step(NetClient *c)
 {
+    if (c->end_pending && c->state == NC_RUNNING && c->used >= c->end_tick) {
+        c->end_pending = 0;
+        c->state = NC_ENDED;
+        snprintf(c->status, sizeof c->status, "match over");
+    }
+
     uint8_t buf[NET_MAX_PACKET];
     NetAddr from;
     uint32_t now;
@@ -859,6 +961,8 @@ int netc_step(NetClient *c)
             }
         }
     }
+    if(c->brief_open && c->state==NC_LOBBY && now-c->brief_sent>=1000)send_brief_request(c);
+    if(c->state==NC_LOADING||c->state==NC_RUNNING)c->brief_open=0;
     if (c->state == NC_RUNNING && netc_behind(c) > 0 && c->have < c->used + 200 && now - c->last_hist >= 20) {
         uint8_t b[16];                                   /* behind the live ticks: the history from where we are */
         Pack k;

@@ -54,15 +54,32 @@ cp -p "$CONFIG" "$BACKUP/server.cfg"
 # Relative map paths must be checked from the same directory used by systemd.
 if ! (cd "$STATE" && "$BUILD/ofp_server" -c "$CONFIG" --check) >"$BACKUP/config-check.log" 2>&1; then
     echo "Configuration check failed. See $BACKUP/config-check.log; server left running." >&2
+    if grep -Eq 'Owner credential missing\.|Server credential expired\.' "$BACKUP/config-check.log"; then
+        OWNER_SETUP=$(mktemp -d /var/tmp/ofp-owner-setup-XXXXXXXX)
+        chmod 755 "$OWNER_SETUP"
+        install -m 755 "$BUILD/ofp_server" "$OWNER_SETUP/ofp_server"
+        echo "Get a setup PIN at https://openfp.retrocs.org/account/#my-servers, pair this server, then rerun this refresh:" >&2
+        printf '  cd %q && sudo -u ofp-server %q -c %q --pair\n' "$STATE" "$OWNER_SETUP/ofp_server" "$CONFIG" >&2
+        printf 'Remove the temporary setup directory after pairing: %q\n' "$OWNER_SETUP" >&2
+    fi
     exit 1
 fi
 
 STAGED_BINARY=$(mktemp "$(dirname "$BINARY")/.ofp_server.XXXXXXXX")
 STAGED_UNIT=$(mktemp "$(dirname "$UNIT")/.ofp-server.service.XXXXXXXX")
 INSTALLING=0
+DRAINING=0
 finish() {
     result=$?
     trap - EXIT
+    if (( result != 0 && DRAINING == 1 )); then
+        # A timeout/cancel must leave the original instance serving normally.
+        if systemctl is-active --quiet "$SERVICE"; then
+            systemctl kill --kill-whom=main --signal=USR2 "$SERVICE" || true
+        else
+            systemctl start "$SERVICE" || true
+        fi
+    fi
     if (( result != 0 && INSTALLING == 1 )); then
         echo "Refresh failed; restoring the previous binary and service." >&2
         set +e
@@ -81,7 +98,32 @@ trap 'exit 143' TERM
 install -m 755 "$BUILD/ofp_server" "$STAGED_BINARY"
 install -m 644 "$SOURCE/packaging/systemd/ofp-server.service" "$STAGED_UNIT"
 
+# Never send USR1 to older builds: its default disposition terminates them.
+if systemctl is-active --quiet "$SERVICE"; then
+    FEATURES=$("$BINARY" --features 2>/dev/null || true)
+    if ! grep -qx 'maintenance=1' <<<"$FEATURES"; then
+        echo "The running version cannot drain safely. After its current match, stop $SERVICE manually and rerun this refresh; it is still running." >&2
+        exit 1
+    fi
+    WAIT_SECONDS=${OFP_REFRESH_WAIT_SECONDS:-1860}
+    [[ $WAIT_SECONDS =~ ^[0-9]{1,4}$ ]] && (( WAIT_SECONDS >= 30 && WAIT_SECONDS <= 7200 )) || {
+        echo "OFP_REFRESH_WAIT_SECONDS must be 30..7200." >&2; exit 1;
+    }
+    echo "Maintenance: waiting for the current match to finish (up to $WAIT_SECONDS seconds)."
+    DRAINING=1
+    systemctl kill --kill-whom=main --signal=USR1 "$SERVICE"
+    DEADLINE=$((SECONDS + WAIT_SECONDS))
+    while systemctl is-active --quiet "$SERVICE"; do
+        if (( SECONDS >= DEADLINE )); then
+            echo "Maintenance timed out; cancelling it and keeping the previous server running." >&2
+            exit 1
+        fi
+        sleep 1
+    done
+    DRAINING=0
+fi
 INSTALLING=1
+# Also clears a stopped/failed unit before installing the replacement.
 systemctl stop "$SERVICE"
 mv -f "$STAGED_BINARY" "$BINARY"
 mv -f "$STAGED_UNIT" "$UNIT"

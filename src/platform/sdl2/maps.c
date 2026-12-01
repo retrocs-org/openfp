@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MIT */
+#include "platform/sdl2/maps.h"
+#include "common/atomic_file.h"
+#include "core/world.h"
 #include "platform/sdl2/pref_path.h"
+#include "platform/sdl2/theme.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "platform/sdl2/maps.h"
-#include "platform/sdl2/theme.h"
-#include "core/world.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
@@ -48,13 +49,29 @@ char *maps_read(const char *path)
     return buf;
 }
 
-int maps_write(const char *path, const char *text)
-{
-    FILE *f = fopen(path, "wb");
+const char *maps_editor_dir(void) {
+    static char dir[1100];
+    if (!dir[0]) {
+        snprintf(dir, sizeof dir, "%seditor/", maps_user_dir());
+#ifdef _WIN32
+        _mkdir(dir);
+#else
+        mkdir(dir, 0755);
+#endif
+    }
+    return dir;
+}
+int maps_write(const char *path, const char *text) {
+    AtomicFile file;
+    FILE *f = atomic_file_open(&file, path);
+    if (!f)
+        return -1;
     size_t n = strlen(text);
-    if (!f) return -1;
-    if (fwrite(text, 1, n, f) != n) { fclose(f); return -1; }
-    return fclose(f) == 0 ? 0 : -1;
+    if (fwrite(text, 1, n, f) != n) {
+        atomic_file_abort(&file);
+        return -1;
+    }
+    return atomic_file_commit(&file);
 }
 
 /* the name= and biome= lines near the top of a map file */

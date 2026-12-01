@@ -13,6 +13,7 @@
  * It is the heart of the match server (see docs/NETWORK.md), and a test bench:
  * a replay that stops matching its checksums means the simulation changed.
  */
+#include "common/build_info.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,9 +22,13 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #endif
-#include "core/match.h"
-#include "common/replay.h"
 #include "common/dump.h"
+#include "common/http.h"
+#include "common/map_playtest.h"
+#include "common/mapcheck.h"
+#include "common/replay.h"
+#include "common/replay_events.h"
+#include "core/match.h"
 
 static Game g;
 
@@ -349,6 +354,7 @@ static int balance(int argc, char **argv)
 /* Observation stays in this tool: no counters or timing enter the simulation. */
 typedef struct {
     uint32_t alive, home, enemy, repair, patrol, attack, carrying, pickups, shots, low_progress;
+    uint32_t captures, early_deaths, stall_episodes, longest_stall;
     int first_enemy;
 } EvalTeam;
 
@@ -368,6 +374,27 @@ static int eval_inside(const Base *b, const Tank *t)
     return x >= b->x0 && x <= b->x1 && y >= b->y0 && y <= b->y1;
 }
 
+typedef struct { int team, failed; uint32_t checked_tick; } PolicyControl;
+static InputBits policy_control(void *ctx, Game *game, int tank)
+{
+    PolicyControl *policy = ctx;
+    char line[80], *end;
+    unsigned long input;
+    uint32_t checksum = 0;
+    if (game->tick % 50 == 0 && policy->checked_tick != game->tick + 1) {
+        checksum = game_checksum(game); policy->checked_tick = game->tick + 1;
+    }
+    InputBits proposed = (game->tanks[tank].team & 1) == policy->team ? ai_think(game, tank) : 0;
+    if (policy->failed) return 0;
+    printf("{\"kind\":\"input\",\"tick\":%u,\"slot\":%d,\"team\":%d,\"checksum\":\"%08x\",\"buttons\":%u}\n",
+           (unsigned)game->tick, tank, game->tanks[tank].team & 1, (unsigned)checksum, (unsigned)proposed);
+    fflush(stdout);
+    if (!fgets(line, sizeof line, stdin)) { policy->failed = 1; return 0; }
+    errno = 0; input = strtoul(line, &end, 10);
+    if (errno || end == line || strcmp(end, "\n") || input > 63) { policy->failed = 1; return 0; }
+    return (InputBits)input;
+}
+
 static int evaluate(int argc, char **argv)
 {
     MatchSetup ms = {0};
@@ -376,14 +403,20 @@ static int evaluate(int argc, char **argv)
     const char *map_path = NULL, *out = NULL, *profile = "server", *goal = "flag";
     char *map;
     unsigned seed = 1, side = 4, minutes = 20;
+    PolicyControl policy = {-1, 0, 0};
     int level = AI_NORMAL, gi = -1, i, k, half, room[2] = {4,4};
     fx sample_x[MAX_TANKS] = {0}, sample_y[MAX_TANKS] = {0};
-    unsigned sample_live[MAX_TANKS] = {0};
+    unsigned sample_live[MAX_TANKS] = {0}, alive_age[MAX_TANKS] = {0}, stalls[MAX_TANKS] = {0};
     for (i = 2; i < argc; i++) {
         const char *opt = argv[i], *value;
         if (i + 1 == argc) { fprintf(stderr, "missing value for %s\n", opt); return 2; }
         value = argv[++i];
-        if (!strcmp(opt, "--map")) map_path = value;
+        if (!strcmp(opt, "--policy-team")) {
+            if (!strcmp(value,"0")) policy.team = 0;
+            else if (!strcmp(value,"1")) policy.team = 1;
+            else { fprintf(stderr,"policy team must be 0 or 1\n"); return 2; }
+        }
+        else if (!strcmp(opt, "--map")) map_path = value;
         else if (!strcmp(opt, "--out")) out = value;
         else if (!strcmp(opt, "--profile")) profile = value;
         else if (!strcmp(opt, "--goal")) goal = value;
@@ -439,18 +472,29 @@ static int evaluate(int argc, char **argv)
     while (g.winner < 0 && !g.time_up && g.tick < minutes * 60u * TICK_RATE) {
         InputBits input[MAX_TANKS] = {0};
         uint8_t flag[MAX_TANKS], reload[MAX_TANKS];
+        unsigned lost[MAX_TANKS];
         for (i = 0; i < g.num_tanks; i++) {
             const Tank *t = &g.tanks[i];
-            flag[i] = t->has_flag; reload[i] = t->reload;
+            flag[i] = t->has_flag; reload[i] = t->reload; lost[i] = t->lost;
             if (g.tick % TICK_RATE == 0) { sample_x[i] = t->x; sample_y[i] = t->y; sample_live[i] = !t->out && !t->respawn && t->active; }
         }
-        game_tick_server(&g,input);
+        if (policy.team >= 0) game_tick_controlled(&g,input,policy_control,&policy);
+        else game_tick_server(&g,input);
+        if (policy.failed) {
+            if (out) replay_free(&replay);
+            fprintf(stderr,"policy input ended or was malformed\n"); free(map); return 1;
+        }
         if (out) replay_tick(&replay,input,&g);
         for (i = 0; i < g.num_tanks; i++) {
             const Tank *t = &g.tanks[i];
             EvalTeam *s = &stats[t->team & 1];
             int mode = g.ai[i].mode;
+            if (t->lost > lost[i] && alive_age[i] && alive_age[i] <= 10u * TICK_RATE) s->early_deaths++;
+            if (!t->active || t->out || t->respawn) { alive_age[i] = 0; stalls[i] = 0; }
+            else alive_age[i]++;
             if (!flag[i] && t->has_flag) s->pickups++;
+            if (!(g.extras & EXTRA_NOFLAGS) && g.winner == t->team && t->has_flag &&
+                t->msg == MSG_WIN) s->captures++;
             if (!reload[i] && t->reload) s->shots++;
             if (!t->active || t->out || t->respawn) { sample_live[i] = 0; continue; }
             s->alive++;
@@ -465,7 +509,11 @@ static int evaluate(int argc, char **argv)
             s->carrying += t->has_flag != 0;
             if (g.tick % TICK_RATE == 0 && sample_live[i] &&
                 (mode == AIM_RAID || mode == AIM_FETCH || mode == AIM_HOME || mode == AIM_HUNT || mode == AIM_CHASE || mode == AIM_RECOVER) &&
-                llabs((long long)t->x - sample_x[i]) < FX(2) && llabs((long long)t->y - sample_y[i]) < FX(2)) s->low_progress++;
+                llabs((long long)t->x - sample_x[i]) < FX(2) && llabs((long long)t->y - sample_y[i]) < FX(2)) {
+                s->low_progress++;
+                if (++stalls[i] == 5) s->stall_episodes++;
+                if (stalls[i] > s->longest_stall) s->longest_stall = stalls[i];
+            } else if (g.tick % TICK_RATE == 0) stalls[i] = 0;
         }
     }
     if (out) {
@@ -486,14 +534,123 @@ static int evaluate(int argc, char **argv)
         else if (g.extras & EXTRA_KILLCONF) objective = g.kc_score[k];
         else if (g.extras & EXTRA_WARLORD) objective = g.jug_score[k];
         else if (g.extras & EXTRA_HILL) objective = g.hill[k] / TICK_RATE;
-        printf("%s{\"alive_ticks\":%u,\"home_ticks\":%u,\"enemy_base_ticks\":%u,\"repair_ticks\":%u,\"patrol_ticks\":%u,\"attack_ticks\":%u,\"carrying_ticks\":%u,\"flag_pickups\":%u,\"shots\":%u,\"low_progress_seconds\":%u,\"first_enemy_base_tick\":%d,\"score\":%u,\"tank_kills\":%u,\"deaths\":%u,\"rescued\":%u,\"objective_score\":%u}",
-               k ? "," : "",s->alive,s->home,s->enemy,s->repair,s->patrol,s->attack,s->carrying,s->pickups,s->shots,s->low_progress,s->first_enemy,score,kills,lost,saved,objective);
+        printf("%s{\"alive_ticks\":%u,\"home_ticks\":%u,\"enemy_base_ticks\":%u,\"repair_ticks\":%u,\"patrol_ticks\":%u,\"attack_ticks\":%u,\"carrying_ticks\":%u,\"flag_pickups\":%u,\"shots\":%u,\"low_progress_seconds\":%u,\"first_enemy_base_tick\":%d,\"score\":%u,\"tank_kills\":%u,\"deaths\":%u,\"rescued\":%u,\"objective_score\":%u,\"flag_captures\":%u,\"early_deaths\":%u,\"stall_episodes\":%u,\"longest_stall_seconds\":%u}",
+               k ? "," : "",s->alive,s->home,s->enemy,s->repair,s->patrol,s->attack,s->carrying,s->pickups,s->shots,s->low_progress,s->first_enemy,score,kills,lost,saved,objective,s->captures,s->early_deaths,s->stall_episodes,s->longest_stall);
     }
     puts("]}"); free(map); return 0;
 }
 
+static int fairness(int argc, char **argv)
+{
+    char *text; MatchSetup setup = {0}; static MapCheck check; int x,y,side,k;
+    Replay replay = {0}; ReplayEvents events = {0};
+    if ((argc != 3 && !(argc == 5 && !strcmp(argv[3], "--replay"))) || !(text = read_text(argv[2]))) { fprintf(stderr,"Cannot read map.\n"); return 1; }
+    setup.seed = 1; setup.players = 2; setup.camp_garages = 4;
+    if (match_start(&g,&setup,text)) { free(text); fprintf(stderr,"Map is invalid or too large.\n"); return 1; }
+    for (k=3;k<argc;k++) {
+        if (strcmp(argv[k],"--replay") || k+1>=argc || replay_load(&replay,argv[++k])) { free(text); fprintf(stderr,"Use --replay FILE.ofprep.\n"); return 1; }
+        if (!replay.map || strcmp(replay.map,text)) { free(text); replay_free(&replay); fprintf(stderr,"Replay map differs from the supplied map.\n"); return 1; }
+        if (replay_events_begin(&events,&replay)) { free(text); replay_free(&replay); return 1; }
+        while (!events.complete) replay_events_step(&events,512);
+        if (events.failed) { free(text); replay_events_free(&events); replay_free(&replay); fprintf(stderr,"Replay checksum mismatch.\n"); return 1; }
+    }
+    map_check_playability(&g, &check, map_playtest_mode(&g.map, text));
+    printf("{\"width\":%d,\"height\":%d,\"tile_size\":%d,\"arena\":%s,\"tick_rate\":%d,\"routes\":[",g.map.w,g.map.h,TILE_SIZE,g.map.arena?"true":"false",TICK_RATE);
+    for(y=0;y<g.map.h;y++) {
+        if(y) putchar(','); putchar('"');
+        for(x=0;x<g.map.w;x++) putchar("0123456789abcdef"[check.route[y][x]&15]);
+        putchar('"');
+    }
+    printf("],\"blocked\":[");
+    for(y=0;y<g.map.h;y++) {
+        if(y) putchar(','); putchar('"');
+        for(x=0;x<g.map.w;x++) putchar(tile_info[g.map.type[y][x]].flags & TF_SOLID ? '1':'0');
+        putchar('"');
+    }
+    printf("],\"objectives\":[");
+    for(side=k=0;side<2;side++) for(x=0;x<check.metric_count[side];x++,k++) {
+        MapRouteMetric *m=&check.metrics[side][x];
+        printf("%s{\"team\":%d,\"kind\":\"%s\",\"x\":%d,\"y\":%d,\"tiles\":%d,\"source\":%d,\"from_x\":%d,"
+               "\"from_y\":%d,\"breach\":%s}",
+               k ? "," : "", side, m->kind, m->x, m->y, m->distance, m->source, m->from_x, m->from_y,
+               m->breach ? "true" : "false");
+    }
+    printf("],\"issues\":[");
+    for(k=0;k<check.count;k++) { char quoted[256]; http_json_str(quoted,sizeof quoted,check.issues[k].text); printf("%s%s",k?",":"",quoted); }
+    printf("],\"deaths\":[");
+    for(k=0,x=0;k<(int)events.count;k++) if(events.events[k].kind==RE_DEATH) {
+        const ReplayEvent *e=&events.events[k];
+        printf("%s{\"x\":%d,\"y\":%d,\"team\":%u,\"tick\":%u,\"early\":%s}",x++?",":"",e->x/TILE_SIZE,e->y/TILE_SIZE,e->team,(unsigned)e->tick,e->value<=10*TICK_RATE?"true":"false");
+    }
+    printf("],\"replay_ticks\":%u,\"events_truncated\":%s}\n",(unsigned)replay.ticks,events.truncated?"true":"false");
+    free(text); replay_events_free(&events); replay_free(&replay); return 0;
+}
+
+static int editor_playtest(int argc, char **argv) {
+    unsigned pairs = 10, seconds = 90;
+    const char *output = NULL;
+    char *text;
+    if (argc < 3)
+        return 2;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--pairs") && i + 1 < argc)
+            pairs = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
+            seconds = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc)
+            output = argv[++i];
+        else
+            return 2;
+    }
+    if (!output || pairs < 1 || pairs > 25 || seconds < 1 || seconds > 300) {
+        fputs("Use playtest MAP --pairs 1..25 --seconds 1..300 --out NEW.html\n", stderr);
+        return 2;
+    }
+    text = read_text(argv[2]);
+    if (!text)
+        return 1;
+    MapPlaytest *test = map_playtest_begin(text, pairs, seconds);
+    free(text);
+    if (!test) {
+        fputs("Invalid map or not enough memory.\n", stderr);
+        return 1;
+    }
+    while (!map_playtest_step(test, 64)) {
+    }
+    MapPlaytestStats stats;
+    map_playtest_stats(test, &stats);
+    if (stats.failed) {
+        fprintf(stderr, "%s\n", stats.error);
+        map_playtest_free(test);
+        return 1;
+    }
+    FILE *f = fopen(output, "wbx");
+    if (!f) {
+        fputs("Choose a new, writable report filename.\n", stderr);
+        map_playtest_free(test);
+        return 1;
+    }
+    int failed = map_playtest_html(test, f);
+    if (fclose(f))
+        failed = 1;
+    if (failed)
+        remove(output);
+    if (!failed)
+        printf("%u paired matches: camp %u, fortress %u, draws %u; report %s\n", stats.completed,
+               stats.wins[0], stats.wins[1], stats.draws, output);
+    map_playtest_free(test);
+    return failed ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
+#ifdef OFP_WEB_CORE_ID
+    if(argc==2&&!strcmp(argv[1],"--web-signature")){puts(OFP_WEB_CORE_ID);return 0;}
+#endif
+    if (argc == 2 && !strcmp(argv[1], "--version")) { printf("ofp_match %s\n", OFP_BUILD_LABEL); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "playtest"))
+        return editor_playtest(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "fairness")) return fairness(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "bots")) return bots(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "balance")) return balance(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "evaluate")) return evaluate(argc, argv);
@@ -501,12 +658,20 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "verify")) return verify(argv[2]);
     if (argc >= 4 && !strcmp(argv[1], "dump")) return dump_cmd(argc, argv);
     if (argc >= 4 && !strcmp(argv[1], "diff")) return diff_cmd(argv[2], argv[3]);
-    fprintf(stderr, "usage: ofp_match bots [--seed N] [--world NAME] [--map FILE] [--extras N] [--storm] [--ticks N] [--out FILE]\n"
-                    "       ofp_match evaluate --map FILE [--goal flag|conquest|hill|annihilation|deathmatch|warlord|killconfirmed|hardpoint]\n"
-                    "                          [--profile server|local] [--level easy|normal|hard] [--side 1..4] [--seed N] [--minutes 1..30] [--out REPLAY]\n"
+    fprintf(stderr, "usage: ofp_match bots [--seed N] [--world NAME] [--map FILE] [--extras N] [--storm] "
+                    "[--ticks N] [--out FILE]\n"
+                    "       ofp_match evaluate --map FILE [--goal "
+                    "flag|conquest|hill|annihilation|deathmatch|warlord|killconfirmed|hardpoint]\n"
+                    "                          [--policy-team 0|1] (offline interactive worker)\n"
+                    "                          [--profile server|local] [--level easy|normal|hard] [--side "
+                    "1..4] [--seed N] [--minutes 1..30] [--out REPLAY]\n"
                     "       ofp_match verify FILE.ofprep\n"
                     "       ofp_match check-map FILE.ofpmap\n"
-                    "       ofp_match balance [--goal flag|conquest|hill|annihilation|deathmatch|warlord] [--level easy|normal|hard]\n"
-                    "                         [--side N] [--seeds N] [--random N] [--world NAME] [--minutes M] [--jobs N] [--size small|medium|large|huge] [--csv FILE] [MAP.ofpmap ...]\n");
+                    "       ofp_match fairness FILE.ofpmap [--replay FILE.ofprep]\n"
+                    "       ofp_match playtest FILE.ofpmap --pairs 10 --seconds 90 --out NEW.html\n"
+                    "       ofp_match balance [--goal flag|conquest|hill|annihilation|deathmatch|warlord] "
+                    "[--level easy|normal|hard]\n"
+                    "                         [--side N] [--seeds N] [--random N] [--world NAME] [--minutes "
+                    "M] [--jobs N] [--size small|medium|large|huge] [--csv FILE] [MAP.ofpmap ...]\n");
     return 1;
 }

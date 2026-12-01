@@ -29,10 +29,10 @@ void menu_show_local(void *menu) { Menu *m = (Menu *)menu; m->page = PAGE_LOCAL;
 
 /* the Original world is the 1987 game's: one or two players */
 static int world_takes(const Style *st, int players) { return !st->faithful || players <= 2; }
-enum { N_NAME, N_QUICK, N_FIND, N_JOIN, N_BACK, N_ROWS };   /* (JOIN: DIRECT CONNECT, a window of its own) */
+enum { N_NAME, N_QUICK, N_FIND, N_JOIN, N_SOCIAL, N_BACK, N_ROWS };   /* (JOIN: DIRECT CONNECT, a window of its own) */
 enum { D_ADDRESS, D_PASSWORD, D_SAVE, D_CONNECT, D_CANCEL, D_ROWS };
 enum { OPT_RADAR, OPT_SIDES, OPT_LIVES, OPT_TIME, OPT_POWERUPS, OPT_BACK, OPT_ROWS };
-enum { GRAPH_VIEW, GRAPH_MARKS, GRAPH_EFFECTS, GRAPH_EXPLOSIONS, GRAPH_FIRES, GRAPH_WEATHER, GRAPH_SCREEN, GRAPH_AUTO, GRAPH_BACK, GRAPH_ROWS };
+enum { GRAPH_VIEW, GRAPH_MARKS, GRAPH_EFFECTS, GRAPH_EXPLOSIONS, GRAPH_FIRES, GRAPH_WEATHER, GRAPH_SCREEN, GRAPH_AUTO, GRAPH_CONTRAST, GRAPH_FLASHES, GRAPH_BACK, GRAPH_ROWS };
 enum { AUDIO_MUSIC, AUDIO_EFFECTS, AUDIO_BACK, AUDIO_ROWS };
 /* (the steering, TANK or ORIGINAL: each player's own, in their profile window) */
 enum { K_PAIR = 2 * ACT_COUNT, K_DEFAULTS, K_BACK, K_ROWS, K_PAD_LAYOUT = 90, K_PAD_FIRE, K_PAD_MINE };
@@ -183,9 +183,7 @@ static void fit_original_map(Settings *s, const MenuEnv *e)
 
 /* step a value row left (-1) or right (+1); returns 1 if anything changed */
 /* QUICK MATCH's modes (netui.h): the server's goal words, and their names (0: any) */
-const char *const quick_goal_key[QUICK_GOALS] = { "", "flag", "conquest", "hardpoint", "deathmatch", "killconfirmed", "annihilation", "warlord" };
-const char *const quick_goal_name[QUICK_GOALS] = { "ANY MODE", "CAPTURE THE FLAG", "CONQUEST", "HARDPOINT", "TEAM DEATHMATCH",
-                                                    "KILL CONFIRMED", "ANNIHILATION", "WARLORD" };
+
 
 static int step(Menu *m, Settings *s, const MenuEnv *e, int dir)
 {
@@ -295,6 +293,8 @@ static int step(Menu *m, Settings *s, const MenuEnv *e, int dir)
         case GRAPH_FIRES: s->ground_fires = !s->ground_fires; return 1;
         case GRAPH_WEATHER: s->weather_effects = !s->weather_effects; return 1;
         case GRAPH_AUTO: s->auto_effects ^= 1; return 1;
+        case GRAPH_CONTRAST: s->high_contrast ^= 1; return 1;
+        case GRAPH_FLASHES: s->reduced_flashes ^= 1; return 1;
         case GRAPH_SCREEN: s->fullscreen = !s->fullscreen; return 1;
         default: return 0;
         }
@@ -434,6 +434,7 @@ int menu_update(Menu *m, Settings *s, const MenuEnv *e, InputBits nav, int key, 
         }
         if (m->page == PAGE_NET) {
             if (m->row == N_FIND) return MENU_FIND;
+            if (m->row == N_SOCIAL) return MENU_SOCIAL;
             if (m->row == N_QUICK) return MENU_QUICK;
             if (m->row == N_JOIN) { m->page = PAGE_DIRECT; m->row = D_ADDRESS; return MENU_CHANGED; }   /* the window */
             if (m->row == N_BACK) { m->page = PAGE_MAIN; m->row = G_NET; return MENU_CHANGED; }
@@ -514,7 +515,7 @@ static int no_arrows;                 /* key rows don't change with left/right *
  * what you can change, an amber bar for where you are */
 static const Rgb M_STEEL = { 24, 26, 22 }, M_STEEL_HI = { 58, 60, 52 }, M_BRONZE = { 168, 122, 56 },
                  M_LABEL = { 204, 196, 170 }, M_VALUE = { 250, 196, 64 }, M_DIM = { 104, 100, 86 },
-                 M_BAR = { 232, 176, 48 }, M_BAR_DARK = { 150, 104, 24 }, M_INK = { 22, 16, 8 },
+                 M_BAR = { 232, 176, 48 }, M_INK = { 22, 16, 8 },
                  M_LINE = { 54, 54, 46 }, M_OURS = { 90, 150, 255 }, M_THEIRS = { 255, 80, 60 };
 
 void menu_panel(SDL_Renderer *r, int x, int y, int w, int h)
@@ -534,12 +535,8 @@ static void row(SDL_Renderer *r, const HudColors *c, int x, int y, int w, int se
                 const char *label, const char *value, int dim)
 {
     (void)c; (void)blink;
-    if (selected) {                                     /* an amber bar across the whole row */
-        ui_fill(r, x - 6, y - 2, w + 16, 12, M_BAR);
-        ui_fill(r, x - 6, y + 9, w + 16, 1, M_BAR_DARK);
-        ui_fill(r, x - 6, y - 2, 2, 12, M_BAR_DARK);
-    }
-    ui_text(r, x, y, 1, selected ? M_INK : dim ? M_DIM : M_LABEL, label);
+    Rgb fg = ui_focus(r, x - 6, y - 2, w + 16, 11, selected, !dim);
+    ui_text(r, x, y, 1, fg, label);
     if (value) {
         char buf[200];
         int vw, room = w - ui_text_width(label, 1) - 8 - (selected && !dim && !no_arrows ? 10 : 0);
@@ -555,7 +552,7 @@ static void row(SDL_Renderer *r, const HudColors *c, int x, int y, int w, int se
             (void)n;
             vw = ui_text_width(buf, 1);
         }
-        ui_text(r, x + w - vw, y, 1, selected ? M_INK : dim ? M_DIM : M_VALUE, buf);
+        ui_text(r, x + w - vw, y, 1, dim ? M_DIM : selected ? M_INK : M_VALUE, buf);
         if (selected && !dim && !no_arrows) {
             ui_icon(r, ICON_LEFT, x + w - vw - 10, y, M_INK);
             ui_icon(r, ICON_RIGHT, x + w + 2, y, M_INK);
@@ -576,7 +573,7 @@ static void graphics_preview(SDL_Renderer *r, const Theme *theme, const Style *s
     const char *caption = s->zoom ? "CLOSE-UP VIEW" : "WIDE VIEW";
     SDL_Rect field = { x + 9, 78, w - 18, 61 };
     uint32_t now = SDL_GetTicks(), phase = now % 2400;
-    int show_combat = m->row == GRAPH_EFFECTS;
+    int show_combat = m->row == GRAPH_EFFECTS || m->row == GRAPH_FLASHES;
     int impact = show_combat && phase < 180;
     int offset = impact && s->effects ? (int)(phase / 30 % 3) - 1 : 0;
     int size = m->row == GRAPH_VIEW && s->zoom ? 2 : 1;
@@ -616,12 +613,12 @@ static void graphics_preview(SDL_Renderer *r, const Theme *theme, const Style *s
             ui_fill(r, cx + offset - 2, cy - 19, 4, 4, M_VALUE);
             ui_fill(r, cx + offset + spread, cy - 20, 2, 2, M_VALUE);
             ui_fill(r, cx + offset - spread, cy - 16, 2, 2, M_BAR);
-            if (s->effects && phase < 95) {
+            if (s->effects && !s->reduced_flashes && phase < 95) {
                 SDL_SetRenderDrawColor(r, 255, 244, 208, (Uint8)(64 - phase * 64 / 95));
                 SDL_RenderFillRect(r, &field);
             }
         }
-        caption = s->effects ? "SHAKE + FLASH" : "CALM CAMERA";
+        caption = s->reduced_flashes ? "SOFT FLASHES" : s->effects ? "SHAKE + FLASH" : "CALM CAMERA";
     } else if (m->row == GRAPH_EXPLOSIONS) {
         if (s->explosions != EXPLOSIONS_OFF && phase < 600) {
             int spread = s->explosions == EXPLOSIONS_FULL ? (int)phase / 45 + 2 : 3;
@@ -648,6 +645,11 @@ static void graphics_preview(SDL_Renderer *r, const Theme *theme, const Style *s
     } else if (m->row == GRAPH_WEATHER) {
         if (s->weather_effects) render_weather(r, &field, now / 20, WEATHER_RAIN, TIME_DAY, 0);
         caption = s->weather_effects ? "RAIN SAMPLE" : "WEATHER OFF";
+    } else if (m->row == GRAPH_CONTRAST) {
+        ui_fill(r, field.x, field.y, field.w, field.h, s->high_contrast ? (Rgb){0,0,0} : (Rgb){40,42,35});
+        ui_fill(r, cx - 20, cy, 3, 3, (Rgb){100,205,255});
+        ui_text(r, cx + 12, cy - 2, 1, (Rgb){255,180,40}, "X");
+        caption = s->high_contrast ? "HIGH CONTRAST" : "STANDARD RADAR";
     } else if (m->row == GRAPH_SCREEN) {
         caption = s->fullscreen ? "FULL DISPLAY" : "WINDOWED";
     }
@@ -707,6 +709,28 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
                                              "SERVERS ON THE INTERNET OR YOUR NETWORK", NULL, "MAP EDITOR, REPLAYS AND BENCHMARK",
                                              "GAME OPTIONS, GRAPHICS, AUDIO AND CONTROLS", "SOUNDTRACK CREDITS", "" };
         int i2, px2 = 120, pw2 = 144;
+#ifdef OFP_TVOS
+        menu_panel(r, 16, 50, 190, 126);
+        for (i2 = 0; i2 < G_ROWS; i2++) {
+            const char *lb = i2 == G_TRAINING ? (m->solo ? "DAILY CHALLENGE" : "TRAINING")
+                             : i2 == G_QUIT ? "TITLE SCREEN" : labels[i2];
+            int yy = 57 + i2 * 17, on = m->row == i2;
+            ui_fill(r, 23, yy - 2, 176, 15, on ? M_VALUE : (Rgb){ 31, 36, 29 });
+            ui_text_bold(r, 29, yy + 2, 1, on ? (Rgb){ 20, 18, 10 } : M_LABEL, lb);
+            if (on) ui_text(r, 183, yy + 2, 1, (Rgb){ 20, 18, 10 }, ">");
+        }
+        menu_panel(r, 216, 50, sw - 232, 126);
+        fit_centre(r, 216, sw - 232, 61, M_VALUE, "APPLE TV");
+        divider(r, 224, 75, sw - 248);
+        snprintf(buf, sizeof buf, "%d GAMEPAD%s", input_pad_count(), input_pad_count() == 1 ? "" : "S");
+        fit_centre(r, 216, sw - 232, 85, M_LABEL, buf);
+        fit_centre(r, 216, sw - 232, 109, M_VALUE, input_select_name(signin_count() ? signin_device(0) : -1));
+        fit_centre(r, 216, sw - 232, 121, M_LABEL, "SELECT / JOIN");
+        fit_centre(r, 216, sw - 232, 142, M_VALUE, input_back_name(signin_count() ? signin_device(0) : -1));
+        fit_centre(r, 216, sw - 232, 154, M_LABEL, "GO BACK");
+        if (SDL_GetTicks() < m->notice_until) hint(r, sw, 201, m->notice);
+        return;
+#endif
         menu_panel(r, px2 - 16, 58, pw2 + 32, 130);
         for (i2 = 0; i2 < G_ROWS; i2++) {
             const char *lb = i2 == G_TRAINING ? (m->solo ? "DAILY CHALLENGE" : "TRAINING") : labels[i2];
@@ -716,7 +740,7 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         if (SDL_GetTicks() < m->notice_until) ui_text(r, (sw - ui_text_width(m->notice, 1)) / 2, 201, 1, M_VALUE, m->notice);
         else hint(r, sw, 201, m->row == G_TRAINING ? (m->solo ? "TODAY'S, THE SAME FOR ALL (LEFT/RIGHT)"
                                                               : "FIRST STEPS (LEFT/RIGHT: DAILY CHALLENGE)")
-                            : hints[m->row] && hints[m->row][0] ? hints[m->row] : (input_pad_count() ? "D-PAD/STICK AND A   HOLD B: SIGN OUT" : "ARROWS AND FIRE   ESC: QUIT"));
+                            : hints[m->row] && hints[m->row][0] ? hints[m->row] : input_menu_prompt(signin_count() ? signin_device(0) : -1));
         return;
     }
     if (m->page == PAGE_LOCAL) {                         /* LOCAL GAME: how many, what kind, where */
@@ -792,14 +816,14 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         fit_centre(r, lx - 6, lw + 12, y + 16, M_LABEL, buf);   /* (in the left box, under BACK) */
         if (SDL_GetTicks() < m->notice_until) ui_text(r, (sw - ui_text_width(m->notice, 1)) / 2, 201, 1, M_VALUE, m->notice);
         else hint(r, sw, 201, m->row == M_MAP ? "FIRE: MORE MAPS FROM THE WEB SITE"
-                            : (input_pad_count() ? "D-PAD/STICK AND A   B: BACK" : "ARROWS AND FIRE   ESC: BACK"));
+                            : input_menu_prompt(signin_count() ? signin_device(0) : -1));
         return;
     }
     if (m->page == PAGE_NET) {
         char tx[300];
         int y0 = 54, cur = blink;
         px = 92; pw = sw - 184;                          /* (four rows: a box their size) */
-        menu_panel(r, px - 22, 44, pw + 44, 108);
+        menu_panel(r, px - 22, 44, pw + 44, 122);
         ui_text_bold(r, px, y0, 1, M_VALUE, "NETWORK GAME");
         divider(r, px - 6, y0 + 11, pw + 12);
         no_arrows = 1;                                    /* nothing here steps left/right */
@@ -822,8 +846,10 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         row(r, c, px, y0 + 51, pw, m->row == N_FIND, blink, "FIND SERVERS", NULL, 0);
         /* or straight to one, by its address (a window: address, password) */
         row(r, c, px, y0 + 62, pw, m->row == N_JOIN, blink, "DIRECT CONNECT", NULL, 0);
-        divider(r, px - 6, y0 + 78, pw + 12);
-        row(r, c, px, y0 + 83, pw, m->row == N_BACK, blink, "BACK", NULL, 0);
+        char social_label[32];snprintf(social_label,sizeof social_label,"CLOUD FRIENDS (%d)",m->social_pending);
+        row(r,c,px,y0+73,pw,m->row==N_SOCIAL,blink,social_label,NULL,0);
+        divider(r, px - 6, y0 + 91, pw + 12);
+        row(r, c, px, y0 + 97, pw, m->row == N_BACK, blink, "BACK", NULL, 0);
         no_arrows = 0;
         if (SDL_GetTicks() < m->notice_until) ui_text(r, (sw - ui_text_width(m->notice, 1)) / 2, 200, 1, M_VALUE, m->notice);
         else hint(r, sw, 200, m->row == N_FIND ? "PUBLIC SERVERS, AND YOUR OWN"
@@ -851,7 +877,7 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         row(r, c, px, 138, pw, m->row == D_CANCEL, blink, "CANCEL", NULL, 0);
         hint(r, sw, 200, m->row == D_ADDRESS ? "A NAME OR AN IP ADDRESS, AND :PORT IF NOT 29870"
                         : m->row == D_PASSWORD ? "ONLY FOR A SERVER THAT ASKS FOR ONE" : m->row == D_SAVE ? "IN FIND SERVERS, UNDER MY SERVERS"
-                        : input_pad_count() ? "A: CHOOSE   B: CANCEL" : "ENTER: CHOOSE   ESC: CANCEL");
+                        : input_confirm_prompt(signin_count() ? signin_device(0) : -1));
         return;
     }
     if (m->page == PAGE_CHALLENGES) {
@@ -900,6 +926,18 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         static const char *const tool_items[] = { "MAP EDITOR", "REPLAYS & AWARDS", "BENCHMARK", "FIELD CHALLENGES", "CONTROLLER TEST", "BACK" };
         int tools = m->page == PAGE_TOOLS, count = rows_of(m->page);
         const char *const *items = tools ? tool_items : settings_items;
+#ifdef OFP_TVOS
+        menu_panel(r, 24, 48, sw - 48, 148);
+        ui_text_bold(r, 34, 57, 1, M_VALUE, tools ? "TOOLS" : "SETTINGS");
+        divider(r, 34, 70, sw - 68);
+        for (i = 0; i < count; i++) {
+            int yy = 80 + i * 18, on = m->row == i;
+            ui_fill(r, 34, yy - 3, sw - 68, 15, on ? M_VALUE : (Rgb){ 31, 36, 29 });
+            ui_text_bold(r, 42, yy, 1, on ? (Rgb){ 20, 18, 10 } : M_LABEL, items[i]);
+            if (on) ui_text(r, sw - 50, yy, 1, (Rgb){ 20, 18, 10 }, ">");
+        }
+        return;
+#endif
         menu_panel(r, px - 22, 48, pw + 44, 114);
         ui_text_bold(r, px, 58, 1, M_VALUE, tools ? "TOOLS" : "SETTINGS");
         divider(r, px - 6, 70, pw + 12);
@@ -916,7 +954,7 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         int back = rows_of(m->page) - 1;
         if (game_options) { px = 30; pw = sw - 165; }
         if (graphics) { px = 30; pw = sw - 196; }
-        menu_panel(r, px - 22, 48, pw + 44, 114);
+        menu_panel(r, px - 22, 48, pw + 44, graphics ? 118 : 114);
         ui_text_bold(r, px, 58, 1, M_VALUE, game_options ? "GAME OPTIONS" : graphics ? "GRAPHICS" : "AUDIO");
         divider(r, px - 6, 70, pw + 12);
         if (game_options) {
@@ -937,14 +975,15 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
         } else if (graphics) {
             const Style *style = e->num_styles ? &e->styles[style_index(s, e)] : NULL;
             static const char *const explosions[] = { "FULL", "SIMPLE", "OFF" };
-            row(r, c, px, 76, pw, m->row == GRAPH_VIEW, blink, "VIEW", s->zoom ? "CLOSE-UP" : "WIDE", 0);
-            row(r, c, px, 87, pw, m->row == GRAPH_MARKS, blink, "MARKS", s->red_marks ? "ALL" : "NO BLOOD", 0);
-            row(r, c, px, 98, pw, m->row == GRAPH_EFFECTS, blink, "COMBAT FX", s->effects ? "FULL" : "CALM", 0);
-            row(r, c, px, 109, pw, m->row == GRAPH_EXPLOSIONS, blink, "EXPLOSIONS", explosions[s->explosions], 0);
-            row(r, c, px, 120, pw, m->row == GRAPH_FIRES, blink, "GROUND FIRES", s->ground_fires ? "ON" : "OFF", 0);
-            row(r, c, px, 131, pw, m->row == GRAPH_WEATHER, blink, "WEATHER EFFECTS", s->weather_effects ? "ON" : "OFF", 0);
-            row(r, c, px, 142, pw, m->row == GRAPH_SCREEN, blink, "SCREEN", s->fullscreen ? "FULLSCREEN" : "WINDOW", 0);
-            row(r, c, px, 153, pw, m->row == GRAPH_AUTO, blink, "AUTO EFFECTS", s->auto_effects ? "ON" : "OFF", 0);
+            static const char *const names[] = { "VIEW", "MARKS", "COMBAT FX", "EXPLOSIONS", "GROUND FIRES", "WEATHER EFFECTS", "SCREEN", "AUTO EFFECTS", "HIGH CONTRAST", "REDUCED FLASHES" };
+            const char *values[] = { s->zoom ? "CLOSE-UP" : "WIDE", s->red_marks ? "ALL" : "NO BLOOD",
+                s->effects ? "FULL" : "CALM", explosions[s->explosions], s->ground_fires ? "ON" : "OFF",
+                s->weather_effects ? "ON" : "OFF", s->fullscreen ? "FULLSCREEN" : "WINDOW", s->auto_effects ? "ON" : "OFF",
+                s->high_contrast ? "ON" : "OFF", s->reduced_flashes ? "ON" : "OFF" };
+            int first = m->row >= 8 ? GRAPH_BACK - 8 : 0;
+            for (i = first; i < first + 8; i++) row(r, c, px, 76 + (i - first) * 11, pw, m->row == i, blink, names[i], values[i], 0);
+            snprintf(buf, sizeof buf, "%d-%d/%d", first + 1, first + 8, GRAPH_BACK);
+            ui_text(r, px + pw - ui_text_width(buf, 1), 58, 1, M_DIM, buf);
             graphics_preview(r, t, style, m, s, sw - 135, 127);
         } else {
             row(r, c, px, 79, pw, m->row == AUDIO_MUSIC, blink, "MUSIC VOLUME", NULL, 0);
@@ -964,6 +1003,8 @@ void menu_draw(SDL_Renderer *r, const Theme *t, const Menu *m, const Settings *s
                 [GRAPH_WEATHER] = "RAIN, SNOW AND OTHER MAP WEATHER",
                 [GRAPH_SCREEN] = "WINDOW OR EDGE-TO-EDGE FULLSCREEN",
                 [GRAPH_AUTO] = "REDUCE DECORATION WHEN FRAMES ARE SLOW",
+                [GRAPH_CONTRAST] = "DARK RADAR, BRIGHT SIDES AND SHAPED MARKERS",
+                [GRAPH_FLASHES] = "NO LIGHTNING OR BRIGHT COMBAT FLASHES",
                 [GRAPH_BACK] = "SAVED AS YOU GO"
             };
             hint(r, sw, 203, help[m->row]);

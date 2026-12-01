@@ -434,10 +434,10 @@ body.zoom-open { overflow:hidden; }
 .tank-choice-title { display:flex; align-items:center; gap:10px; }
 .tank-choice-title strong { font-size:22px; line-height:1.2; }
 .tank-visual { display:grid; place-items:center; height:176px; background-color:var(--bg2); background-image:linear-gradient(#d3d4c74d 1px,transparent 1px),linear-gradient(90deg,#d3d4c74d 1px,transparent 1px); background-size:22px 22px; overflow:hidden; }
-.tank-sprite { position:relative; display:block; width:176px; height:176px; background:url('/assets/sprites/tanks-classic.png') no-repeat; background-size:5632px 1056px; background-position:0 calc(var(--chassis) * -352px); image-rendering:pixelated; transform:scale(var(--scale)); }
+.tank-sprite { position:relative; display:block; width:176px; height:176px; background:url('/assets/sprites/tanks-classic.png') no-repeat; background-size:5632px 1408px; background-position:0 calc(var(--chassis) * -352px); image-rendering:pixelated; transform:scale(var(--scale)); }
 .tank-rack { position:absolute; inset:0; width:176px; height:176px; shape-rendering:crispEdges; }
 .tank-description,.tank-capacity { font-size:13px; color:var(--muted); font-weight:400; }
-.tank-stat { display:grid; grid-template-columns:90px minmax(0,1fr); gap:14px; align-items:center; font-size:13px; }
+.tank-stat { display:grid; grid-template-columns:156px minmax(0,1fr); gap:14px; align-items:center; font-size:13px; }
 .tank-stat > span { display:flex; justify-content:space-between; gap:8px; }
 .tank-stat meter { width:100%; height:12px; accent-color:var(--amber); }
 .tank-stat meter::-webkit-meter-bar { background:var(--bg2); border:0; border-radius:2px; }
@@ -497,3 +497,45 @@ body.zoom-open { overflow:hidden; }
 .account-pending p { margin:0 0 12px; }
 .account-pending .btn,.account-save-retry { padding:8px 16px; font-size:13px; }
 @media(max-width:700px) { .account-credentials,.account-identity { grid-template-columns:1fr; gap:14px; } }
+
+.account-device-table { overflow-x: auto; margin-block: 1.5rem; }
+.account-device-table table { width: 100%; border-collapse: collapse; }
+.account-device-table th, .account-device-table td { text-align: left; padding: .8rem; border-bottom: 1px solid var(--line, #d8d8cb); }
+.account-device-table form { margin: 0; }
+.account-device-table .btn { white-space: nowrap; }
+
+.account-devices { margin-top:28px; }
+
+.account-save-conflict { display:flex; flex-wrap:wrap; gap:12px; }
+.account-save-conflict[hidden] { display:none !important; }
+.account-save-status[data-state=conflict]::before { content:'↔'; }
+
+.account-owned-server {border-top:1px solid var(--line, #d6d7cc);padding:1.5rem 0;margin-top:1.5rem}
+#my-servers {scroll-margin-top:6rem}
+.account-pairing {margin:1.5rem 0;color:var(--ink);overflow-wrap:anywhere}
+.account-pairing h3 {margin-top:0}
+.account-pairing-code {display:inline-block;font:700 clamp(1.25rem,4vw,2rem)/1.3 var(--mono);letter-spacing:.08em;padding:.4rem .6rem;background:var(--paper, #f5f2e9)}
+.account-owned-server .account-hint {overflow-wrap:anywhere}
+.account-server-admins {list-style:none;padding:0;margin:1rem 0}
+.account-server-admins li {display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:.6rem 0}
+.account-server-admins li span {color:var(--muted, #687064)}
+.account-server-admins form {margin:0}
+.account-server-add {display:flex;align-items:end;gap:1rem;flex-wrap:wrap;margin:1.5rem 0}
+.account-server-add label {display:grid;gap:.4rem;max-width:100%}
+.account-server-add input {max-width:100%}
+.account-owned-server details {margin-top:1rem}
+
+.account-server-status {display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem;padding:1rem;background:var(--paper, #efeee6)}
+.account-server-status dt {font-size:.85rem;color:var(--muted, #687064)}
+.account-server-status dd {margin:.4rem 0 0;font-weight:600;overflow-wrap:anywhere}
+.account-server-actions {display:flex;gap:1rem;flex-wrap:wrap}
+.account-owned-server td {overflow-wrap:anywhere;max-width:20rem}
+
+/* Pending social activity belongs to the account menu, without moving its avatar. */
+.top nav a.nav-account-signed-in { position:relative; }
+.nav-social-badge { position:absolute; top:-5px; right:-9px; min-width:20px; padding:1px 4px; border-radius:12px; background:var(--amber); color:#fff; font-size:11px; font-weight:700; text-align:center; line-height:18px; }
+
+/* Tournament filters stay separated when labels or map names wrap. */
+[data-ai-filters] { display:flex; flex-wrap:wrap; gap:1rem 1.5rem; align-items:end; margin:1.5rem 0 1rem; }
+[data-ai-filters] label { display:grid; gap:.4rem; min-width:9rem; }
+[data-ai-filters] select { width:100%; }

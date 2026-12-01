@@ -6,7 +6,9 @@
 
 #include <SDL.h>
 #include "common/client.h"
+#include "common/admin_panel.h"
 #include "platform/sdl2/theme.h"
+#include "platform/sdl2/settings.h"
 
 typedef struct {
     char     host[64], name[NET_SERVER_NAME], mode[12], world[16], map[32];
@@ -25,7 +27,9 @@ typedef struct {
 
 typedef struct {
     BrowserEntry e[64];
-    int  n, sel, top, typing_pw, fetched;
+    int  n, sel, top, typing_pw, fetched, loading, quick;
+    int visible[64], shown, filters_open, filter_row;
+    int compatible_only, slots_only, password_filter, goal_filter, sort;
     char status[128], pw[64];
     /* mine (from the settings): favourite servers, the ones I joined lately, people I played with */
     char favs[BR_FAVS][72], recent[BR_RECENT][72], friends[BR_FRIENDS][16];
@@ -37,8 +41,7 @@ typedef struct {
     char mine[8][64], mine_pw[8][64];
 } Browser;
 /* QUICK MATCH's modes: the server's goal words, and their names (0: any) */
-#define QUICK_GOALS 8
-extern const char *const quick_goal_key[QUICK_GOALS], *const quick_goal_name[QUICK_GOALS];
+#include "common/server_modes.h"
 
 enum { BR_NOTHING, BR_JOIN, BR_BACK, BR_REFRESH, BR_FAVOURITE, BR_JOIN_MINE, BR_DROP_MINE,   /* (MINE: b->mine_sel) */
        BR_WATCH };                    /* L: the server's last match, its replay from the web site */
@@ -47,6 +50,9 @@ int  browser_replay_id(const char *matches_json);
 
 /* mark favourites, recent servers and friends, and put favourites first, then recent */
 void browser_mark(Browser *b);
+void browser_restore_preferences(Browser *b, const Settings *s);
+int browser_store_preferences(const Browser *b, Settings *s);
+void browser_view(Browser *b); /* rebuild filtered/sorted index; e[] remains the source list */
 /* the listing's text answer into the list (also for fuzz testing); 0 = ok. Changes body. */
 int  browser_parse(Browser *b, char *body);
 /* QUICK MATCH: the best server to join right now (-1 = none): the right version, no
@@ -57,17 +63,26 @@ int  browser_parse(Browser *b, char *body);
 int  browser_my_rating(const char *listing_url, const char *name);
 int  browser_pick(const Browser *b);
 
+/* One active request and one replaceable queued request. Cancel returns immediately;
+ * cancelled results are discarded, never applied to another browser visit. */
+int browser_async_start(Browser *b, const char *listing, const char *name, int quick);
+int browser_async_poll(Browser *b); /* 0 pending/idle, 1 complete, -1 failure */
+void browser_async_cancel(Browser *b);
+void browser_async_shutdown(void);
 int  browser_fetch(Browser *b, const char *listing_url);       /* blocking, a few seconds at most */
 /* nav: up/down/fire edges; key: scancode pressed; text: typed (password) */
 int  browser_input(Browser *b, InputBits pressed, int key, const char *text);
 void browser_draw(SDL_Renderer *r, const Browser *b, const char *listing_url, int sw, int sh);
 
 typedef struct {
+    AdminPanel admin;
     char line[NET_CHAT];             /* what I'm typing */
     int seat, show_scores, page, action;     /* local pilot, roster page or leaderboard */
+    int briefing;
     int diagnostics, diagnostic_button;
     char diagnostic_saved[64];
     int typing;                              /* the chat field has keyboard focus */
+    uint32_t stats_until;                     /* selection feedback, then restore chat */
     int slap_click_id;              /* first click must be on the same human as the second */
     char join_code[8];               /* hosting: the listing's code for this game (friends type it in JOIN) */
 } LobbyUI;
@@ -75,7 +90,7 @@ typedef struct {
 void lobby_draw(SDL_Renderer *r, const NetClient *c, const NetClient *extra, int extras,
                 const LobbyUI *ui, SDL_Texture *tanks, int hosting, int sw, int sh);
 const LobbyPlayer *lobby_player_at(const NetClient *c, const LobbyUI *ui, int sw, int x, int y);
-enum { LB_NONE, LB_CAMP, LB_FORTRESS, LB_READY, LB_WATCH, LB_SCORES, LB_PAGE, LB_STATUS, LB_EXIT, LB_CHAT, LB_KEYBOARD, LB_COUNT };
+enum { LB_NONE, LB_CAMP, LB_FORTRESS, LB_READY, LB_WATCH, LB_SCORES, LB_PAGE, LB_BRIEF, LB_STATUS, LB_ADMIN, LB_EXIT, LB_CHAT, LB_KEYBOARD, LB_COUNT };
 int lobby_action_at(const NetClient *c, const NetClient *player, const LobbyUI *ui, int sw, int x, int y);
 int lobby_action_step(const NetClient *c, const NetClient *player, const LobbyUI *ui, int dir);
 

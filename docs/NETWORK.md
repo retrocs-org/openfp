@@ -1,197 +1,71 @@
 # Network play
 
-**Status: working.** Lockstep network play through a match server, a lobby
-with chat, statistics and a leaderboard, password-protected and publicly
-listed servers, a server listing service, replays and the headless match
-runner are in. See "What's built" and "Dedicated servers" at the end.
+OpenFP uses server-relayed deterministic lockstep. Dedicated servers provide
+lobbies, chat, teams, spectators, late joining, reconnects, match statistics and
+replays. macOS, Windows, Linux, Apple TV and AmigaOS clients share the protocol;
+real-device release checks are tracked separately in [TESTING.md](TESTING.md).
 
-# Network play: the plan
+## Architecture and compatibility
 
-Not built yet. This is the design to build it to, written down so the work
-can start from it later. See also [PORTING.md](PORTING.md) for how it fits the
-Amiga port.
+The current wire protocol is 41; the oldest supported protocol is 40.
+`NET_PROTOCOL` and `NET_PROTOCOL_OLDEST` in `src/common/net.h` are authoritative.
+Update clients and dedicated servers together when the protocol or simulation
+rules change. The handshake checks both protocol compatibility and the rules
+fingerprint, and explains which side needs updating when they disagree.
 
-## Choice: deterministic lockstep, with a dedicated server as referee
+The core in `src/core/` uses integer arithmetic and deterministic random streams.
+The same match setup and official inputs produce the same game on each machine.
+The server runs the simulation and decides online bot commands. Each client
+sends only its human players' button bits; the server validates their slots,
+chooses the official inputs and broadcasts them. Clients run those official
+inputs and send checksums every 50 ticks.
 
-There are three standard ways to run a networked game:
+The server chooses an input delay between 2 and 12 ticks (40–240 ms at 50 Hz)
+from the players' round trips. A late input may hold up a tick for at most
+250 ms; after that it counts as no buttons. A client whose checksum differs
+rebuilds the match from recorded official history. A third mismatch in the same
+match drops that client. An 8-second connection timeout is separate from AFK
+handling: connection packets prove reachability, not player activity.
 
-| | Peer-to-peer lockstep | **Server-relayed lockstep ("referee")** | Authoritative state server |
-|---|---|---|---|
-| Who simulates | every player | every player **and** the server | only the server; clients display |
-| Over the wire | inputs | inputs | full game state, many times a second |
-| Bandwidth | a few bytes per tick | a few bytes per tick | kilobytes/s per player |
-| Faking state (armour, flags, scores) | caught by checksum, but who's right? | **impossible**: the server's simulation decides | impossible |
-| Seeing hidden information | possible | possible | preventable |
-| Host advantage, NAT trouble | yes | no | no |
-| Works on an Amiga | yes | **yes** | hardly |
+This catches modified simulation results such as armour or scores and keeps
+match results under the referee's control. Lockstep does not hide the simulated
+world from a modified client, nor prevent input automation. Replays and
+server-side statistics help review those cases. There is no client-side rollback
+implementation: replaying history is used for catch-up and resynchronisation.
 
-Fast shooters (CS, Valorant) use authoritative state, because hidden
-information is their main cheat. RTS and fighting games, whose simulations
-are deterministic like ours, use lockstep. **OpenFirePower uses lockstep
-through a dedicated server that runs the match and referees it.**
+| Piece | Implementation |
+|---|---|
+| Match setup and simulation | `src/core/match.[ch]`, `src/core/game.[ch]` |
+| Official bot inputs | `src/core/ai.c`, `src/common/server.c` |
+| Protocol and sockets | `src/common/net.[ch]` |
+| Shared server and client | `src/common/server.[ch]`, `src/common/client.[ch]` |
+| Dedicated server, persistence and cloud worker | `src/server/` |
+| Replay recording, verification and viewer | `src/common/replay.[ch]`, `ofp_match`, in-game REPLAYS |
+| Loopback integration tests | `tests/test_net.c`, `tests/test_lobby.c`, `tests/test_afk.c` |
 
-### Why this fits
+New recordings use `OFPREPLAY 2` and include official player and bot commands.
+Version 1 recordings retain their original local AI behavior. Recordings without
+`arena_spawns=1` retain the previous arena starting positions.
 
-* `src/core/` is pure C99 with no floats and no OS calls: the same seed plus
-  the same buttons give the same game everywhere, on any CPU and byte order.
-  `game_checksum()` proves it.
-* `game_tick()` takes nothing but one byte of buttons per tank. Local
-  players, the computer opponent and network players all use that one
-  interface.
-* The dedicated server runs the online computer opponents in `ai.c`, including
-  pathfinding. Clients receive their commands with the player inputs for each tick.
+## Playing
 
-The current wire protocol is 39, with team-order-independent arena starts, world-specific vehicles, configurable tank allowances, slippery surfaces and power-ups. All clients and dedicated servers must be updated together; older protocols are refused with an explanation. New online recordings use
-`OFPREPLAY 2` and store the official commands for both players and bots. The game and
-web viewer still play version 1 replays with the original local AI behavior. Recordings
-without `arena_spawns=1` retain the previous arena starting positions.
+Choose **NETWORK GAME**, then **QUICK MATCH**, **FIND SERVERS**, or **JOIN** by
+address or join code. Dedicated servers host network matches. Local split screen
+and remote players can share a match, within its map capacity of up to eight
+human and bot tanks. Each local network player connects with its own profile.
 
-## How a match runs
+Public servers require cloud accounts authenticated by the public-web account
+service. Private and join-code servers accept local and cloud profiles. Every
+player must also supply a server's join password when one is configured,
+including owners and admins. See [ACCOUNTS.md](ACCOUNTS.md) for cloud sign-in,
+public-server ownership and scoped credentials.
 
-1. **A dedicated server** (`ofp_server`, headless, no SDL; a small Linux
-   binary or a Docker image) runs the very same core as the clients.
-2. **The server owns the match:**
-   * it picks the seed, game mode, map and tanks, and sends them at the start
-   * it decides every online bot's commands, using a separate random stream for AI
-3. **Every tick, clients send only their players' buttons.** The server
-   accepts them for the assigned human slots and enforces a deadline. The server
-   adds the bot commands and broadcasts the complete input set for that tick.
-4. **Clients apply the official inputs in lockstep.** They simulate movement, hits,
-   terrain damage and the rest of the match from the commands they receive.
-5. **Every few seconds clients send `game_checksum()`.** A mismatch means a
-   modified client or a bug. The server sends official tick history for a
-   resync or drops the player after repeated mismatches.
-6. **Scores, wins and statistics come from the server's simulation only,**
-   never from what a client reports.
-
-## What this protects against, and what it doesn't
-
-**Stopped:**
-* Faking state: armour, mines, fuel, flag captures, hits, scores. Any of it
-  desyncs from the server, which notices.
-* Invalid inputs: only the six button bits, at most one input per tick, and
-  inputs only for your own tanks.
-* Host advantage: no player's machine is "the game".
-
-**Not stopped, and how we handle it:**
-* **Information cheats.** A hacked client knows the whole state, so it could
-  show the whole map or where the hidden flag is. In Fire Power this matters
-  little: the map is visible anyway, and only the radar range limits what you
-  see. With lockstep every client must know everything to simulate; that's
-  the trade-off.
-* **Input bots** (auto-aim, auto-dodge). No architecture fully stops these.
-  The answer is server-side statistics and **replays**.
-* **Lag tricks.** Handled by the fixed input delay and the server's deadlines.
-
-## Replays
-
-A replay is the match settings plus every tick's inputs: a few KB per match.
-It replays exactly, thanks to determinism. The server keeps one for every
-match, which gives:
-
-* dispute and anti-cheat review
-* "watch match" and spectators
-* regression tests: a recorded match must reproduce its recorded checksums
-
-## Feel: input delay, then rollback
-
-* **Plain lockstep** needs an input delay of about 3–4 ticks (60–80 ms at
-  50 Hz) to hide latency. That's fine on a LAN and regionally, and it's what
-  the Amiga uses.
-* **Rollback** (GGPO-style) for long-distance matches on modern clients:
-  predict the other players' inputs, then re-simulate when the real ones
-  arrive. The whole game state is one plain struct that can be copied and
-  restored, so this is feasible. It's purely a client-side upgrade; the
-  server needs no change.
-
-## Building blocks to add
-
-1. **`game_save` / `game_load`:** serialise and restore the full state, for
-   resyncs, rejoining and rollback.
-2. **Replay recorder and headless match runner.** These are the heart of the
-   server, testable without any network.
-3. **`src/net/`:** the protocol, shared by the SDL client, the server and the
-   Amiga client.
-   * UDP; every packet repeats the last few inputs, so a lost packet costs
-     nothing.
-   * Messages: hello/version, match setup, inputs, the tick's input set,
-     checksum, snapshot, bye.
-4. **`src/server/`:** the headless server, with the match loop, deadlines,
-   checksum verification and replay writing.
-5. **Lobby / matchmaking / accounts** as a separate service, handing out
-   tokens. This keeps the match server small and stateless between matches.
-
-## Rules to build in from the start
-
-* **Version handshake.** The core version, `OFP_MAX_TANKS` and the map's
-  hash must match, or the match doesn't start. A mismatch would only desync
-  later anyway.
-* **Mixed games are normal.** Local split-screen players and remote players
-  can share one match: a machine simply sends several input bytes per tick.
-  Local and network players together stay within `OFP_MAX_TANKS`.
-* **The server never trusts a client** for results, timing or anything that
-  isn't that client's own buttons.
-* **Platforms mix.** Any client that builds the same core can play: macOS,
-  Linux, Windows, and the Amiga over `bsdsocket.library` (plain lockstep, no
-  rollback). A null-modem link via `serial.device` could also serve two
-  machines without a server, as in the original.
-
-
-## What's built
-
-| Piece | Where | Notes |
-|---|---|---|
-| Match setup | `src/core/match.[ch]` | everything that decides how a match begins; `match_start()` builds the same game anywhere |
-| Replays | `src/common/replay.[ch]` | setup + map + every tick's buttons (run-length coded) + a checksum every 250 ticks; text, a few KB a match |
-| Match runner | `ofp_match` (`src/tools/ofp_match.c`) | `bots` plays the computer against itself and saves the replay; `verify` plays a replay back and checks every checksum |
-| Protocol | `src/common/net.[ch]` | UDP, byte-packed little-endian messages, `'O' 'F' version type` header |
-| Server | `src/common/server.[ch]`, `ofp_server` | lobby, map transfer in 1 KB chunks, official tick sets, checksum referee, replay |
-| Client | `src/common/client.[ch]` | join, load, send buttons a few ticks ahead, play official ticks |
-| In the game | NETWORK GAME | QUICK MATCH, FIND SERVERS, or JOIN an address |
-| Tests | `tests/test_net.c` | replays round-trip and catch tampering; a real 2-client match over 127.0.0.1 stays in step with the server; a lying client is caught |
-
-### How a match runs
-
-1. The server knows the game type (players, sides, enemy, world, map, time).
-   Players join in order and get slots: player 1 is tank 0, and so on. With
-   `--versus`, odd players hold the enemy fortress.
-2. When everyone's in, the server sends the final setup. Each client fetches
-   the map in chunks, checks the setup's hash, and says READY.
-3. Tick by tick, each client sends its buttons `NET_DELAY` (4) ticks ahead,
-   repeating the last 8 in every packet. The server makes a tick official
-   once everyone's buttons are in, or after 250 ms (late buttons count as
-   none). It runs the tick itself and broadcasts the official sets: from
-   whatever each client last confirmed, so lost packets are made good.
-4. Every 50 ticks each client reports its checksum. If one differs from the
-   server's, the match stops with "out of step". The server's game is the one
-   that counts.
-5. A player silent for 5 s is dropped (their tank stands still); the match
-   ends when a side wins or everyone has left. The server writes the replay.
-
-### Playing
-
-* **In the game:** NETWORK GAME on the first page. Choose the game on the main
-  page first (for example 2P VERSUS, a world, a map), then **HOST**. The
-  others type your address under SERVER and pick **JOIN**. Port 29870 (UDP)
-  must be reachable on the host.
-* **Dedicated server:** `ofp_server --players 2 --versus --world desert`
-  (see the top of `src/server/main.c` for all options), and everyone JOINs it.
-* Each machine plays one tank, full screen. Mixing local split screen with
-  network players is still to come.
-* Every match, local or networked, is recorded as `last.ofprep` beside the
-  settings (`hosted.ofprep` for the referee's copy when you host). Check one
-  with `ofp_match verify last.ofprep`.
-
-### Still to come
-
-* Joining a match that's already on as a newcomer, as a player (watching and rejoining work).
-* Several local players on one networked machine.
-* NAT traversal (for now a server's UDP port has to be reachable).
-* TLS for talking to the listing service.
-* Kicking and banning from the server console; chat during a match.
-* A replay viewer in the game.
-* The Amiga as a lockstep peer.
-
+In a running match, **Join** takes an available bot/departed slot or returns you
+to your reserved tank; **Watch** follows the match when spectators are allowed.
+The client downloads the map if needed and rebuilds the current game from its
+official history. The in-game replay viewer and AmigaOS network peer are
+implemented. TLS listing requests use libcurl on desktop/server builds, the
+platform HTTPS transport on Apple TV and AmiSSL on AmigaOS.
 
 ## Dedicated servers
 
@@ -220,8 +94,72 @@ history (`-DOFP_SERVER_SQLITE=OFF` disables that storage explicitly).
 
 ### Running it
 
-    cp server.cfg.example server.cfg    # and edit
-    ./build-server/ofp_server -c server.cfg
+For a private test server, run these commands from the repository root. The
+configuration deliberately disables listing and STUN requests.
+
+<!-- network-smoke: private-check -->
+```sh
+cat > server-private.cfg <<'EOF'
+name = OpenFP private test
+public = no
+port = 29870
+mode = versus
+world = desert
+min_players = 2
+max_players = 8
+fill_bots = yes
+stun_server =
+database =
+log_file =
+diagnostics_file =
+afk_lobby = 180
+afk_match = 0
+afk_warning = 30
+EOF
+./build-server/ofp_server -c server-private.cfg --check
+```
+
+Start it in the foreground; Ctrl-C stops it:
+
+<!-- network-smoke: private-run -->
+```sh
+./build-server/ofp_server -c server-private.cfg
+```
+
+For a public server, copy `server.cfg.example` to `server.cfg`, edit its name,
+listing settings and join password, then connect its cloud owner once:
+
+```sh
+./build-server/ofp_server -c server.cfg --pair
+./build-server/ofp_server -c server.cfg --check
+./build-server/ofp_server -c server.cfg
+```
+
+`--pair` redeems a one-time setup PIN from Account → My servers over HTTPS and stores a private, scoped 90-day credential.
+The website manages the server's owner and delegated admins. `--check` is an
+offline configuration/credential check; it does not authenticate to the website.
+For service installation and refresh commands, see [BUILDING.md](BUILDING.md)
+and `scripts/refresh-openfp-server.sh`.
+
+Check the installed versions and protocol:
+
+<!-- network-smoke: versions -->
+```sh
+./build-server/ofp_server --version
+./build-server/ofp_match --version
+```
+
+Create and verify a short deterministic bot replay:
+
+<!-- network-smoke: replay -->
+```sh
+./build-server/ofp_match bots --seed 42 --world desert --ticks 250 --out network-smoke.ofprep
+./build-server/ofp_match verify network-smoke.ofprep
+```
+
+CTest's `network_docs` check runs the marked examples in a temporary directory,
+starts/stops the private server and compares the documented protocols with the
+header and `--version` output.
 
 `server.cfg` sets everything: the name and message of the day, the UDP port,
 a password (or none), the most people in the lobby (`max_players`) and how
@@ -297,18 +235,36 @@ The terminal `ofp_server` runs in takes commands; type `help`:
 
 | Command | What it does |
 |---|---|
+| `health`, `diagnostics [FILE]` | health summary; private diagnostic JSON export (export is console-only) |
 | `status`, `players` | the server and who's on it (with their round trip) |
 | `say TEXT` | a line in everyone's chat |
-| `kick NAME`, `ban NAME [REASON]`, `unban NAME` | out, or out for good (by key and address, kept in the database) |
+| `kick NAME [REASON]`, `ban NAME [REASON]`, `unban NAME` | kick, permanent ban, or remove a ban (public servers use cloud identity; private servers also use address) |
+| `tempban NAME 10m REASON` | ban for a duration from 1 second to 7 days (`s`, `m`, `h`, `d`) |
+| `mute NAME 10m REASON`, `unmute NAME` | suppress chat until expiry, or remove a manual mute |
+| `bans [PAGE]`, `mutes [PAGE]` | active restrictions, one per page with reason and temporary/permanent marker |
 | `bots N` | computer players from the next match |
 | `start` | start now with whoever is ready |
 | `restart` | end the match that's on; back to the lobby |
 | `maps`, `map N`, `map next` | the rotation, and the next map |
 
-With `admin_password` set, a player who types `/login PASSWORD` in the chat can use the
+On private and join-code servers, with `admin_password` set, a player who types `/login PASSWORD` in the chat can use the
 same commands there (`/kick Bob`); everybody can use `/maps` and `/vote N`. The replies
 go to that player alone. `kill -HUP` makes the server read `server.cfg` again (all but the
 port), and the maps with it, between matches.
+
+Owners and admins can also choose **Admin** in the lobby. Direction controls
+select a player/action, duration or list page and reason; **Send command** asks for
+confirmation before a targeted action. Enter a username to unban or unmute someone
+who is offline. Server-side permissions are checked on every command. Delegated
+admins cannot kick, ban or mute the public server owner. Manual mutes follow the
+profile across reconnects and do not replace automatic flood limiting.
+
+Public bans/mutes require SQLite persistence and commit an audit receipt with the
+restriction. Failed writes roll back and are reported as failed. Private-server
+restrictions persist in SQLite when configured; without SQLite they are held in
+memory until restart. Durations use wall-clock expiry, so restarting does not
+extend them. Public-server moderation is journalled before action and delivered
+to the owner's private web history in order; see [Accounts](ACCOUNTS.md).
 
 The password itself never crosses the network: the game asks the server for a challenge
 (`/login`), the server sends a fresh random one, and the game answers with the SHA-256 of
@@ -393,6 +349,55 @@ and honors preferences as far as the map's garages and team sizes allow.
 On desktop, someone in the lobby while a match is on can watch it (F2): the game
 catches up on the match and follows it live, Tab switching between the tanks, Esc going back.
 
+### Tactical briefing
+
+**BRIEF** in the lobby requests an authenticated, rate-limited public battlefield
+sketch. The optional `NM_BRIEFREQ` / `NM_BRIEF` messages carry a 32×32 terrain
+thumbnail, spawn/objective markers and match rules; no full game state or hidden
+flag locations are transmitted. Replies are bounded by `NET_MAX_PACKET`, matched
+to the current request sequence and refreshed while the view is open.
+
+The server caches the sketch and reserves its seed for a random battlefield.
+`start_loading` rechecks map/mode/rematch settings before reusing that seed.
+New clients can still join older protocol-compatible servers, which simply lack
+the optional briefing. Opening the view neither readies a player nor bypasses
+cloud authentication or the server password. `briefing` exercises exact random
+preview terrain/seed, public markers, config refresh and automatic close.
+
+### Inactive players (AFK)
+
+`afk_lobby = 180` marks a player away after three minutes without a meaningful
+action. Away players stay connected but are unready, excluded from automatic
+start readiness and minimum-player counts, and cannot hold the lobby host role.
+The next active player becomes host. Ready players can then start without an
+absent player. Away players are never silently added to a match.
+
+`afk_match = 0` disables match inactivity removal by default. Set it to a number
+of seconds, for example `300`, to return an inactive player to the server lobby.
+Their tank stays in the match as after choosing **Back to Server Lobby**; their
+reserved tank and match statistics are preserved. They may choose **Join** to
+return or **Watch** when spectators are allowed. This is not a kick or ban and
+does not grant an automatic win. Use updated clients to receive this automatic
+return-to-lobby instruction. On shared-screen clients, returning the primary
+player returns the local group to the lobby, as with **Back to Server Lobby**;
+returning a secondary player leaves the others playing.
+
+`afk_warning = 30` sends a private chat warning before either timeout. Zero
+turns warnings off. If the warning interval is too long, it is shortened to half
+the timeout. All three settings use seconds, accept 0 to disable their feature,
+and are capped at 86400 seconds. Reloading settings starts a fresh grace period.
+
+Changing Ready, tank, team or avatar, sending accepted chat, or issuing a rematch
+choice counts as activity. During a match, fresh movement/fire/mine input counts,
+including holding a control. Repeated old input packets, keepalives, checksums,
+round-trip changes and chat acknowledgements do not. An away player's unchanged
+Ready packets cannot opt them back in: change Ready or another choice, or chat.
+
+Map loading, reconnect/resync catch-up, eliminated players, spectators and people
+waiting in the lobby for a running match to end are exempt. Match play begins
+with a fresh grace period. Waiting or aiming without pressing buttons looks like
+inactivity to the server, so match removal is an explicit operator choice.
+
 ### In the match
 
 T (or Enter) opens the chat line during a match. The last lines
@@ -401,13 +406,14 @@ the top right. The **input delay is chosen per match** from the players' round t
 2 ticks (40 ms) on a LAN, up to 12 over a long distance; the old fixed 4 was a compromise
 for both.
 
-### Two players at one machine
+### Several players at one machine
 
-NETWORK GAME → HERE: 2 PLAYERS. The game then joins the server twice (the second player
-named after the first with "+2", with a key of its own made from the first), and plays
-split screen. In the desktop lobby, **Tab** switches which local player the arrows and
-**F1** control. A signed-in player's gamepad changes that player's choices directly.
-A server's `max_per_address` (4) counts both players.
+Sign in the local players before joining: up to four on desktop, two on AmigaOS.
+Each uses its own profile and connection, sharing the screen during the match.
+In the desktop lobby, **Tab** selects which local player's choices the keyboard
+controls; that player's gamepad can change their choices directly. A server's
+`max_per_address` (four by default) counts every local network connection.
+Public matches require a cloud profile for each player.
 
 ### A time limit per match
 
@@ -438,7 +444,8 @@ A public server sends its top 10 with every announcement, and with `share_matche
 rating change, and, with `share_replays = yes`, the replay. The web site shows them on
 `/server/` (each server's best three), `/leaders/` (the best across servers) and
 `/matches/` (the history, with replays to download; `ofp_match verify` plays one back).
-The listing only takes a match from a server it lists, from that server's own address.
+The listing only takes a match from a server it lists, from that server's own address,
+and validates its scoped public-server credential over HTTPS.
 
 Admins can also end a match with a winner: `win camp` or `win fortress` (it counts for
 the ratings).
@@ -446,16 +453,14 @@ the ratings).
 ### Computer players
 
 `allow_bots = no` in `server.cfg` turns them off altogether. Otherwise `bots = 2` adds
-two computer players to every match; `fill_bots = yes`
-tops every match up to four players instead, so one person can always play a full
-two-against-two. `bot_level` is easy, normal or hard. In versus they take places like
-people do (the odd places hold the fortress); together, they're on your side against the
+two computer players to every match (up to seven, within map capacity); `fill_bots = yes`
+fills the available map capacity instead, so one person can play with a full
+roster of bots. `bot_level` is easy, normal or hard. In versus they take places like
+people do with balanced sides; together, they're on your side against the
 enemy tank. Each gets a garage of its own (a side's garages set the limit), and they
-don't appear in the statistics or the leaderboard. Their tanks are driven by the same
-deterministic computer opponent as everywhere else, inside the simulation, so every
-machine agrees on what they do and nothing about them travels over the network. The
-lobby shows how many will come along. When hosting in the game, NETWORK GAME → BOTS sets
-it.
+don't appear in the statistics or the leaderboard. The server drives their tanks and sends their official button commands alongside
+human inputs, so all clients agree without running their own online AI. The
+lobby shows how many will come along. Configure them on the dedicated server.
 
 ### Who's who: player keys
 
@@ -498,6 +503,12 @@ player is dropped from the match, but the match isn't stopped.
   gets only a 29-byte COOKIE (smaller than the 160-byte HELLO): a token made from a
   server secret, the address and the time. Only a HELLO carrying that token is taken
   further, so forged addresses can't take lobby places. Cookies change every 30 seconds.
+* **Every later packet carries a session token** (protocol 41 on). The WELCOME ends
+  with 8 random bytes, made fresh for each sign-in and each return after a dropout;
+  the client appends them to every packet after its HELLO, and the server drops a
+  packet whose last 8 bytes don't match. Someone who can forge a player's source
+  address therefore still can't send that player's BYE, INPUT or CHAT. Protocol 40
+  games still connect, identified by address alone as before.
 * **At most `max_per_address` people** (4) from one address at once.
 
 ### Backups, webhooks, achievements
@@ -517,8 +528,12 @@ player is dropped from the match, but the match isn't stopped.
 
 In FIND SERVERS, F marks a server as a favourite (+); favourites come first, then
 servers you joined lately (>). Servers announce who's on them, so the list also shows
-where the people you've played with are: a green dot on the row, FRIENDS HERE when you
-select it, and how many are online at the top. It's all kept in `settings.ini`.
+where your cloud friends are: a green dot on the row, FRIENDS HERE when you
+select it, and how many are online at the top. Cloud accounts cache their accepted
+friends locally; local profiles retain the recent-player list. Open **Cloud friends**
+from the network menu or **F4 / upper face button** in the desktop server browser
+(**F6** on AmigaOS) to manage requests and public-server join/watch invitations.
+See [Accounts](ACCOUNTS.md#cloud-friends-and-invitations).
 
 ### QUICK MATCH
 
@@ -552,7 +567,8 @@ on macOS (clang) that's the check that a Mac and a Linux server agree.
 ### Versions
 
 A game and a server talk when each one's protocol is at least the other's *oldest*
-(`NET_PROTOCOL`, `NET_PROTOCOL_OLDEST` in `src/common/net.h`; both 39 in this build). From
+(`NET_PROTOCOL`, `NET_PROTOCOL_OLDEST` in `src/common/net.h`). See the compatibility
+section above for the current values. From
 protocol 8 on, a change that only adds fields at the end of a message keeps the oldest:
 older builds read what they know and skip the rest. Only a change that breaks a message
 raises it. When they can't talk, the server says so in a BYE every build can read (its
@@ -613,9 +629,16 @@ wrong one is refused and logged.
 The SQLite database holds `players` (matches, wins, losses, kills, score,
 first and last seen), `matches` (when, how long, how many, the world and map,
 who won), `match_players` (each player's part in each match) and, with
-`chat_log = yes`, `chat`. The leaderboard is the top ten by wins, then score.
+`chat_log = yes`, `chat`. The server leaderboard ranks the top ten by rating, then wins and score.
 
 ### Being listed
+
+Public dedicated servers first pair with a cloud owner using a setup PIN from Account → My servers and `--pair`.
+Their private `owner_file` stores a scoped machine credential; the account website
+lets the owner add/remove cloud admins. Owner/admin rights are automatic for
+authenticated players and refresh while they are connected. Public servers ignore
+`admin_password`; a join password still applies to everyone. Private/code servers
+keep password administration and need no owner. See [Accounts](ACCOUNTS.md#dedicated-servers).
 
 With `public = yes` the server announces itself to `listing_url` every
 `announce_every` seconds (and says goodbye when it stops). The listing
@@ -625,21 +648,26 @@ with what they say about themselves. The game's **FIND SERVERS** shows that
 list. Set the listing's address under NETWORK GAME → LISTING. See
 `public-website/README.md` for setting it up.
 
-Talking to the listing is plain `http://`: there's no TLS in the game or
-server yet.
+Public server registration, announcements and match reports use HTTPS and a
+scoped owner credential. The game/server build needs libcurl for public server
+operation; see the transport and ownership requirements above.
 
 ### Core match messages
 
 Client to server: HELLO (build, name, cookie, key id, key proof, password answer,
-the verifier when registering; padded to 160 bytes), PING (ready / watch, tank, chat seen,
+the verifier when registering; padded to 160 bytes); every other message from protocol 41
+games ends with the 8-byte session token from the WELCOME, PING (ready / watch, tank, chat seen,
 side, a time stamp, its round trip, the ticks it has),
 CHAT, LEADREQ, MAPREQ, LOADED, INPUT, CHECK, HISTREQ, BYE, QUERY (padded). Server
-to client: COOKIE, NEEDKEY, WELCOME (id, name, motd, the game), PONG, LOBBY (state,
+to client: COOKIE, NEEDKEY, WELCOME (id, name, motd, the game, then the session token), PONG, LOBBY (state,
 countdown, players with side, round trip and whether they play or watch, computer players,
 the next map, the rotation and its votes, the start_after clock), CHAT (numbered, sent
 until acknowledged; private lines are empty for the others), LEADERS, MATCH (slot or 255
 for a watcher, setup, map size and hash, the tick the match is at, the input delay, the
 map's content id and name), MAPDATA, TICKS, HISTORY, RESYNC, END, BYE (reason), INFO.
+`LEAVEMATCH` acknowledges a particular match assignment. The optional `LOBBY`
+tail includes a roster AFK bitmask and an assignment-specific return-to-lobby
+instruction, repeated until acknowledged; older readers ignore that tail.
 The server carries the bot-command flag in the match setup. `TICKS` and `HISTORY`
 carry the official inputs for every tank, including bots. See `src/common/net.h`
 for the little-endian wire format.
@@ -658,3 +686,57 @@ leadership, derives the destination, and runs bot pathfinding itself. Orders
 are never accepted in Classic or free-for-all. Older protocol-38 servers do
 not advertise this permission, so clients hide the action there. Update the
 server binary to enable the feature; no website database migration is needed.
+
+## Safe dedicated-server updates and recovery
+
+Deploy the public website and run `php inc/migrate.php up` (schema 27) before
+updating public daemons. `ofp_server -c server.cfg --doctor` checks configuration,
+validated maps, file access, DNS, TLS, the scoped credential and listing health.
+It opens no listening socket, redeems no PIN and writes no local state. Run it
+from the service working directory as its service user. External UDP/firewall
+reachability still needs a remote client check. `--check` remains offline.
+
+The console command `maintenance` (or POSIX SIGUSR1) lets the current loading or
+running match finish, prevents automatic/manual starts, waits five seconds in the
+lobby and exits successfully. `maintenance cancel` / SIGUSR2 resumes ordinary
+starts; `maintenance status` shows drain/queue status. Ctrl-C/SIGTERM remain
+immediate shutdown requests. The systemd unit uses SIGUSR1 with a 35-minute stop
+timeout. Updating via `scripts/refresh-openfp-server.sh` stages and checks the
+build while the old process serves, then drains before replacement. A timeout or
+cancel resumes the old process; failed startup restores both old binary and unit.
+The default wait is 1860 seconds; `OFP_REFRESH_WAIT_SECONDS` accepts 30..7200.
+An installed version without `maintenance=1` in `--features` is never sent USR1:
+finish its match and stop that older service manually for the first upgrade.
+
+With public `share_matches=yes`, completed results/replays are saved in a private
+`owner_file.matches/` outbox before upload. Back it up with the owner file and
+database. Reports contain player/replay data and require mode-700 directory and
+mode-600 files; credentials are attached only at delivery. Outages retry with
+bounded backoff, including after restart, and acknowledgements remove the entry.
+The receiving service deduplicates stable event IDs in the score transaction.
+Changing the current token/runtime does not invalidate queued reports. Reports
+are never automatically redirected to another server identity or listing URL.
+
+The queue retains up to 128 reports / 128 MiB (12 MiB per entry). It never evicts
+an unacknowledged result. If it cannot save the current report, the daemon retains
+it in memory and pauses new rounds; fix disk space/permissions before stopping.
+Corrupt or mismatched queues fail startup/doctor checks and are retained for
+operator recovery. Keep local statistics/replays as well: hardware failure or
+forced termination before a failed disk write is repaired cannot be recovered
+by an on-disk queue. Delivery timestamps follow the website's 90-day history
+window. Do not enable public report sharing against an older website.
+
+## Contribution and operational-health extensions
+
+Deploy website schema 27 before the updated daemon. The existing player result
+columns are followed optionally by weapon damage, shots, tank hits, flags,
+checkpoints, objective seconds and rescued soldiers. Old uploads remain valid;
+new contribution data is covered by the match-delivery payload hash and receipt.
+No gameplay protocol bump is needed: report counters are excluded from lockstep.
+
+Public announcements may include bounded format-1 health JSON. It records
+maintenance state, match/moderation queue counts and ages, successful match
+upload time, cloud contact and database errors. Only the owner's account pages
+return this data; public server listings do not. Offline data is labelled as
+last reported. Upload timestamps are unknown after startup until the first
+acknowledgement. Local diagnostic JSON includes the same match-queue fields.

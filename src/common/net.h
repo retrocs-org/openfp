@@ -14,13 +14,18 @@
  * NET_PROTOCOL_OLDEST (older builds read what they know and ignore the rest); only a
  * change that breaks a message raises it. Two builds talk if each one's protocol is at
  * least the other's oldest. */
-#define NET_PROTOCOL        40  /* 39: arena starts independent of team slot order; 38: ice, oil and optional power-ups; 37: world vehicles and match lives; 36: Classic matches stay clear; 35: snow, fog, sandstorms and clouds; 34: rain weather; 33: the server supplies bot inputs; 32: independent turrets and custom team areas; 31: authored roads through generated camps; 30: arenas' supply drop in the same place on every compiler (clang, gcc); 29: the checksum: the map's own area (any grid size: the Amiga's 128); 28: kill confirmed, hardpoint; compact bases on small maps, their country split; 27: 8 players together against the computer: no ninth tank (the match's 8 slots); 26: a side all out loses, patrols on the roads; 25: repairs in the field, changing weather, smarter computer players; 24: storms of their own, smarter computer players; 23: conquest's country guns, each half its side's; 22: map sizes (a random battlefield's in the setup); 21: a fortress of four garages (4 vs 4); 20: four new worlds (the swamp's mud, the moon's slide); 19: matches of up to 8; 18: supply drops, the computer players' levels, the ballot; 17: deathmatch ties, warlord escorts and arenas; 16: team deathmatch in arenas, halves; 15: arenas (annihilation: no camps, spawn points); 14: warlord; 13: team deathmatch, every tank for itself; */
+#define NET_PROTOCOL        41  /* 41: a session token from WELCOME ends every packet after HELLO (protocol 40 players are still let in, without it); 40: (0.1); 39: arena starts independent of team slot order; 38: ice, oil and optional power-ups; 37: world vehicles and match lives; 36: Classic matches stay clear; 35: snow, fog, sandstorms and clouds; 34: rain weather; 33: the server supplies bot inputs; 32: independent turrets and custom team areas; 31: authored roads through generated camps; 30: arenas' supply drop in the same place on every compiler (clang, gcc); 29: the checksum: the map's own area (any grid size: the Amiga's 128); 28: kill confirmed, hardpoint; compact bases on small maps, their country split; 27: 8 players together against the computer: no ninth tank (the match's 8 slots); 26: a side all out loses, patrols on the roads; 25: repairs in the field, changing weather, smarter computer players; 24: storms of their own, smarter computer players; 23: conquest's country guns, each half its side's; 22: map sizes (a random battlefield's in the setup); 21: a fortress of four garages (4 vs 4); 20: four new worlds (the swamp's mud, the moon's slide); 19: matches of up to 8; 18: supply drops, the computer players' levels, the ballot; 17: deathmatch ties, warlord escorts and arenas; 16: team deathmatch in arenas, halves; 15: arenas (annihilation: no camps, spawn points); 14: warlord; 13: team deathmatch, every tank for itself; */
 #define NET_PROTOCOL_OLDEST 40  /*    12: conquest and annihilation (rule changes, all of them) */
 #ifndef OFP_VERSION
 /* Release version changes only by an explicit new-version decision. */
 #define OFP_VERSION "0.1"
 #endif
 #define NET_MAX_PACKET 1400
+/* Protocol 41 on: the WELCOME ends with an 8-byte session token, and every later client-to-server
+ * packet ends with it. Without it the server could tell a player only by the source address, which
+ * anyone able to forge one could use to send that player's BYE, INPUT or CHAT. */
+#define NET_SESSION    8
+#define NET_SESSION_PROTOCOL 41
 #define NET_DELAY     4              /* input delay in ticks (80 ms at 50 Hz): the default */
 #define NET_DELAY_MIN 2              /* the server picks one per match from the players' pings */
 #define NET_DELAY_MAX 12
@@ -58,8 +63,11 @@ void     net_addr_str(const NetAddr *a, char *out, int cap);
 uint32_t net_build_id(void);
 /* can a peer with this build id and oldest protocol talk to us? */
 int      net_compatible(uint32_t build, int oldest);
-/* random bytes from the system (/dev/urandom; time-mixed as a last resort) */
-void     net_random(void *buf, int n);
+/* random bytes: the system's generator (/dev/urandom, BCryptGenRandom). 0: they came from it.
+ * -1: there was none (AmigaOS, a chroot without /dev): the bytes come from a SHA-256 pool of
+ * clocks and machine state instead, good for nonces but not for long-lived secrets, so callers
+ * making server secrets refuse to go on. */
+int      net_random(void *buf, int n);
 
 /* messages. Client to server: HELLO PING CHAT LEADREQ MAPREQ LOADED INPUT CHECK BYE QUERY.
  * Server to client: CHALLENGE WELCOME LOBBY CHAT LEADERS MATCH MAPDATA TICKS END BYE INFO. */
@@ -77,7 +85,7 @@ enum { NM_HELLO = 1, NM_CHALLENGE, NM_WELCOME, NM_PING, NM_LOBBY, NM_CHAT, NM_LE
        /* protocol 28 */
        NM_REMATCH,       /* c>s: after a match, a rematch: yes (1) or no (0) */
        NM_LEAVEMATCH,    /* c<>s: leave a tank assignment while staying connected */
-       NM_TEAMORDER };   /* optional s>c: own-team order/permission, tied to an assignment */
+       NM_TEAMORDER, NM_BRIEFREQ, NM_BRIEF };   /* optional s>c: own-team order/permission, tied to an assignment */
 enum { NR_FULL = 1, NR_VERSION, NR_DESYNC, NR_TIMEOUT, NR_ENDED, NR_PASSWORD, NR_KICKED, NR_SHUTDOWN,
        NR_KEY,           /* the player key didn't match the one this name/key registered with */
        NR_TOO_MANY,      /* too many players from one address */

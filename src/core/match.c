@@ -48,6 +48,7 @@ static int match_start_with_limit(Game *g, const MatchSetup *ms, const char *map
     g->vehicle_world = !ms->legacy_rules && ms->camp_garages != 3 &&
         !(g->map.custom_bases && g->map.mode == MAP_MODE_CLASSIC) ? g->biome : BIOME_CLASSIC;
     g->enhanced_rules = !ms->legacy_rules && !ms->legacy_surfaces && g->vehicle_world != BIOME_CLASSIC;
+    g->water_sinks = g->enhanced_rules && (!ms->legacy_water || g->map.water == MAP_WATER_SINKS);
     g->no_powerups = ms->no_powerups || (!ms->legacy_surfaces && g->vehicle_world == BIOME_CLASSIC);
     /* Classic plays clear. Older recordings use the weather they played with. */
     g->weather = (uint8_t)(legacy_weather ? (g->map.has_weather ? g->map.weather : ms->weather) :
@@ -154,6 +155,7 @@ uint32_t match_hash(const MatchSetup *ms, const char *map_text)
     h = mix(h, ms->seed); h = mix(h, ms->biome); h = mix(h, ms->time); h = mix(h, ms->camp_garages);
     if (!ms->legacy_rules) { h = mix(h, 0x574f524cu); h = mix(h, ms->lives); }
     if (!ms->legacy_rules && !ms->legacy_surfaces) { h = mix(h, 0x53555246u); h = mix(h, ms->no_powerups); }
+    if (ms->legacy_water) h = mix(h, 0x4c574154u);
     if (!ms->legacy_arena_spawns) h = mix(h, 0x5350574eu);
     h = mix(h, ms->versus); h = mix(h, ms->ai_level); h = mix(h, ms->players);
     for (i = 0; i < MATCH_PLAYERS; i++) { h = mix(h, ms->cls[i]); h = mix(h, ms->team[i]); h = mix(h, ms->steer[i]); h = mix(h, ms->bot[i]); }

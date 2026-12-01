@@ -121,6 +121,58 @@ function ofp_migrations(): array
         18 => ['confirmed account email changes (0.1)', [
             "CREATE TABLE IF NOT EXISTS account_email_changes (account_id CHAR(32) NOT NULL PRIMARY KEY, token_hash CHAR(64) NOT NULL UNIQUE, new_email VARCHAR(254) NOT NULL, expires BIGINT NOT NULL, KEY email_change_expires (expires)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
         ]],
+        19 => ['revocable browser and game sessions (0.1)', [
+            "ALTER TABLE account_sessions ADD COLUMN IF NOT EXISTS public_id CHAR(32) NULL, ADD COLUMN IF NOT EXISTS device VARCHAR(40) NOT NULL DEFAULT 'Unknown client', ADD COLUMN IF NOT EXISTS created BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS last_used BIGINT NOT NULL DEFAULT 0",
+            "UPDATE account_sessions SET public_id = SUBSTRING(SHA2(token_hash, 256), 1, 32) WHERE public_id IS NULL",
+            "CREATE UNIQUE INDEX IF NOT EXISTS sessions_public_id ON account_sessions(public_id)",
+        ]],
+        20 => ['cloud-owned public servers and delegated administrators (0.1)', [
+            "CREATE TABLE IF NOT EXISTS owned_servers (id CHAR(32) NOT NULL PRIMARY KEY, owner_id CHAR(32) NOT NULL, token_hash CHAR(64) NULL UNIQUE, runtime_id CHAR(32) NULL, name VARCHAR(40) NOT NULL, created BIGINT NOT NULL, updated BIGINT NOT NULL, KEY owned_servers_owner(owner_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS owned_server_admins (server_id CHAR(32) NOT NULL, account_id CHAR(32) NOT NULL, PRIMARY KEY(server_id,account_id), KEY owned_admin_account(account_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        21 => ['server ownership transfers, administration history and status (0.1)', [
+            "ALTER TABLE owned_servers ADD COLUMN IF NOT EXISTS transfer_to CHAR(32) NULL, ADD COLUMN IF NOT EXISTS transfer_expires BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS last_contact BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS version VARCHAR(48) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS map VARCHAR(32) NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS players INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS max_players INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS running INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS reported_online INT NOT NULL DEFAULT 0",
+            "CREATE TABLE IF NOT EXISTS owned_server_events (seq BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE, server_id CHAR(32) NOT NULL, event_id CHAR(32) NOT NULL, at BIGINT NOT NULL, action VARCHAR(32) NOT NULL, actor_id CHAR(32) NULL, target_id CHAR(32) NULL, reason VARCHAR(160) NOT NULL DEFAULT '', PRIMARY KEY(server_id,event_id), KEY owned_events_time(server_id,at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        22 => ['cloud friends, invitations and moderation expiry (0.1)', [
+            "CREATE TABLE IF NOT EXISTS account_friends (lo_id CHAR(32) NOT NULL, hi_id CHAR(32) NOT NULL, requester CHAR(32) NOT NULL, accepted TINYINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, PRIMARY KEY(lo_id,hi_id), KEY friends_hi(hi_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS account_invites (id CHAR(32) NOT NULL PRIMARY KEY, sender_id CHAR(32) NOT NULL, recipient_id CHAR(32) NOT NULL, server_id CHAR(32) NOT NULL, kind VARCHAR(8) NOT NULL, created BIGINT NOT NULL, expires BIGINT NOT NULL, KEY invites_recipient(recipient_id,expires)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "ALTER TABLE owned_server_events ADD COLUMN IF NOT EXISTS expires BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS occurred BIGINT NOT NULL DEFAULT 0",
+            "CREATE TABLE IF NOT EXISTS owned_server_restrictions (server_id CHAR(32) NOT NULL, account_id CHAR(32) NOT NULL, kind VARCHAR(8) NOT NULL, expires BIGINT NOT NULL DEFAULT 0, reason VARCHAR(160) NOT NULL DEFAULT '', actor_id CHAR(32) NULL, PRIMARY KEY(server_id,account_id,kind)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        23 => ['contact blocking and moderation outcomes (0.1)', [
+            "CREATE TABLE IF NOT EXISTS account_blocks (account_id CHAR(32) NOT NULL, blocked_id CHAR(32) NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(account_id,blocked_id), KEY blocks_target(blocked_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "ALTER TABLE owned_server_events ADD COLUMN IF NOT EXISTS outcome VARCHAR(16) NOT NULL DEFAULT 'reported'",
+        ]],
+        24 => ['one-time server setup PINs and expiring machine credentials (0.1)', [
+            "ALTER TABLE owned_servers ADD COLUMN IF NOT EXISTS credential_expires BIGINT NOT NULL DEFAULT 0",
+            "UPDATE owned_servers SET credential_expires=UNIX_TIMESTAMP()+7776000 WHERE token_hash IS NOT NULL AND credential_expires=0",
+            "CREATE TABLE IF NOT EXISTS owned_server_pairings (id CHAR(32) NOT NULL PRIMARY KEY, pin_hash CHAR(64) NOT NULL UNIQUE, owner_id CHAR(32) NOT NULL, server_id CHAR(32) NULL, name VARCHAR(40) NOT NULL, created BIGINT NOT NULL, expires BIGINT NOT NULL, KEY server_pair_owner(owner_id), KEY server_pair_server(server_id), KEY server_pair_expiry(expires)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        25 => ['durable match delivery receipts and resumable server setup (0.1)', [
+            "CREATE TABLE IF NOT EXISTS match_receipts (server_id CHAR(32) NOT NULL, event_id CHAR(32) NOT NULL, payload_hash CHAR(64) NOT NULL, match_id BIGINT UNSIGNED NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(server_id,event_id), KEY match_receipt_created(created)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS owned_server_setups (attempt_hash CHAR(64) NOT NULL PRIMARY KEY, owner_id CHAR(32) NOT NULL, server_id CHAR(32) NOT NULL, credential_hash CHAR(64) NOT NULL, base_hash CHAR(64) NULL, credential_expires BIGINT NOT NULL, expires BIGINT NOT NULL, committed TINYINT NOT NULL DEFAULT 0, is_new TINYINT NOT NULL DEFAULT 0, KEY server_setup_server(server_id), KEY server_setup_expiry(expires)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        26 => ['owned map revisions and private server health (0.1)', [
+            "ALTER TABLE owned_servers ADD health TEXT NULL, ADD health_updated BIGINT NOT NULL DEFAULT 0",
+            "CREATE TABLE IF NOT EXISTS map_series (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, owner_id CHAR(32) NULL, latest_id BIGINT UNSIGNED NOT NULL, created BIGINT NOT NULL, KEY map_series_owner(owner_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS map_versions (map_id BIGINT UNSIGNED NOT NULL PRIMARY KEY, series_id BIGINT UNSIGNED NOT NULL, revision INT UNSIGNED NOT NULL, note VARCHAR(240) NOT NULL DEFAULT '', analysis MEDIUMTEXT NULL, UNIQUE KEY map_series_revision(series_id,revision)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        27 => ['persistent career statistics (0.1)', [
+            "CREATE TABLE IF NOT EXISTS account_career (account_id CHAR(32) NOT NULL PRIMARY KEY, played BIGINT NOT NULL DEFAULT 0,won BIGINT NOT NULL DEFAULT 0,kills BIGINT NOT NULL DEFAULT 0,score BIGINT NOT NULL DEFAULT 0,measured BIGINT NOT NULL DEFAULT 0,damage BIGINT NOT NULL DEFAULT 0,shots BIGINT NOT NULL DEFAULT 0,hits BIGINT NOT NULL DEFAULT 0,flags BIGINT NOT NULL DEFAULT 0,checkpoints BIGINT NOT NULL DEFAULT 0,objective_seconds BIGINT NOT NULL DEFAULT 0,rescued BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            static function(PDO $db): void {require_once __DIR__.'/career.php';ofp_career_backfill($db,true);},
+        ]],
+        28 => ['indexed gallery and private cloud map library (0.1)', [
+            "CREATE TABLE IF NOT EXISTS gallery_meta (map_id BIGINT UNSIGNED NOT NULL PRIMARY KEY, header_author VARCHAR(80) NOT NULL, description TEXT NOT NULL, contact VARCHAR(254) NOT NULL, search_text VARCHAR(300) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS gallery_modes (map_id BIGINT UNSIGNED NOT NULL, mode VARCHAR(24) NOT NULL, PRIMARY KEY(map_id,mode), KEY gallery_mode(mode,map_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE INDEX IF NOT EXISTS gallery_catalogue ON gallery(hidden,world,uploaded,id)",
+            static function(PDO $db): void {require_once __DIR__.'/listing.php';ofp_gallery_backfill($db);},
+            "CREATE TABLE IF NOT EXISTS account_map_favorites (account_id CHAR(32) NOT NULL, service VARCHAR(256) NOT NULL, map_id BIGINT UNSIGNED NOT NULL, PRIMARY KEY(account_id,service,map_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS account_map_drafts (id CHAR(32) NOT NULL PRIMARY KEY, account_id CHAR(32) NOT NULL, name VARCHAR(64) NOT NULL, text MEDIUMTEXT NOT NULL, revision INT UNSIGNED NOT NULL, updated BIGINT NOT NULL, KEY draft_owner(account_id,updated)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
+        29 => ['bounded resumable account anonymization (0.1)', [
+            "CREATE TABLE IF NOT EXISTS account_erasures (account_id CHAR(32) NOT NULL PRIMARY KEY,username_key VARCHAR(15) NOT NULL UNIQUE,payload TEXT NOT NULL,phase INT NOT NULL DEFAULT 0,cursor_id BIGINT UNSIGNED NOT NULL DEFAULT 0,cursor_host VARCHAR(128) NOT NULL DEFAULT '',cursor_port INT NOT NULL DEFAULT 0,scanned BIGINT UNSIGNED NOT NULL DEFAULT 0,created BIGINT NOT NULL,updated BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        ]],
     ];
 }
 
@@ -144,15 +196,19 @@ function ofp_schema_version(PDO $db): int
 // bring it up to date; returns what was done (one line a step)
 function ofp_migrate(PDO $db, bool $dry = false): array
 {
+    $locked=false;$lock='openfp-schema:'.sha1((string)$db->query('SELECT DATABASE()')->fetchColumn());
+    if(!$dry){$q=$db->prepare('SELECT GET_LOCK(?,30)');$q->execute([$lock]);if((int)$q->fetchColumn()!==1)throw new RuntimeException('Another schema migration is running. Try again later.');$locked=true;}
+    try{
     $done = [];
     $now = ofp_schema_version($db);
     foreach (ofp_migrations() as $v => [$what, $steps]) {
         if ($v <= $now) continue;
         if ($dry) { $done[] = "$v: $what (to do)"; continue; }
-        foreach ($steps as $sql) $db->exec($sql);
+        foreach ($steps as $sql) {if(is_callable($sql))$sql($db);else $db->exec($sql);}
         $db->exec('CREATE TABLE IF NOT EXISTS ofp_meta (k VARCHAR(32) NOT NULL PRIMARY KEY, v VARCHAR(64)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
         $db->prepare("REPLACE INTO ofp_meta (k, v) VALUES ('schema_version', ?)")->execute([(string)$v]);
         $done[] = "$v: $what";
     }
     return $done;
+    }finally{if($locked){$q=$db->prepare('SELECT RELEASE_LOCK(?)');$q->execute([$lock]);}}
 }

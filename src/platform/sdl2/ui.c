@@ -236,6 +236,10 @@ void ui_screen_target(SDL_Renderer *r)
         if (SDL_GetRendererOutputSize(r, &w, &h) == 0 && w > 0 && h > 0)
             SDL_RenderSetScale(r, (float)w / logical_w, (float)h / logical_h);
     } else if (logical_w) {
+        /* Recompute the window's letterbox after a view/texture changed the
+         * viewport. Repeating the same logical size alone can retain its origin. */
+        SDL_RenderSetLogicalSize(r, 0, 0);
+        SDL_RenderSetViewport(r, NULL);
         SDL_RenderSetLogicalSize(r, logical_w, logical_h);
         SDL_RenderSetIntegerScale(r, logical_int ? SDL_TRUE : SDL_FALSE);
     }
@@ -263,4 +267,17 @@ void ui_mouse_position(SDL_Window *win, int *x, int *y)
         *x = *x * logical_w / w;
         *y = *y * logical_h / h;
     }
+}
+
+Rgb ui_focus(SDL_Renderer *r, int x, int y, int w, int h, int selected, int enabled)
+{
+    Rgb gold = {232, 176, 48}, dark = {22, 16, 8}, dim = {130, 126, 110};
+    ui_fill(r, x, y, w, h, selected && enabled ? gold : (Rgb){30, 30, 24});
+    if (selected) {
+        SDL_Rect border = {x, y, w, h};
+        SDL_SetRenderDrawColor(r, gold.r, gold.g, gold.b, 255);
+        SDL_RenderDrawRect(r, &border);
+        ui_fill(r, x + 1, y + 2, 2, h - 4, enabled ? dark : gold);
+    }
+    return !enabled ? dim : selected ? dark : (Rgb){204, 196, 170};
 }

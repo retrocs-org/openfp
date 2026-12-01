@@ -86,6 +86,32 @@ static void worlds(void)
     CHECK(game.vehicle_world == BIOME_CLASSIC && game.tanks[0].armor == tank_stats[TANK_MEDIUM].armor);
 }
 
+static void weapon_specifications(void)
+{
+    for (int world = 0; world < BIOME_COUNT; world++) for (int pick = 0; pick <= TANK_RHINO; pick++) {
+        MatchSetup ms = setup(world, 5);
+        InputBits in[MAX_TANKS] = { IN_FIRE };
+        ms.cls[0] = (uint8_t)tank_chassis(pick);
+        CHECK(match_start(&game, &ms, NULL) == 0); empty_field();
+        Tank *tank = &game.tanks[0];
+        tank->respawn = 0; tank->rocket_launcher = pick == TANK_RHINO;
+        int reload = pick == TANK_RHINO ? 34 : world_tank_stats(world, (TankClass)pick)->reload;
+        int damage = pick == TANK_RHINO ? 18 : 10;
+        game_tick(&game, in);
+        CHECK(tank->reload == reload);
+        int shots = 0;
+        for (int i = 0; i < MAX_SHOTS; i++) if (game.shots[i].active && game.shots[i].owner == 0) {
+            CHECK(game.shots[i].damage == damage); shots++;
+        }
+        CHECK(shots == 1);
+        for (int i = 1; i < reload; i++) game_tick(&game, in);
+        CHECK(tank->reload == 1);
+        game_tick(&game, in); CHECK(tank->reload == reload);
+        CHECK(tank_weapon_damage(pick) == damage && tank_weapon_reload(world, pick) == reload);
+        CHECK(tank_fire_rate(world, pick) == (TICK_RATE * 10 + reload / 2) / reload);
+    }
+}
+
 static void records(void)
 {
     MatchSetup ms = setup(BIOME_MOON, MATCH_UNLIMITED_LIVES), copy;
@@ -230,7 +256,7 @@ static void server_config(void)
 
 int main(void)
 {
-    limits(); worlds(); records(); surfaces(); powerups(); server_config();
+    limits(); worlds(); weapon_specifications(); records(); surfaces(); powerups(); server_config();
     if (!failures) puts("World vehicles, pickups, life limits, time limits, network setup and old/new replays passed.");
     return failures != 0;
 }

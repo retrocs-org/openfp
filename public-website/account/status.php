@@ -20,10 +20,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
             $db = ofp_db();
             $q = $db->prepare('SELECT username, password_hash, email_verified FROM accounts WHERE id = ?');
             $q->execute([$_SESSION['account']]); $account = $q->fetch(PDO::FETCH_ASSOC);
-            if ($account && ofp_account_active($account) &&
+            $tracked = ofp_account_from_token($db, $_SESSION['account_token'] ?? '');
+            if ($tracked && $tracked['id'] === $_SESSION['account'] && $account && ofp_account_active($account) &&
                 hash_equals(hash('sha256', $account['password_hash']), $_SESSION['password_version'])) {
                 $preferences = ofp_account_preferences($db, $_SESSION['account']);
-                $profile = ['username'=>$account['username'], 'avatar'=>max(0, min(9, (int)($preferences['avatar'] ?? 0)))];
+                $pending=count(array_filter(ofp_social_requests($db,$_SESSION['account']),fn($r)=>$r['requester']!==$_SESSION['account']))+count(ofp_social_invites($db,$_SESSION['account']));
+                $profile = ['pending'=>$pending,'username'=>$account['username'], 'avatar'=>max(0, min(9, (int)($preferences['avatar'] ?? 0)))];
             }
         } catch (Throwable $e) {
             error_log('OpenFP account header unavailable: ' . $e->getMessage());

@@ -20,6 +20,9 @@ typedef struct {
     uint8_t key[32];
     int has_key;
     int cloud_dirty;
+    char cloud_revision[65];
+    int cloud_blocked;
+    int nfriends;char friends[24][16];
     char session[65];                 /* cloud session; passwords are never saved */
     int matches, wins;                 /* its record: local and online */
     int face;                          /* its face (0..9: faces_art.h, the desktop's ten) */
@@ -49,6 +52,7 @@ typedef struct {
     int marks;                         /* OPTIONS: battle marks: 0 all, 1 no soldiers' (no blood) */
     int music, effects;                /* Audio levels from 0 (off) to 10 */
     int auto_effects;
+    int high_contrast, reduced_flashes; /* device-local visual preferences */
     int weather_off;                   /* Hide weather in matches */
     int explosions, ground_fires_off, surface_fx_off;  /* Visual settings only */
 } AmigaMenuSettings;

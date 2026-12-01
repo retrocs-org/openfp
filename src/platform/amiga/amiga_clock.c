@@ -9,6 +9,7 @@
 #include <exec/types.h>
 #include <exec/io.h>
 #include <exec/devices.h>
+#include <exec/memory.h>
 #include <dos/dos.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -96,5 +97,30 @@ void net_sleep(int ms)
 {
     if (ms <= 0) return;
     Delay((ms + 19) / 20);
+}
+
+/* For net_random's pool (AmigaOS 3.x has no system random generator): the microsecond clock, the
+ * video beam's position (it runs independently of the CPU), the date, free memory and this task.
+ * Read several times, so the beam samples are spread out by the clock reads in between. None of it
+ * is a secret alone; hashed together and stirred on every call, it beats any fixed-size generator. */
+void amiga_entropy(uint8_t out[32])
+{
+    volatile const UWORD *vhposr = (volatile const UWORD *)0xDFF006;   /* VHPOSR: beam V/H position */
+    struct DateStamp ds;
+    ULONG v[8];
+    int i;
+    DateStamp(&ds);
+    v[0] = amiga_us();
+    v[1] = (ULONG)*vhposr;
+    v[2] = (ULONG)ds.ds_Days ^ ((ULONG)ds.ds_Minute << 16) ^ ((ULONG)ds.ds_Tick << 8);
+    v[3] = AvailMem(MEMF_ANY);
+    v[4] = (ULONG)FindTask(NULL);
+    v[5] = (ULONG)*vhposr << 16;
+    v[6] = amiga_us();
+    v[7] = (ULONG)*vhposr;
+    for (i = 0; i < 8; i++) {
+        out[i * 4] = (uint8_t)(v[i] >> 24); out[i * 4 + 1] = (uint8_t)(v[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(v[i] >> 8); out[i * 4 + 3] = (uint8_t)v[i];
+    }
 }
 #endif /* __amigaos__ */

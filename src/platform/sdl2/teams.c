@@ -445,10 +445,8 @@ void teams_draw(SDL_Renderer *r, const Theme *th, const Teams *t, int sw, int sh
         if (t->type == TEAMS_ANNIHILATION) bx = sw - 8 - bw - 6;
         for (k = 0; k < HB_COUNT; k++) {
             int on = t->host_buttons && t->host_sel == k, off = k == HB_START && blocked[0];
-            Rgb bg = on ? c->value : (Rgb){ 36, 34, 28 }, fg = on ? (Rgb){ 20, 18, 10 } : off ? UI_GREY : UI_WHITE;
             int yy = by + k * 12;
-            ui_fill(r, bx, yy, bw, 11, bg);
-            if (!on) ui_frame(r, bx, yy, bw, 11);
+            Rgb fg = ui_focus(r, bx, yy, bw, 11, on, !off);
             ui_text_bold(r, bx + (bw - ui_text_width(lbl[k], 1)) / 2, yy + 2, 1, fg, lbl[k]);
             if (on) ui_text_bold(r, bx + 3, yy + 2, 1, fg, ">");   /* (the one chosen) */
         }
@@ -457,26 +455,10 @@ void teams_draw(SDL_Renderer *r, const Theme *th, const Teams *t, int sw, int sh
     }
     if (SDL_GetTicks() < t->stat_until) {               /* a tank just chosen: its speed, armour, gun (of 5, against the best) */
         const TankStats *ts = world_tank_stats(vehicle_biome, (TankClass)tank_chassis(t->stat_cls));
-        int best_v = 0, best_a = 0, best_r = 255, k, q, xx, val[3];
-        static const char *nm[3] = { "SPEED", "ARMOUR", "GUN" };
-        for (k = 0; k < 3; k++) {
-            if (world_tank_stats(vehicle_biome, (TankClass)k)->max_fwd > best_v) best_v = world_tank_stats(vehicle_biome, (TankClass)k)->max_fwd;
-            if (world_tank_stats(vehicle_biome, (TankClass)k)->armor > best_a) best_a = world_tank_stats(vehicle_biome, (TankClass)k)->armor;
-            if (world_tank_stats(vehicle_biome, (TankClass)k)->reload < best_r) best_r = world_tank_stats(vehicle_biome, (TankClass)k)->reload;
-        }
-        val[0] = (ts->max_fwd * 5 + best_v / 2) / (best_v ? best_v : 1);
-        val[1] = (ts->armor * 5 + best_a / 2) / (best_a ? best_a : 1);
-        val[2] = (best_r * 5 + ts->reload / 2) / (ts->reload ? ts->reload : 1);
-        snprintf(buf, sizeof buf, "%s", tank_name(t->stat_cls));
-        xx = (sw - 300) / 2;
-        ui_text_bold(r, xx, 186, 1, c->value, buf);
-        xx += 70;
-        for (k = 0; k < 3; k++) {
-            ui_text(r, xx, 186, 1, UI_GREY, nm[k]);
-            xx += ui_text_width(nm[k], 1) + 4;
-            for (q = 0; q < 5; q++) { ui_fill(r, xx + q * 5, 187, 4, 6, q < val[k] ? c->value : (Rgb){ 50, 48, 40 }); }
-            xx += 32;
-        }
+        int rate = tank_fire_rate(vehicle_biome, t->stat_cls);
+        snprintf(buf, sizeof buf, "SPEED %d  ARMOUR %d  DAMAGE %d  RATE %d.%d/S",
+                 fx_to_int(ts->max_fwd * 6), ts->armor, tank_weapon_damage(t->stat_cls), rate / 10, rate % 10);
+        ui_text(r, (sw - ui_text_width(buf, 1)) / 2, 186, 1, c->value, buf);
     } else if (t->humans < 4 && t->humans < t->max_total) {
         const char *key = NULL;
         int dev;
@@ -496,9 +478,9 @@ void teams_draw(SDL_Renderer *r, const Theme *th, const Teams *t, int sw, int sh
             snprintf(buf, sizeof buf, "P%d FIRE TO READY   P1 MINE EDIT TANK", i + 1);
         else snprintf(buf, sizeof buf, "P1 FIRE %s   MINE EDIT TANK", t->host_sel == HB_START ? "START MATCH" : "SELECT");
     }
-    else snprintf(buf, sizeof buf, t->type == TEAMS_ANNIHILATION ? "UP/DOWN: TANK   FIRE: READY   BACK: UNDO"
-                                                                  : "LEFT/RIGHT: SIDE  UP/DOWN: TANK  FIRE: READY");
+    else snprintf(buf, sizeof buf, "%s", input_menu_prompt(-1));
     ui_text(r, (sw - ui_text_width(buf, 1)) / 2, 202, 1, SDL_GetTicks() < t->note_until ? (Rgb){ 255, 150, 110 } : c->value, buf);
+
     if (t->editing_team) {
         ui_panel(r, (sw - 210) / 2, 71, 210, 70);
         ui_text_bold(r, (sw - 184) / 2, 82, 1, c->value, "RENAME TEAM");

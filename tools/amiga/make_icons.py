@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Workbench icons for the Amiga release (tools/amiga/package_lha.sh): .info files in the classic OS 2.x/3.x
-format (a DiskObject, two 4-colour planar images: normal and selected), drawn from the game's own art
-(the Bison from data/styles/classic/tanks.png) in the Workbench's four colours, so they look right on any
+format (a DiskObject, two 4-colour planar images: normal and selected), with client icons drawn from the game's own art
+(the Bison from data/styles/classic/tanks.png) and shared Beam68/AmiRocket installer artwork in the Workbench's four colours, so they look right on any
 Workbench from 2.0 on (NewIcons/GlowIcons tools convert them if you like).
 
-    tools/amiga/make_icons.py OUTDIR       writes OpenFirePower.info (the drawer), OpenFirePower.info and
+    tools/amiga/make_icons.py OUTDIR       writes OpenFirePower.drawer.info (the drawer), OpenFirePower.info and
                                            OpenFirePowerOnline.info (the tools), Install.info, ReadMe.info
 """
 import os
 import struct
 import sys
+from pathlib import Path
 
 from PIL import Image
 
@@ -102,16 +103,13 @@ def disk_object(kind, normal, selected, default_tool=b"", tooltypes=(), stack=0,
 
 def main(outdir):
     os.makedirs(outdir, exist_ok=True)
-    tank, tank_sel = tank_picture(), tank_picture(selected=True)
     icons = {
-        "OpenFirePower.drawer.info": disk_object(WBDRAWER, tank, tank_sel, drawer=True),
+        "OpenFirePower.drawer.info": (Path(ROOT) / "packaging/amiga/Drawer.info").read_bytes(),
         "OpenFirePower.info": disk_object(WBTOOL, tank_picture(angle=4), tank_picture(angle=4, selected=True),
                                           stack=65536),
         "OpenFirePowerOnline.info": disk_object(WBTOOL, tank_picture(angle=8), tank_picture(angle=8, selected=True),
                                                 stack=65536),
-        "Install.info": disk_object(WBPROJECT, letter_picture("I"), letter_picture("I", selected=True),
-                                    default_tool=b"C:Installer", tooltypes=(b"APPNAME=OpenFP",
-                                    b"MINUSER=AVERAGE", b"DEFUSER=AVERAGE"), stack=40000),
+        "Install.info": (Path(ROOT) / "packaging/amiga/Install.info").read_bytes(),
         "ReadMe.info": disk_object(WBPROJECT, letter_picture("R"), letter_picture("R", selected=True),
                                    default_tool=b"SYS:Utilities/MultiView", stack=8192),
     }

@@ -1,17 +1,23 @@
 # OpenFP: the web site and the server listing
 
-This folder is the whole web side of OpenFP:
+This folder is the whole web side of OpenFP. Its version history is in
+[CHANGELOG.md](CHANGELOG.md), separately from the game and dedicated server.
 
 * **The web site:** `/` (About, screenshots and downloads), `/server/` (the live server list), `/statistics/`,
   `/documentation/`, `/source/` and `/maps/`. Documentation covers gameplay, clients, map editing, server setup and troubleshooting; Source covers compilation. Screenshots are on the home page.
 * **The listing API:** `/api/`. Dedicated servers announce themselves to it, and
   the game's FIND SERVERS reads from it.
+* **Cloud accounts:** `/account/`, `/account/api/` and `/account/pin`, for player
+  accounts, profile preferences, client authentication and Apple TV pairing.
 
-It is self-contained and is itself the document root. The listing keeps its
-data in **MariaDB**; the site stores nothing of its own.
+It is self-contained and is itself the document root. The web backend keeps
+server, account, map and match data in **MariaDB**. Private configuration stays
+in `config.inc.php`. See the repository's [account guide](../docs/ACCOUNTS.md) for
+account policy, SMTP and migrations.
 
 ```
-index.php  server/  statistics/  documentation/  source/  maps/  assets/
+index.php  account/  server/  statistics/  documentation/  source/  maps/  assets/
+CHANGELOG.md                         website/backend version history
 api/                                 the listing API
 inc/                                 the shared code; migrations.php, migrate.php   (never served)
 config.inc.example.php               the settings: copy to config.inc.php   (never served)
@@ -19,7 +25,7 @@ dev-router.php                       for trying it all locally              (nev
 .htaccess                            keeps the private parts private
 ```
 
-**Needs:** Apache 2.4 and PHP 8 with `pdo_mysql`, plus a MariaDB 10.5+ server
+**Needs:** Apache 2.4 and PHP 8.1+ with `pdo_mysql`, plus a MariaDB 10.5+ server
 (local or remote). There's no Composer, no framework and no build step.
 
 The steps, in order:
@@ -738,3 +744,168 @@ Old `/activity/`, `/play/`, `/build/`, `/leaders/`, `/daily/`, `/matches/`, `/la
 URLs redirect to their new locations, preserving relevant query parameters.
 `/play/` redirects to `/` without replacing existing download fragments.
 Deploy the redirect folders too so existing bookmarks keep working.
+
+Public servers now use cloud ownership (schema 20). Deploy the website and run
+`php inc/migrate.php up` before updating servers. Owner sign-in creates a scoped
+machine credential; the account page manages delegated admins and revocation.
+Public announcements/reports and player-ticket verification require that server
+credential over HTTPS. Private join-code announcements remain owner-optional.
+See [account and server setup](../docs/ACCOUNTS.md#dedicated-servers).
+
+Public-server account panels include owner-only live status and administration
+history. Schema 23 adds contact blocking and explicit moderation outcomes;
+schema 22 added mutual cloud friends, expiring public-server invitations,
+account data downloads and timed moderation records; schema 21 added accepted
+ownership transfers and duplicate-safe moderation events. Upgrade with `php inc/migrate.php up` before installing the matching server.
+See `docs/ACCOUNTS.md` and the disposable Linux deployment fixture in `docs/TESTING.md`.
+
+### Paged in-game map catalogue
+
+`GET /api/?action=maps&paged=1&format=text&limit=120&offset=120` returns
+older matching community maps with a version marker and next-page indicator.
+Optional `world`, `mode`, literal name/author `q`, and up to 64 visible `ids`
+combine before pagination. Existing unpaged clients keep their original format.
+No database migration is needed. Deploy the backend with the matching game
+client update; favourites remain local and belong to their saved gallery URL.
+
+### Dedicated-server PIN pairing (schema 25)
+
+Deploy the website and run `php inc/migrate.php up` before updating dedicated
+servers. Existing active credentials receive a 90-day transition period without
+changing identities/admins. Under Account → My servers, owners create a one-time
+10-character setup PIN valid for ten minutes; `ofp_server -c server.cfg --pair`
+redeems it over HTTPS. Only hashes are stored. A replacement PIN for an existing
+server rotates its 90-day credential after durable save and commit, preserving its ID, admins
+and history. Owners can cancel PINs or revoke credentials; expired/revoked tokens
+cannot authenticate announcements, ticket checks or reports. Listing rows expire
+after the heartbeat window. Pairing does not grant listing approval. Pending PINs
+are removed on ownership transfer, account deletion and full data reset.
+
+Run `php tests/test_server_pairing.php` from the repository with
+`OFP_ACCOUNT_TEST_DSN` pointing to a disposable MariaDB database named
+`openfp_account_test`; this test includes competing PHP redemption workers.
+
+### Server setup recovery and durable match uploads
+
+Deploy schema 27 before the updated daemon. `server_pair_prepare` consumes the
+PIN with a hashed recovery capability and client-generated token hash. It keeps
+an existing token active until `server_pair_commit`. `server_pair_resume` returns
+setup metadata only, never the token. Drafts last 15 minutes; committed recovery
+records last one day. Repeated commits do not reset runtime binding or expiry.
+Revocation/transfer cancels recovery. The legacy one-step `server_pair` endpoint
+remains available for existing daemons.
+
+`server_doctor` accepts the scoped machine ID/token over HTTPS and returns
+`status=valid`, `expires` and `listed`. It does not change runtime binding.
+
+Listing API `action=match_delivery` extends the normal authenticated match form
+with `event_id` (32 lowercase hex characters) and `ended` (Unix seconds, within
+90 days). It returns `ok delivery EVENT_ID MATCH_ID`. A transaction locks the
+owned server and stores the result, replay, account scores and receipt together.
+The receipt hashes the original payload; identical retries return the same ID,
+while conflicting payloads receive 409. Authentication/current endpoint fields
+are excluded from the payload hash so restart and token rotation can retry.
+Receipts are retained 180 days; full data reset removes them. The distinct action
+prevents an updated daemon mistaking a legacy non-deduplicating response for an
+acknowledgement. Unknown/failed replies leave the daemon's queued report intact.
+
+### Community map revisions and private server health (schema 26)
+
+Upgrade with `php inc/migrate.php up` before deploying updated servers. Configure
+`site.ofp_match` to the installed matching headless tool; owned publication needs
+PHP `proc_open` and bounded native `check-map`/`fairness` validation. Account →
+Your maps accepts saved files up to 200 KB. Each revision retains its gallery ID;
+normal discovery shows the latest, and explicit-ID/favourite requests can fetch
+older versions. Legacy editor uploads remain supported and unowned. Publishing
+requires an active browser session, CSRF and the expected latest revision.
+
+Account deletion detaches series ownership and clears creator/contact metadata
+and notes across revisions. Map version ownership is included in account exports
+and removed by the explicit full-data reset tool.
+
+Owners see dedicated-server operational health under My servers. Telemetry is
+not a public listing field, and offline data remains explicitly last reported.
+Old daemons display unavailable health; missing contribution data in older match
+results is not presented as measured zero. New server results carry weapon damage,
+shots, tank hits and objective/rescue contributions, covered by duplicate-safe
+delivery receipts.
+
+Build the browser runtime/artwork together using `tools/build_web.sh`; the
+source-bound `assets/runtime.json` and release parity gate prevent mixing a new
+core with stale shipped browser assets. See `docs/RELEASING.md` in the repository.
+
+### Career totals, client publishing and deployment checks (schema 27)
+
+Run `php inc/migrate.php up` before serving the updated APIs. Schema 27 backfills
+career totals from the match details still retained, in bounded batches. Older
+already-deleted history cannot be recovered. Future career totals survive detail
+and replay cleanup; account deletion erases the personal career row and exports
+include it. The per-server cap counts that server's actual rows, independently
+of IDs allocated to other servers. Seasonal ladders still use retained history.
+Migrations serialize with a database advisory lock; the career backfill and its
+one-time schema marker commit together.
+
+The account API accepts HTTPS bearer-session `map_publish` forms with `map`,
+`series`, `expected` and optional `note`. Map text is capped at 200 KB; this action
+alone allows encoded request bodies up to 650 KB. The same native validator,
+creator authorization and stale-edit checks protect website and client uploads.
+A stale client gets HTTP 409. Gallery `paged=1&details=1&format=text` appends
+series ID, revision, visible latest ID, creator verification and latest revision
+after the original eight fields. Unpaged and ordinary paged replies stay compatible.
+
+Check the installed website as its service user:
+
+```sh
+sudo -u wwwrun php inc/doctor.php
+sudo -u wwwrun php inc/doctor.php --smtp --json
+```
+
+The command never migrates or changes database rows. It checks the configured
+website database account, exact schema, data/temp write/read probes, shipped
+browser artifact hashes, a matching native validator fingerprint and SMTP
+configuration. Configure `site.ofp_match` to the rebuilt headless tool. `--smtp`
+checks greeting/EHLO and configured TLS, then quits without authentication or
+sending mail; it cannot prove delivery or validate SMTP credentials. Temporary
+probe files are removed. `--config /path/config.inc.php` selects a private CLI
+configuration. Run it after migration and before bringing updated daemons online.
+
+### AI tournament dashboard
+
+The public `/statistics/ai/` page reads operator-imported offline results. Export
+a completed tournament to a new, URL-safe report directory, then copy the complete
+directory into the website's private `data/ai/` directory:
+
+```sh
+python3 tools/ai_web_report.py /path/to/results /tmp/hill-comparison --title "Hill comparison"
+# Deploy the complete hill-comparison directory as data/ai/hill-comparison/.
+```
+
+The exporter supports direct, side-swapped policy pairs and older self-play
+runs. Incomplete pairs are excluded. Reports show map/mode/difficulty filters,
+side wins, natural finishes, stalls, rescues and objectives. Direct comparisons
+include map/seed-cluster intervals; self-play does not claim policy superiority.
+The first twelve available complete-result recordings provide replay samples;
+this is not a random sample. Exports omit commands, local paths, errors and logs,
+replace replay player names with bot labels, and remove embedded-map author/contact
+fields while fixing byte counts. Review maps/replays before publishing. No raw
+archive upload or execution is exposed through the website. Existing report
+directories cannot be overwritten by the export command.
+
+### Private maps and indexed administration (schema 28)
+
+Run `php inc/migrate.php up` before deploying this version. It materializes gallery
+metadata and modes for SQL filtering, and adds private drafts and favorites.
+Admin sessions now expire, require HTTPS and are revoked when `site.admin_token`
+changes. Login limits persist across browser sessions. See
+[the workflow guide](../docs/PLAYER-WORKFLOWS.md) for configuration, privacy,
+moderation, controller controls and recovery checks.
+
+### Resumable account erasure (schema 29)
+
+Run `php inc/migrate.php up` before this backend update. Account deletion removes
+private account access immediately, then checkpoints historical anonymization in
+bounded transactions. Schedule `php inc/erase-accounts.php --limit 250 --seconds 2`
+once a minute; `--status` reports pending jobs without exposing identity data.
+Failures preserve the checkpoint for retry. The private queue's old name/email
+lookup is removed on completion; anonymous team scores and replay input tails
+remain unchanged. See [the workflow guide](../docs/PLAYER-WORKFLOWS.md).

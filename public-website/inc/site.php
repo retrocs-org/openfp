@@ -160,3 +160,9 @@ function sparkline(array $hist, int $max): string
     }
     return $svg . '</svg>';
 }
+
+function site_contributions(array $p): string {
+    $c=$p['contributions']??null;if(!is_array($c))return '';
+    $accuracy=$c['shots']?min(100,(int)floor($c['hits']*100/$c['shots'])):0;
+    return (int)$c['damage'].' damage · '.$accuracy.'% tank accuracy · '.(int)$c['flags'].' flags · '.(int)$c['checkpoints'].' checkpoints · '.(int)$c['objective_seconds'].'s control · '.(int)$c['rescued'].' rescued';
+}

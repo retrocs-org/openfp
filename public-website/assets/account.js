@@ -35,9 +35,12 @@ for (const picker of document.querySelectorAll('.tank-picker')) {
 for (const form of document.querySelectorAll('.account-profile-form')) {
   const status = form.querySelector('.account-save-status');
   const retry = form.querySelector('.account-save-retry');
+  const conflict = form.querySelector('.account-save-conflict');
+  let currentCloud = null;
   const values = () => new URLSearchParams(new FormData(form)).toString();
   let saved = values();
   let busy = false;
+  let blocked = false;
   let timer;
   function message(text, state) {
     status.textContent = text;
@@ -46,7 +49,7 @@ for (const form of document.querySelectorAll('.account-profile-form')) {
   }
   async function save() {
     clearTimeout(timer);
-    if (busy) return; // The running request will send the latest choices next.
+    if (busy || blocked) return; // The running request will send the latest choices next.
     const snapshot = values();
     if (snapshot === saved) { message('All changes saved.', 'saved'); return; }
     busy = true;
@@ -60,9 +63,19 @@ for (const form of document.querySelectorAll('.account-profile-form')) {
         credentials: 'same-origin', headers: {Accept: 'application/json'},
         signal: abort.signal, keepalive: true});
       const result = await response.json();
+      if (response.status === 409 || response.status === 401) {
+        blocked = true;
+        currentCloud = response.status === 409 ? result.current : null;
+        conflict.hidden = !currentCloud;
+        message(response.status === 409 ? (currentCloud ? 'Settings changed on another device. Choose which settings to keep.' : 'Cloud settings changed. Reload this page to load them.') : 'Sign in again to save changes.', 'conflict');
+        return;
+      }
       if (!response.ok || result.status !== 'saved')
         throw new Error(result.error || 'Your changes could not be saved. Try again.');
-      saved = snapshot;
+      // Keep local choices made during the request, but advance their base revision.
+      form.elements.revision.value = result.revision;
+      body.delete('format'); body.set('revision', result.revision);
+      saved = body.toString();
       document.dispatchEvent(new CustomEvent('ofp-profile-saved', {detail:{avatar:Number(body.get('avatar'))}}));
       message(values() === saved ? 'All changes saved.' : 'Saving changes…', values() === saved ? 'saved' : 'pending');
     } catch (error) {
@@ -77,12 +90,30 @@ for (const form of document.querySelectorAll('.account-profile-form')) {
     }
   }
   form.addEventListener('change', () => {
+    if (blocked) return;
     message('Saving changes…', 'pending');
     clearTimeout(timer);
     timer = setTimeout(save, 250);
   });
   form.addEventListener('submit', event => { event.preventDefault(); save(); });
   retry.addEventListener('click', save);
+  for (const button of conflict.querySelectorAll('[data-profile-choice]')) button.addEventListener('click', () => {
+    if (!currentCloud || busy) return;
+    form.elements.revision.value = currentCloud.revision;
+    if (button.dataset.profileChoice === 'cloud') {
+      for (const key of ['favorite_tank', 'avatar']) {
+        const value = String(currentCloud[key] ?? (key === 'favorite_tank' ? 1 : 0));
+        const inputs = Array.from(form.querySelectorAll(`input[name="${key}"]`));
+        for (const input of inputs) input.checked = input.value === value;
+        inputs.find(input => input.checked)?.dispatchEvent(new Event('change', {bubbles:true}));
+      }
+      saved = values();
+      document.dispatchEvent(new CustomEvent('ofp-profile-saved', {detail:{avatar:Number(currentCloud.avatar ?? 0)}}));
+      message('Cloud settings loaded.', 'saved');
+    } else saved = null;
+    blocked = false; currentCloud = null; conflict.hidden = true;
+    if (button.dataset.profileChoice === 'local') save();
+  });
   window.addEventListener('beforeunload', event => {
     if (values() !== saved) { event.preventDefault(); event.returnValue = ''; }
   });

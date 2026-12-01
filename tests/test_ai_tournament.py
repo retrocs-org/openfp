@@ -50,8 +50,23 @@ class EvaluationTests(unittest.TestCase):
         self.assertLessEqual(first['side'] * 2, 8)
         for stats in first['teams']:
             self.assertLessEqual(stats['alive_ticks'], first['ticks'] * first['side'])
+            self.assertLessEqual(stats['early_deaths'], stats['deaths'])
+            self.assertLessEqual(stats['flag_captures'], stats['flag_pickups'])
+            self.assertLessEqual(stats['stall_episodes'] * 5, stats['low_progress_seconds'])
+            self.assertLessEqual(stats['longest_stall_seconds'], stats['low_progress_seconds'])
             for key in ['home_ticks', 'enemy_base_ticks', 'repair_ticks', 'attack_ticks', 'carrying_ticks']:
                 self.assertLessEqual(stats[key], stats['alive_ticks'])
+
+    def test_historical_report_marks_missing_metrics(self):
+        result = self.evaluate()
+        for team in result['teams']:
+            for key in ('flag_captures', 'early_deaths', 'stall_episodes', 'longest_stall_seconds'):
+                del team[key]
+        record = dict(status='ok', id=1, map='historical', goal='flag', profile='server',
+                      level='normal', seed=7919, result=result)
+        with tempfile.TemporaryDirectory() as tmp:
+            tournament.report(Path(tmp), [record])
+            self.assertIn('| 1 | unavailable |', (Path(tmp) / 'report.md').read_text())
 
     def test_classic_does_not_gain_enhanced_bot_flags(self):
         server = self.evaluate(CLASSIC)
@@ -105,6 +120,28 @@ class EvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changed baseline map'):
                 tournament.baseline_plan(output)
 
+
+
+class RegressionTests(unittest.TestCase):
+    def summary(self):
+        values = dict(matches=24, natural_finishes=20, flag_captures=12, rescued=100,
+                      early_deaths=10, low_progress_per_1000_bot_seconds=80)
+        return {'all': {'before': dict(values), 'after': dict(values)}}
+
+    def test_identical_pairs_pass(self):
+        self.assertEqual(tournament.regression_check(self.summary(), 24), [])
+
+    def test_regression_detected(self):
+        for key, value in [('rescued', 70), ('flag_captures', 5), ('early_deaths', 20),
+                           ('low_progress_per_1000_bot_seconds', 150)]:
+            with self.subTest(key=key):
+                data = self.summary(); data['all']['after'][key] = value
+                self.assertTrue(any(key in issue for issue in tournament.regression_check(data, 24)))
+
+    def test_partial_and_missing_metrics_fail(self):
+        self.assertTrue(tournament.regression_check(self.summary(), 25))
+        data = self.summary(); data['all']['before']['early_deaths'] = None
+        self.assertTrue(any('fresh baseline' in issue for issue in tournament.regression_check(data, 24)))
 
 
 class ShutdownTests(unittest.TestCase):

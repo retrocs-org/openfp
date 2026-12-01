@@ -9,6 +9,12 @@
 
 #include <stddef.h>
 
+#define HTTP_CANCELLED (-2)
+typedef int (*HttpCancel)(void *ctx);
+/* Cancellation is polled while connecting / transferring; output is cleared on
+ * failure or cancellation. Callback and context live until the call returns. */
+int http_request_cancel(const char *url, const char *body, char *out, size_t cap, int timeout_ms,
+                        HttpCancel cancel, void *ctx);
 /* GET (body NULL) or POST (application/x-www-form-urlencoded). Writes the
  * response body into out (cap bytes, NUL-terminated). Returns the HTTP status,
  * or -1 if the request failed. timeout_ms bounds the whole exchange. */

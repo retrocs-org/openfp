@@ -22,6 +22,7 @@ void fx_draw_air(SDL_Renderer *r, int cam_x, int cam_y);     /* everything else 
  * wrecks), handed to cb in screen space; strength 0..255 */
 typedef void (*FxLightFn)(void *ctx, float x, float y, float radius, int r, int g, int b, int a);
 void fx_lights(FxLightFn cb, void *ctx, int cam_x, int cam_y, int strength);
+void fx_set_reduced_flashes(int on);
 void fx_set_details(int explosions, int ground_fires);
 void fx_set_tracks(int on);             /* tank tracks in the ground (off for the faithful Classic) */
 

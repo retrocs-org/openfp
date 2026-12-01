@@ -537,14 +537,108 @@ static void gen_helipads(Map *m, uint32_t *r, const Base *player)
     }
 }
 
+static WorldgenStyle next_style;
+static int have_next_style;
+
+void worldgen_set_next_style(const WorldgenStyle *style)
+{
+    have_next_style = style != NULL;
+    if (style) next_style = *style;
+}
+
+static int scaled(int v, int percent)                 /* (100: exactly v, so the default map is unchanged) */
+{
+    if (percent > 200) percent = 200;
+    return (v * percent + 50) / 100;
+}
+
+/* 180-degree symmetry, before the bases go down: the second half of the map (in reading order) becomes
+ * the first turned round. Buildings that reach into the second half go; those wholly in the first get
+ * their turned twin. */
+/* shallow shores: open sand beside deep water, and here and there a second tile out; never in a camp */
+static void gen_shores(Map *m, const Base bases[2], uint32_t seed)
+{
+    int x, y, dx, dy, k;
+    static uint8_t near[MAP_H][MAP_W];
+    for (y = 0; y < m->h; y++) for (x = 0; x < m->w; x++) {
+        int d = 0;
+        for (dy = -2; dy <= 2; dy++) for (dx = -2; dx <= 2; dx++)
+            if (map_get(m, x + dx, y + dy) == TILE_WATER) {
+                int c = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+                if (!d || c < d) d = c;
+            }
+        near[y][x] = (uint8_t)d;
+    }
+    for (y = 1; y < m->h - 1; y++) for (x = 1; x < m->w - 1; x++) {
+        uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + seed;
+        int inside = 0;
+        h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16;
+        if (m->type[y][x] != TILE_SAND || m->sid[y][x] || !near[y][x] || (near[y][x] == 2 && (h & 3))) continue;
+        for (k = 0; k < 2; k++)
+            if (x >= bases[k].x0 - 3 && x <= bases[k].x1 + 3 && y >= bases[k].y0 - 3 && y <= bases[k].y1 + 3) inside = 1;
+        if (!inside) map_set(m, x, y, TILE_SHALLOW);
+    }
+}
+
+static void mirror_half(Map *m)
+{
+    int x, y, i, n = m->num_st;
+    for (i = 0; i < n; i++) {
+        Structure *st = &m->st[i];
+        const StructInfo *si;
+        int second = 0;
+        if (st->type == ST_NONE) continue;
+        si = &struct_info[st->type];
+        for (y = st->y; y < st->y + si->h; y++)
+            for (x = st->x; x < st->x + si->w; x++)
+                if (y * m->w + x >= (m->h - 1 - y) * m->w + (m->w - 1 - x)) second = 1;
+        if (!second) continue;
+        for (y = st->y; y < st->y + si->h; y++)
+            for (x = st->x; x < st->x + si->w; x++)
+                if (m->sid[y][x] == i + 1) map_set(m, x, y, TILE_SAND);
+        st->type = ST_NONE;
+    }
+    for (y = 0; y < m->h; y++)
+        for (x = 0; x < m->w; x++) {
+            int sx = m->w - 1 - x, sy = m->h - 1 - y;
+            uint8_t t;
+            if (y * m->w + x <= sy * m->w + sx) continue; /* (the first half, and the middle tile) */
+            t = m->type[sy][sx];
+            map_set(m, x, y, t == TILE_BUILDING || t == TILE_FLOOR ? TILE_SAND : (TileType)t);
+        }
+    for (i = 0; i < n; i++) {
+        const Structure *st = &m->st[i];
+        const StructInfo *si;
+        if (st->type == ST_NONE || m->sid[st->y][st->x] != i + 1) continue;
+        si = &struct_info[st->type];
+        if (st->y * m->w + st->x >= (m->h - 1 - st->y) * m->w + (m->w - 1 - st->x)) continue;
+        map_place_structure(m, (StructType)st->type, m->w - st->x - si->w, m->h - st->y - si->h, st->team);
+    }
+}
+
 void worldgen_generate(Map *m, uint32_t seed, Biome biome, Base bases[2])
 {
     uint32_t r = seed ^ 0x9E3779B9u ^ ((uint32_t)biome * 0x85EBCA6Bu);
-    int i, corner, px, py, ex, ey;
+    int i, corner, px, py, ex, ey, symmetric = 0, shores = 0;
+    static BiomeParams styled;
     if (r == 0)
         r = 1;
 
     P = &biomes[biome < BIOME_COUNT ? biome : 0];
+    if (have_next_style) {                            /* the editor's random map: its own amounts */
+        styled = *P;
+        styled.lakes = scaled(P->lakes, next_style.water);
+        styled.rivers = scaled(P->rivers, next_style.water);
+        styled.clumps = scaled(P->clumps, next_style.forest);
+        styled.rock_clusters = scaled(P->rock_clusters, next_style.rocks);
+        styled.roads = scaled(P->roads, next_style.roads);
+        styled.compounds = scaled(P->compounds, next_style.buildings);
+        styled.bunkers = scaled(P->bunkers, next_style.buildings);
+        symmetric = next_style.symmetric;
+        shores = next_style.shores && biome != BIOME_CLASSIC && biome != BIOME_MOON;
+        have_next_style = 0;
+        P = &styled;
+    }
     map_fill(m, TILE_SAND);
     gen_lakes(m, &r);
     gen_rivers(m, &r);
@@ -552,6 +646,7 @@ void worldgen_generate(Map *m, uint32_t seed, Biome biome, Base bases[2])
     gen_scatter(m, &r);
     gen_compounds(m, &r);
     gen_outposts(m, &r);
+    if (symmetric) mirror_half(m);
 
     /* the two home bases in opposite corners of the map */
     corner = rng_range(&r, 0, 3);
@@ -561,11 +656,16 @@ void worldgen_generate(Map *m, uint32_t seed, Biome biome, Base bases[2])
         py = (corner & 2) ? m->h - base_h(m) - rng_range(&r, c, d) : rng_range(&r, a, b);
         ex = (corner & 1) ? rng_range(&r, a, b) : m->w - base_w(m) - rng_range(&r, a, b);
         ey = (corner & 2) ? rng_range(&r, a, b) : m->h - base_h(m) - rng_range(&r, c, d);
+        if (symmetric) {   /* each base in the other's corner turned round: the bottom one sets both (room for its road out) */
+            if (corner & 2) { ex = m->w - base_w(m) - px; ey = m->h - base_h(m) - py; }
+            else { px = m->w - base_w(m) - ex; py = m->h - base_h(m) - ey; }
+        }
     }
     gen_enemy_base(m, &r, ex, ey, &bases[TEAM_ENEMY]);
     gen_player_base(m, &r, px, py, &bases[TEAM_PLAYER]);
     clear_enemy_guns_near(m, &bases[TEAM_PLAYER], 36);
     gen_helipads(m, &r, &bases[TEAM_PLAYER]);
+    if (shores) gen_shores(m, bases, seed);
 
     for (i = 0; i < m->w; i++) {                   /* indestructible border */
         map_set(m, i, 0, TILE_ROCK);

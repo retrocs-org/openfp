@@ -22,9 +22,17 @@ InputBits input_device_key(int dev, SDL_Scancode scancode);   /* actions bound t
 void      input_pads_extra(int *rx, int *ry, int *lt, int *rt);   /* right sticks, triggers (the map editor) */           /* (nobody signed in: every key set and pad, the menus' way) */   /* a pad's B: back, whatever its buttons are set to (not if it's its FIRE) */
 void        input_rumble_dev(int dev, int strength, int ms);   /* a device's rumble: strength 0..100 (keys: nothing) */
 void        input_set_rumble(int on);
+int input_claim_missing(const SDL_Event *event,int target); /* Start on an unassigned replacement pad */
 int         input_device_present(int dev);         /* (keys: always; a pad: plugged in) */
 const char *input_device_name(int dev);            /* "KEYS 1", "PAD 2" */
 const char *input_controller_model(int dev);
+/* dev < 0 follows the last intentional input (axis noise never changes hints). */
+int input_active_device(void);
+const char *input_menu_prompt(int dev);
+const char *input_back_name(int dev);
+const char *input_select_name(int dev);
+const char *input_button_name(int dev, int button);
+const char *input_confirm_prompt(int dev);
 const char *input_join_key_name(int dev);          /* first keyboard Fire binding used for sign-in */
 int         input_device_is_fire(int dev, const SDL_Event *ev);   /* is this event its FIRE going down? (not Enter) */
 int         input_device_of_event(const SDL_Event *ev);           /* the device a key or button event came from, or -1 */
@@ -41,8 +49,10 @@ int  input_dev_pad_layout(int dev);
 void input_reset_controls(void);                     /* every pad and key set back to the machine's */
 void input_set_keyset(int set, const int keys[6][2]);      /* (6: ACT_COUNT) a profile's own keys, for one set */
 enum { PAD_NONE, PAD_PAUSE, PAD_BACK, PAD_ZOOM,     /* menu-ish buttons, from events */
-       PAD_A, PAD_B, PAD_X, PAD_LB, PAD_RB, PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT };   /* (lobby, keyboard) */
+       PAD_A, PAD_B, PAD_X, PAD_UPDATE, PAD_LB, PAD_RB, PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT };   /* (lobby, keyboard) */
 
+int       input_event_allowed(const SDL_Event *ev); /* platform input policy, before dispatch */
+int       input_gamepads_ready(int players); /* connected gamepad for every local player */
 void      input_hints(void);                  /* before SDL_Init */
 typedef struct { int axis[6]; unsigned buttons; } InputSnapshot;
 int input_snapshot(int dev, InputSnapshot *out);

@@ -1,3 +1,4 @@
+#include <stdio.h>
 /* SPDX-License-Identifier: MIT */
 #include <string.h>
 #include "platform/sdl2/input.h"
@@ -7,6 +8,8 @@ static int stick_deadzone = 12000;
 #define TRIGGER_PRESSED   8000
 
 static SDL_GameController *pads[MAX_PADS];
+static char pad_guids[MAX_PADS][33],pad_serials[MAX_PADS][128];
+static int pad_wait_release[MAX_PADS];
 static int centers[MAX_PADS][2];
 static int stick_dir[MAX_PADS][2];
 void input_set_deadzone(int percent) {
@@ -33,6 +36,16 @@ int input_calibrate(int dev) {
 void input_reset_calibration(void) { memset(centers, 0, sizeof centers); memset(stick_dir, 0, sizeof stick_dir); }
 static int stick_axis(int i, SDL_GameControllerAxis axis) {
     return (int)SDL_GameControllerGetAxis(pads[i], axis) - centers[i][axis == SDL_CONTROLLER_AXIS_LEFTY];
+}
+static int pad_released(int i){
+    if(i<0||i>=MAX_PADS||!pads[i])return 0;
+    if(!pad_wait_release[i])return 1;
+    SDL_GameController *p=pads[i];
+    for(int b=0;b<SDL_CONTROLLER_BUTTON_MAX;b++)if(SDL_GameControllerGetButton(p,(SDL_GameControllerButton)b))return 0;
+    if(abs(stick_axis(i,SDL_CONTROLLER_AXIS_LEFTX))>STICK_DEADZONE||abs(stick_axis(i,SDL_CONTROLLER_AXIS_LEFTY))>STICK_DEADZONE)return 0;
+    if(abs(SDL_GameControllerGetAxis(p,SDL_CONTROLLER_AXIS_RIGHTX))>STICK_DEADZONE||abs(SDL_GameControllerGetAxis(p,SDL_CONTROLLER_AXIS_RIGHTY))>STICK_DEADZONE)return 0;
+    if(SDL_GameControllerGetAxis(p,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>TRIGGER_PRESSED||SDL_GameControllerGetAxis(p,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>TRIGGER_PRESSED)return 0;
+    pad_wait_release[i]=0;return 1;
 }
 /* Keyboard layout per player: [player][up, down, left, right, fire, mine][main, spare]. */
 const int input_default_keys[4][6][2] = {
@@ -85,6 +98,9 @@ static InputBits key_bits(const Uint8 *k, int player)
 {
     InputBits in = 0;
     int a, j;
+#ifdef OFP_TVOS
+    (void)k; (void)player; return 0;
+#endif
     for (a = 0; a < 6; a++)
         for (j = 0; j < 2; j++)
             if (keymap[player][a][j] > 0 && keymap[player][a][j] < SDL_NUM_SCANCODES && k[keymap[player][a][j]])
@@ -96,6 +112,9 @@ InputBits input_device_key(int dev, SDL_Scancode scancode)
 {
     InputBits in = 0;
     int a;
+#ifdef OFP_TVOS
+    (void)dev; (void)scancode; return 0;
+#endif
     if (dev < DEV_KEYS1 || dev >= DEV_PAD1 || scancode <= SDL_SCANCODE_UNKNOWN) return 0;
     for (a = 0; a < 6; a++)
         if (keymap[dev][a][0] == (int)scancode || keymap[dev][a][1] == (int)scancode)
@@ -104,8 +123,27 @@ InputBits input_device_key(int dev, SDL_Scancode scancode)
 }
 int input_pad_count(void);
 
+int input_event_allowed(const SDL_Event *ev)
+{
+#ifdef OFP_TVOS
+    switch (ev->type) {
+    case SDL_KEYDOWN: case SDL_KEYUP: case SDL_TEXTINPUT: case SDL_TEXTEDITING:
+    case SDL_MOUSEMOTION: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEWHEEL:
+    case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION: return 0;
+    default: break;
+    }
+#else
+    (void)ev;
+#endif
+    return 1;
+}
+
 void input_hints(void)
 {
+#ifdef OFP_TVOS
+    SDL_SetHintWithPriority(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_APPLE_TV_CONTROLLER_UI_EVENTS, "0", SDL_HINT_OVERRIDE);
+#endif
     /* talk to Xbox and PlayStation pads directly (USB and Bluetooth) for full
      * features: rumble, DualSense lightbar, correct buttons */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
@@ -148,15 +186,29 @@ static void open_pad(int device)
         if (pads[i] && SDL_JoystickGetDeviceInstanceID(device) ==
                        SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[i])))
             return;
-    for (i = 0; i < MAX_PADS; i++)
-        if (!pads[i]) {
-            if ((p = SDL_GameControllerOpen(device)) != NULL) {
-                pads[i] = p;
-                light_up(p);
-                SDL_Log("controller connected: %s", SDL_GameControllerName(p));
-            }
-            return;
-        }
+    p=SDL_GameControllerOpen(device);if(!p)return;
+    char guid[33];const char *serial="";int slot=-1;
+    SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(p)),guid,sizeof guid);
+#if SDL_VERSION_ATLEAST(2,0,14)
+    serial=SDL_GameControllerGetSerial(p);if(!serial)serial="";
+#endif
+    /* Prefer this controller's old slot even when devices reconnect in a
+     * different order. Identical pads without serials use the first match. */
+    for(i=0;i<MAX_PADS;i++)if(!pads[i]&&!strcmp(pad_guids[i],guid)&&!strcmp(pad_serials[i],serial)){slot=i;break;}
+    if(slot<0)for(i=0;i<MAX_PADS;i++)if(!pads[i]&&!pad_guids[i][0]){slot=i;break;}
+    if(slot<0)for(i=0;i<MAX_PADS;i++)if(!pads[i]){slot=i;break;}
+    if(slot<0){SDL_GameControllerClose(p);return;}
+    pad_wait_release[slot]=pad_guids[slot][0]!=0;
+    pads[slot]=p;snprintf(pad_guids[slot],33,"%s",guid);snprintf(pad_serials[slot],128,"%s",serial);
+    light_up(p);SDL_Log("controller connected in player device slot %d: %s",slot+1,SDL_GameControllerName(p));
+}
+
+int input_claim_missing(const SDL_Event *event,int target){
+    int from=input_device_of_event(event)-DEV_PAD1,to=target-DEV_PAD1;
+    if(event->type!=SDL_CONTROLLERBUTTONDOWN||event->cbutton.button!=SDL_CONTROLLER_BUTTON_START||from<0||from>=MAX_PADS||to<0||to>=MAX_PADS||!pads[from]||pads[to])return 0;
+    char guid[33],serial[128];memcpy(guid,pad_guids[to],sizeof guid);memcpy(serial,pad_serials[to],sizeof serial);
+    pads[to]=pads[from];pads[from]=NULL;memcpy(pad_guids[to],pad_guids[from],33);memcpy(pad_serials[to],pad_serials[from],128);memcpy(pad_guids[from],guid,33);memcpy(pad_serials[from],serial,128);
+    memset(centers[to],0,sizeof centers[to]);memset(stick_dir[to],0,sizeof stick_dir[to]);pad_wait_release[to]=1;return 1;
 }
 
 void input_init(const char *mapping_file)
@@ -173,14 +225,101 @@ void input_init(const char *mapping_file)
 
 void input_shutdown(void)
 {
-    int i;
+    int i;memset(pad_wait_release,0,sizeof pad_wait_release);memset(pad_guids,0,sizeof pad_guids);memset(pad_serials,0,sizeof pad_serials);
     for (i = 0; i < MAX_PADS; i++)
         if (pads[i]) { SDL_GameControllerClose(pads[i]); pads[i] = NULL; }
 }
 
-int input_handle_event(const SDL_Event *ev)
+static int active_device = DEV_KEYS1;
+int input_active_device(void)
 {
     int i;
+    if (input_device_present(active_device)) return active_device;
+    for (i = DEV_PAD1; i < DEV_COUNT; i++) if (input_device_present(i)) return i;
+    return DEV_KEYS1;
+}
+static int playstation(int dev)
+{
+    int i = dev - DEV_PAD1;
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    if (i >= 0 && i < MAX_PADS && pads[i]) {
+        SDL_GameControllerType type = SDL_GameControllerGetType(pads[i]);
+        if (type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS3) return 1;
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+        if (type == SDL_CONTROLLER_TYPE_PS5) return 1;
+#endif
+    }
+#endif
+    /* SDL's virtual pads and some third-party mappings report UNKNOWN even
+     * with a Sony identity. Keep their physical button labels accurate too. */
+    {
+        if (i >= 0 && i < MAX_PADS && pads[i]) {
+            const char *name = SDL_GameControllerName(pads[i]);
+#if SDL_VERSION_ATLEAST(2, 0, 6)
+            if (SDL_GameControllerGetVendor(pads[i]) == 0x054c) return 1;
+#endif
+            if (name && (strstr(name, "DualSense") || strstr(name, "DualShock") || strstr(name, "PS5") ||
+                         strstr(name, "PS4") || strstr(name, "PS3") || strstr(name, "PLAYSTATION"))) return 1;
+        }
+    }
+    return 0;
+}
+const char *input_button_name(int dev, int button)
+{
+    if (dev < 0) dev = input_active_device();
+    int ps = playstation(dev);
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_A: return ps ? "CROSS" : "A";
+    case SDL_CONTROLLER_BUTTON_B: return ps ? "CIRCLE" : "B";
+    case SDL_CONTROLLER_BUTTON_X: return ps ? "SQUARE" : "X";
+    case SDL_CONTROLLER_BUTTON_Y: return ps ? "TRIANGLE" : "Y";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return ps ? "L1" : "LB";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return ps ? "R1" : "RB";
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return ps ? "R3" : "RS";
+    case SDL_CONTROLLER_BUTTON_START: return ps ? "OPTIONS" : "MENU";
+    default: return "BUTTON";
+    }
+}
+const char *input_confirm_prompt(int dev)
+{
+    static char prompt[64];
+    snprintf(prompt, sizeof prompt, "%s: OK  %s: BACK", input_select_name(dev), input_back_name(dev));
+    return prompt;
+}
+const char *input_select_name(int dev)
+{
+    if (dev < 0) dev = input_active_device();
+    return dev < DEV_PAD1 ? "ENTER" : playstation(dev) ? "CROSS" : "A";
+}
+const char *input_back_name(int dev)
+{
+    if (dev < 0) dev = input_active_device();
+    return dev < DEV_PAD1 ? "ESC" : playstation(dev) ? "CIRCLE" : "B";
+}
+const char *input_menu_prompt(int dev)
+{
+    static char prompt[80];
+    if (dev < 0) dev = input_active_device();
+    if (dev >= DEV_PAD1) return playstation(dev) ? "D-PAD  CROSS: SELECT  CIRCLE: BACK" : "D-PAD  A: SELECT  B: BACK";
+    const char *move = keymap[dev][0][0] == SDL_SCANCODE_UP && keymap[dev][1][0] == SDL_SCANCODE_DOWN ? "ARROWS" :
+        keymap[dev][0][0] == SDL_SCANCODE_W && keymap[dev][1][0] == SDL_SCANCODE_S ? "WASD" : "MOVE";
+    snprintf(prompt, sizeof prompt, "%s  %.10s: SELECT  ESC: BACK", move, SDL_GetScancodeName((SDL_Scancode)keymap[dev][4][0]));
+    { char *p; for (p = prompt; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32; }
+    return prompt;
+}
+int input_handle_event(const SDL_Event *ev)
+{
+    if(ev->type==SDL_CONTROLLERBUTTONDOWN||ev->type==SDL_CONTROLLERBUTTONUP||ev->type==SDL_CONTROLLERAXISMOTION){int device=input_device_of_event(ev);if(device>=DEV_PAD1&&!pad_released(device-DEV_PAD1))return PAD_NONE;}
+
+    int i;
+    if (ev->type == SDL_KEYDOWN && !ev->key.repeat) {
+        int dev = input_device_of_event(ev);
+        active_device = dev >= 0 ? dev : DEV_KEYS1;
+    } else if (ev->type == SDL_CONTROLLERBUTTONDOWN ||
+               (ev->type == SDL_CONTROLLERAXISMOTION && abs(ev->caxis.value) > STICK_PUSH)) {
+        int dev = input_device_of_event(ev);
+        if (dev >= 0) active_device = dev;
+    }
     switch (ev->type) {
     case SDL_CONTROLLERDEVICEADDED:
         open_pad(ev->cdevice.which);
@@ -210,6 +349,7 @@ int input_handle_event(const SDL_Event *ev)
         break;
     case SDL_CONTROLLERBUTTONDOWN:
         switch (ev->cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return PAD_UPDATE;
         case SDL_CONTROLLER_BUTTON_START: return PAD_PAUSE;    /* Menu / Options */
         case SDL_CONTROLLER_BUTTON_BACK:  return PAD_BACK;     /* View / Create */
         case SDL_CONTROLLER_BUTTON_Y:     return PAD_ZOOM;     /* Y / Triangle */
@@ -238,6 +378,7 @@ static InputBits pad_bits_i(int i)
 {
     SDL_GameController *p = pads[i];
     InputBits in = 0;
+    if(!pad_released(i))return 0;
     int lx = stick_axis(i, SDL_CONTROLLER_AXIS_LEFTX);
     int ly = stick_axis(i, SDL_CONTROLLER_AXIS_LEFTY);
     int layout = own_layout[i] != -2 ? own_layout[i] : pad_layout;
@@ -275,6 +416,7 @@ static InputBits pad_bits_i(int i)
  * d-pad and left stick choose, A or RB is OK (IN_FIRE), B is back (IN_MINE) */
 static InputBits pad_menu_bits_i(int i)
 {
+    if(!pad_released(i))return 0;
     SDL_GameController *p = pads[i];
     InputBits in = 0;
     int lx = stick_axis(i, SDL_CONTROLLER_AXIS_LEFTX), ly = stick_axis(i, SDL_CONTROLLER_AXIS_LEFTY);
@@ -362,8 +504,10 @@ InputBits input_player1_menu(void)
     const Uint8 *k = SDL_GetKeyboardState(NULL);
     InputBits in = key_bits(k, DEV_KEYS1);
     int i;
+#ifndef OFP_TVOS
     if (k[SDL_SCANCODE_M] || k[SDL_SCANCODE_X]) in |= IN_MINE;
     if (k[SDL_SCANCODE_RALT] || k[SDL_SCANCODE_KP_0]) in |= IN_FIRE;
+#endif
     for (i = 0; i < MAX_PADS; i++) if (pads[i]) in |= pad_menu_bits_i(i);
     return in;
 }
@@ -378,11 +522,14 @@ InputBits input_device(int dev)
 int input_device_present(int dev)
 {
     if (dev >= DEV_KEYS1 && dev < DEV_PAD1) {           /* a key set: when it has keys */
+#ifdef OFP_TVOS
+        return 0;
+#endif
         int a, j;
         for (a = 0; a < 6; a++) for (j = 0; j < 2; j++) if (keymap[dev][a][j] > 0) return 1;
         return 0;
     }
-    return dev >= DEV_PAD1 && dev < DEV_COUNT && pads[dev - DEV_PAD1] != NULL;
+    return dev >= DEV_PAD1 && dev < DEV_COUNT && pads[dev - DEV_PAD1] && SDL_GameControllerGetAttached(pads[dev - DEV_PAD1]);
 }
 
 const char *input_device_name(int dev)
@@ -475,8 +622,10 @@ InputBits input_player1(void)
     const Uint8 *k = SDL_GetKeyboardState(NULL);
     InputBits in = key_bits(k, 0) | key_bits(k, 1) | key_bits(k, 2) | key_bits(k, 3);   /* alone, every set drives */
     int i;
+#ifndef OFP_TVOS
     if (k[SDL_SCANCODE_M] || k[SDL_SCANCODE_X]) in |= IN_MINE;
     if (k[SDL_SCANCODE_RALT] || k[SDL_SCANCODE_KP_0]) in |= IN_FIRE;
+#endif
 
     for (i = 0; i < MAX_PADS; i++)                   /* fire: A / Cross, R1 / RB, right trigger; */
         if (pads[i]) in |= pad_bits(pads[i]);         /* mine: B / Circle, X / Square, left trigger */
@@ -499,8 +648,24 @@ void input_rumble(int low, int high, int ms)
 int input_pad_count(void)
 {
     int i, n = 0;
-    for (i = 0; i < MAX_PADS; i++) n += pads[i] != NULL;
+    for (i = 0; i < MAX_PADS; i++) n += pads[i] && SDL_GameControllerGetAttached(pads[i]);
     return n;
+}
+
+int input_gamepads_ready(int players)
+{
+    int i;
+    if (players < 1) players = 1;
+    if (players > MAX_PADS) return 0;
+    if (n_assigned >= players) {
+        for (i = 0; i < players; i++) {
+            int j;
+            if (assigned[i] < DEV_PAD1 || !input_device_present(assigned[i])) return 0;
+            for (j = 0; j < i; j++) if (assigned[i] == assigned[j]) return 0;
+        }
+        return 1;
+    }
+    return input_pad_count() >= players;
 }
 
 const char *input_pad_name(void)

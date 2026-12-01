@@ -31,8 +31,10 @@
     avatar.style.setProperty('--avatar', profile.avatar);
     avatar.setAttribute('aria-hidden', 'true');
     accountLink.replaceChildren(avatar);
+    var pending=Number(profile.pending)||0;
+    if(pending>0){var badge=document.createElement('span');badge.className='nav-social-badge';badge.textContent=pending>99?'99+':String(pending);badge.setAttribute('aria-hidden','true');accountLink.appendChild(badge);}
     accountLink.title = 'Account: ' + profile.username;
-    accountLink.setAttribute('aria-label', 'Account: ' + profile.username);
+    accountLink.setAttribute('aria-label', 'Account: ' + profile.username+(pending?' · '+pending+' pending requests or invitations':''));
   }
   function refreshAccount() {
     if (!accountLink || !window.fetch) return;
@@ -42,9 +44,11 @@
       .catch(function () {});
   }
   refreshAccount();
+  window.setInterval(function(){if(!document.hidden)refreshAccount();},60000);
+  document.addEventListener('ofp-social-updated',function(event){if(accountProfile){accountProfile.pending=event.detail.pending;showAccount(accountProfile);}});
   window.addEventListener('pageshow', function (event) { if (event.persisted) refreshAccount(); });
   document.addEventListener('ofp-profile-saved', function (event) {
-    if (accountProfile) showAccount({username:accountProfile.username, avatar:event.detail.avatar});
+    if (accountProfile) showAccount({username:accountProfile.username, avatar:event.detail.avatar,pending:accountProfile.pending});
     else refreshAccount();
   });
 

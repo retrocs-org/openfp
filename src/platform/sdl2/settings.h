@@ -49,6 +49,7 @@ typedef struct {
     int  sides;                      /* 0 blue and red, 1 blue and orange with marks (colour-blind) */
     int  weather;                    /* hosted games: clear or thunderstorm */
     int auto_effects, stick_deadzone;
+    int high_contrast, reduced_flashes; /* readability and photosensitivity: presentation only */
     int  weather_effects;            /* show weather without changing the match or its lighting */
     int  extras;                     /* EXTRA_*: pickups, the hill */
     int  pad_fire, pad_mine;         /* the pad's buttons: SDL_CONTROLLER_BUTTON_*, -1 = as ever */
@@ -56,6 +57,10 @@ typedef struct {
     int  local_type;                 /* LOCAL GAME's mode: 0 capture the flag, 1 conquest, 2 annihilation */
     int  map_size;
     int  red_marks;                  /* battle marks: the soldiers' red ones too (1) */
+    int gallery_favs[64], n_gallery_favs;
+    int gallery_world, gallery_mode, gallery_favorites;
+    char gallery_search[64], gallery_listing[256];
+    int browser_compatible, browser_slots, browser_password, browser_goal, browser_sort;
     int  quick_goal;                 /* QUICK MATCH: the mode it looks for first (0: any; QUICK_GOALS' index) */
     int  explosions;                 /* FULL, SIMPLE or OFF, visual effects only */
     int  ground_fires;               /* flames and smoke from wrecks and ruins */

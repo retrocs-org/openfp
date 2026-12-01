@@ -7,6 +7,9 @@
  * --smoke runs the selection screen briefly, then 500 scripted game ticks,
  * and exits (CI / headless, use with SDL_VIDEODRIVER=dummy). --shot saves
  * the last game frame, --shot-select the last selection-screen frame. */
+#include "common/build_info.h"
+#include "common/endurance.h"
+#include "common/match_report.h"
 #include "platform/sdl2/pref_path.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +20,15 @@
 #include "common/fx_budget.h"
 #include <dirent.h>                         /* (MinGW has them too) */
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 #ifdef _WIN32
 #include <direct.h>
+#include <windows.h>
+#include <psapi.h>
 #define mkdir(d, mode) _mkdir(d)              /* (Windows: no permissions to give) */
 #endif
 #include "core/game.h"
@@ -30,13 +40,19 @@
 #include "platform/sdl2/menu.h"
 #include "platform/sdl2/maps.h"
 #include "platform/sdl2/editor.h"
+#include "platform/sdl2/map_publish.h"
+#include "platform/sdl2/cloud_maps.h"
 #include "platform/sdl2/original.h"
 #include "core/match.h"
 #include "common/replay.h"
+#include "common/replay_events.h"
+#include "common/replay_meta.h"
 #include "common/training.h"
 #include "common/operation.h"
 #include "common/server.h"
 #include "common/client.h"
+#include "common/presentation.h"
+static ObjectiveFeedback objective_feed;
 #include "common/sha256.h"
 #include "common/http.h"
 #include "common/achieve.h"
@@ -46,12 +62,14 @@
 #include "common/daily.h"
 #include <signal.h>
 #include "platform/sdl2/netui.h"
+#include "platform/sdl2/social_ui.h"
 #include "platform/sdl2/ui.h"
 #include "platform/sdl2/fx.h"
 #include "platform/sdl2/audio.h"
 #include "platform/sdl2/music.h"
 #include "platform/sdl2/osk.h"
 #include "platform/sdl2/gallery.h"
+#include "platform/sdl2/replay_library.h"
 #include "platform/sdl2/profiles.h"
 #include "platform/sdl2/teams.h"
 #include "common/botnames.h"
@@ -85,7 +103,7 @@ static void demo_start(int biome)
     game_set_ai(&demo, b, AI_HARD);
     demo_acc = 0;
     demo_follow = 0;
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
 }
 
 static void demo_run(double dt, int biome)
@@ -224,7 +242,7 @@ static Gallery gallery;                     /* the web site's map gallery, in th
 static int osk_for;                         /* what it types: OSK_FOR_* */
 static int osk_hold;
 static int pending_browser_join;            /* the pad's keyboard finished a server's password: join it */                        /* (after it closes: until A is let go, the menu doesn't see it) */
-enum { OSK_FOR_SETTING, OSK_FOR_LOBBY, OSK_FOR_MATCH, OSK_FOR_SERVER_PW, OSK_FOR_TEAM_NAME };
+enum { OSK_FOR_SETTING, OSK_FOR_LOBBY, OSK_FOR_MATCH, OSK_FOR_SERVER_PW, OSK_FOR_TEAM_NAME, OSK_FOR_REPLAY_MARK, OSK_FOR_REPLAY_NAME, OSK_FOR_REPLAY_SEARCH, OSK_FOR_GALLERY_SEARCH, OSK_FOR_ADMIN, OSK_FOR_SOCIAL };
 static int noted_join;
 static Teams teams;                         /* the local game's sides (the team screen) */
 static int custom_teams;                    /* this local match comes from it */
@@ -258,6 +276,16 @@ static InputBits menu_input(void)            /* what moves the menus: player 1's
 {
     if (signin_count() == 0) return input_player1_menu();
     return input_device_menu(signin_device(0));
+}
+
+static int play_controller_ready(int players)
+{
+#ifdef OFP_TVOS
+    return input_gamepads_ready(players);
+#else
+    for(int i=0;i<signin_count()&&i<players;i++)if(!input_device_present(signin_device(i)))return 0;
+    return 1;
+#endif
 }
 
 static int menu_quiet(void)                 /* 1 while the key that left the title is still down */
@@ -504,6 +532,8 @@ static uint32_t net_next;
 static double net_acc;
 static double net_play;                     /* network play: time towards the next official tick, at a steady pace */
 #define NET_BUFFER 2                        /* official ticks kept in hand against uneven arrival (40 ms) */
+static SocialUI social_ui;
+static int invitation_watch;
 static Browser browser;                     /* FIND SERVERS */
 static int browser_due;                     /* fetch the list on the next frame (after drawing "looking") */
 static LobbyUI lobby_ui;
@@ -537,6 +567,7 @@ static DesertOperation operation;
 static int selected_challenge = -1;
 static int smoke_training;                  /* --smoke-training: the first steps of TRAINING, scripted */                       /* --smoke-pad: a virtual game pad goes through the menus, lobby, chat */
 static SDL_Joystick *test_pad;
+static SDL_Event test_text;                 /* scripted text, dispatched after queued key events */
 static int forced_menu;
 static Uint32 last_input;                   /* when the last input came (power save: idle menus wait for the next) */
 static int play_here_x = -1, play_here_y = -1;  /* the editor's F10: the tank starts at this tile */                     /* (the pad test: a menu action, as if chosen) */
@@ -561,10 +592,16 @@ static void test_key(SDL_Keycode key, const char *text)
         SDL_PushEvent(&ev);
     }
     if (text) {
-        ev.type = SDL_TEXTINPUT;
-        snprintf(ev.text.text, sizeof ev.text.text, "%s", text);
-        SDL_PushEvent(&ev);
+        SDL_zero(test_text);
+        test_text.type = SDL_TEXTINPUT;
+        snprintf(test_text.text.text, sizeof test_text.text.text, "%s", text);
     }
+}
+
+static void flush_text_input(void)
+{
+    SDL_FlushEvent(SDL_TEXTINPUT);
+    test_text.type = 0;
 }
 
 static void keep_in_replays(const Replay *r);
@@ -750,6 +787,7 @@ static void browser_lists(Browser *b, const Settings *c)
     for (i = 0; i < c->nfavs; i++) snprintf(b->favs[i], 72, "%s", c->favs[i]);
     for (i = 0; i < c->nrecent; i++) snprintf(b->recent[i], 72, "%s", c->recent[i]);
     for (i = 0; i < c->nfriends; i++) snprintf(b->friends[i], 16, "%s", c->friends[i]);
+    if(signin_count()>0){char friends[24][16];int n=cloud_cached_friends(signin_key(0),friends);if(cloud_has_account(signin_key(0))){b->nfriends=n;memcpy(b->friends,friends,sizeof b->friends);}}
 }
 
 /* ---- achievements at this machine --------------------------------------------------------- */
@@ -880,116 +918,126 @@ static void check_for_update(const Settings *c)
 }
 
 /* ---- watching replays ---------------------------------------------------------------- */
+static int gallery_smoke_save;
+static ReplayEvents rv_events;
+static int rv_indexing, rv_seeking, rv_seek_resume;
+static uint32_t rv_target, rv_event_until;
+static char rv_event_label[40];
 static uint32_t rv_tick;                    /* ticks played back so far */
 static int rv_speed = 1, rv_tank, rv_style; /* speed (0 = paused), whose tank, which look */
-static char rv_name[96];
-
-#define RV_MAX 64
-static struct { char path[1024], label[64], when[24]; long size; } rv_files[RV_MAX];
+static char rv_name[96], rv_source[1200], rv_mark_label[49];
+static ReplayMeta rv_meta;
+static int rv_marks_open, rv_mark_sel;
+static uint32_t rv_mark_tick;
+static void store_gallery(Settings *settings) {
+    if (signin_count() && cloud_has_account(signin_key(0))) {
+        Settings copy = *settings;
+        gallery_store(&gallery, &copy);
+        copy.n_gallery_favs = settings->n_gallery_favs;
+        memcpy(copy.gallery_favs, settings->gallery_favs, sizeof copy.gallery_favs);
+        snprintf(copy.gallery_listing, sizeof copy.gallery_listing, "%s", settings->gallery_listing);
+        *settings = copy;
+    } else
+        gallery_store(&gallery, settings);
+}
+static void rv_mark_edit(uint32_t tick, const char *label) {
+    rv_mark_tick = tick;
+    snprintf(rv_mark_label, sizeof rv_mark_label, "%s", label);
+    osk_open(&osk, rv_mark_label, sizeof rv_mark_label, "BOOKMARK NAME", 0);
+    osk_for = OSK_FOR_REPLAY_MARK;
+}
+static void rv_dir(char *out,size_t cap);
+static void rv_scan(void);
+static void rv_mark_save(void) {
+    const char *name=strrchr(rv_source,'/');name=name?name+1:rv_source;
+    if(!strcmp(name,"last.ofprep")||!strcmp(name,"hosted.ofprep")||!strcmp(name,"daily.ofprep")){
+        char dir[1200],saved[1200];rv_dir(dir,sizeof dir);mkdir(dir,0700);
+        if(replay_saved_copy(rv_source,dir,saved,sizeof saved)){snprintf(rv_event_label,sizeof rv_event_label,"BOOKMARK COPY COULD NOT BE SAVED");rv_event_until=SDL_GetTicks()+4000;return;}
+        snprintf(rv_source,sizeof rv_source,"%s",saved);
+    }
+    ReplayMeta candidate = rv_meta;
+    if (replay_mark_set(&candidate, rv_mark_tick, rv_mark_label) || replay_meta_write(rv_source, &candidate))
+        snprintf(rv_event_label, sizeof rv_event_label, "BOOKMARK NOT SAVED");
+    else {
+        rv_meta = candidate;rv_scan();
+        snprintf(rv_event_label, sizeof rv_event_label, "BOOKMARK SAVED");
+    }
+    rv_event_until = SDL_GetTicks() + 4000;
+}
+#define RV_MAX REPLAY_LIBRARY_MAX
+static ReplayLibraryEntry rv_files[RV_MAX];
+static ReplayLibrary rv_library;
+static char rv_search[49],rv_search_draft[49], rv_map_filter[64], rv_mode_filter[24], rv_select_after[1024];
+static int rv_favorites, rv_filters, rv_filter_row, rv_page;
+static void rv_scan(void);
+static void rv_query(void){rv_page=0;rv_scan();}
+static ReplayInfo rv_info; static int rv_info_for=-1;
+static char rv_custom_name[49];
 static int rv_count, rv_sel, rv_top, rv_awards;   /* rv_awards: the awards page instead of the list */
 static char rv_notice[80];
-enum { RV_LIST, RV_WATCH, RV_AWARDS, RV_BACK, RV_VISIBLE = 9 };
+enum { RV_LIST, RV_WATCH, RV_NAME, RV_FAVORITE, RV_FILTERS, RV_AWARDS, RV_BACK, RV_VISIBLE = 6 };
 static int rv_focus;
 
 static void rv_dir(char *out, size_t cap) { replay_path(out, cap, "replays"); }
 
-/* every replay we can find: the last match, the ones kept, and downloads */
+/* Apply filters to the worker's immutable snapshot; no file I/O in drawing. */
+static void rv_filter(void)
+{
+    char selected[1024]="";int i;
+    if(rv_select_after[0])snprintf(selected,sizeof selected,"%s",rv_select_after);
+    else if(rv_sel<rv_count)snprintf(selected,sizeof selected,"%s",rv_files[rv_sel].path);
+    rv_count=0;rv_sel=0;rv_top=0;rv_info_for=-1;
+    for(i=0;i<rv_library.count;i++)if(replay_library_match(&rv_library.entries[i],rv_search,rv_favorites,rv_map_filter,rv_mode_filter)){
+        rv_files[rv_count]=rv_library.entries[i];
+        if(strcmp(rv_files[rv_count].label,"THE LAST MATCH")){struct tm *date=localtime(&rv_files[rv_count].modified);if(date)strftime(rv_files[rv_count].when,sizeof rv_files[rv_count].when,"%m-%d %H:%M",date);}
+        if(!strcmp(selected,rv_files[rv_count].path))rv_sel=rv_count;
+        rv_count++;
+    }
+    rv_select_after[0]=0;
+}
+static void rv_cycle_filter(int mode,int direction)
+{
+    const char *options[REPLAY_LIBRARY_MAX+1]={""};int n=1,index=0,i,j;
+    char *value=mode?rv_mode_filter:rv_map_filter;size_t cap=mode?sizeof rv_mode_filter:sizeof rv_map_filter;
+    for(i=0;i<(mode?rv_library.modes_count:rv_library.maps_count);i++){
+        const char *v=mode?rv_library.modes[i]:rv_library.maps[i];
+        for(j=0;j<n&&strcmp(options[j],v);j++){}
+        if(j==n)options[n++]=v;
+    }
+    for(i=0;i<n;i++)if(!strcmp(options[i],value))index=i;
+    snprintf(value,cap,"%s",options[(index+n+direction)%n]);rv_query();
+}
 static void rv_scan(void)
 {
-    char dir[1100];
-    rv_count = 0;
-    {
-        const char *home = getenv("HOME") ? getenv("HOME") : getenv("USERPROFILE");   /* (Windows: USERPROFILE) */
-        char dl[1100];
-        const char *dirs[3];
-        int d;
-        rv_dir(dir, sizeof dir);
-        snprintf(dl, sizeof dl, "%s/Downloads", home ? home : ".");
-        dirs[0] = dir; dirs[1] = dl; dirs[2] = NULL;
-        for (d = 0; dirs[d]; d++) {
-            DIR *dp = opendir(dirs[d]);
-            struct dirent *e;
-            if (!dp) continue;
-            while ((e = readdir(dp)) != NULL && rv_count < RV_MAX) {
-                size_t l = strlen(e->d_name);
-                struct stat stt;
-                if (l < 8 || strcmp(e->d_name + l - 7, ".ofprep")) continue;
-                snprintf(rv_files[rv_count].path, sizeof rv_files[0].path, "%.700s/%.300s", dirs[d], e->d_name);
-                if (stat(rv_files[rv_count].path, &stt) != 0) continue;
-                {   /* a readable name: "SCIFI MATCH" for ours, "WEB 12 NEON GRID" for the site's */
-                    char nm[64], *q;
-                    unsigned yy, hh;
-                    char world[24] = "";
-                    snprintf(nm, sizeof nm, "%.*s", (int)(l - 7 > 60 ? 60 : l - 7), e->d_name);
-                    if (sscanf(nm, "%8u-%6u-%23s", &yy, &hh, world) == 3)
-                        snprintf(rv_files[rv_count].label, sizeof rv_files[0].label, "%s MATCH", world);
-                    else if (!strncmp(nm, "openfirepower-", 14))
-                        snprintf(rv_files[rv_count].label, sizeof rv_files[0].label, "WEB %s", nm + 14);
-                    else snprintf(rv_files[rv_count].label, sizeof rv_files[0].label, "%s", nm);
-                    for (q = rv_files[rv_count].label; *q; q++) if (*q == '-' || *q == '_') *q = ' ';
-                }
-                strftime(rv_files[rv_count].when, sizeof rv_files[0].when, "%m-%d %H:%M", localtime(&stt.st_mtime));
-                rv_files[rv_count].size = (long)stt.st_size;
-                rv_count++;
-            }
-            closedir(dp);
-        }
-        {   /* newest first */
-            int i, j;
-            for (i = 1; i < rv_count; i++)
-                for (j = i; j > 0 && strcmp(rv_files[j].when, rv_files[j - 1].when) > 0; j--) {
-                    char tmp[sizeof rv_files[0]];
-                    memcpy(tmp, &rv_files[j], sizeof tmp); memcpy(&rv_files[j], &rv_files[j - 1], sizeof tmp); memcpy(&rv_files[j - 1], tmp, sizeof tmp);
-                }
-        }
-    }
-    replay_path(dir, sizeof dir, "last.ofprep");          /* the last match, at the top */
-    {
-        FILE *f = fopen(dir, "rb");
-        if (f && rv_count < RV_MAX) {
-            memmove(&rv_files[1], &rv_files[0], sizeof rv_files[0] * (size_t)rv_count);
-            snprintf(rv_files[0].path, sizeof rv_files[0].path, "%.1000s", dir);
-            snprintf(rv_files[0].label, sizeof rv_files[0].label, "THE LAST MATCH");
-            fseek(f, 0, SEEK_END);
-            rv_files[0].size = ftell(f);
-            rv_files[0].when[0] = 0;
-            rv_count++;
-        }
-        if (f) fclose(f);
-    }
-    if (rv_sel >= rv_count) rv_sel = rv_count ? rv_count - 1 : 0;
+    char directory[1100],downloads[1100],last[1100];
+    const char *home=getenv("HOME")?getenv("HOME"):getenv("USERPROFILE");
+    rv_dir(directory,sizeof directory);snprintf(downloads,sizeof downloads,"%s/Downloads",home?home:".");replay_path(last,sizeof last,"last.ofprep");
+    if(replay_library_query(&rv_library,directory,downloads,last,rv_search,rv_favorites,rv_map_filter,rv_mode_filter,rv_page))snprintf(rv_notice,sizeof rv_notice,"CANNOT START REPLAY SCAN - R: RETRY");
 }
 
-/* FIND SERVERS, L: a server's last match with a replay, from the web site, into replays/ (as WEB ...);
- * 0 = ok, its path in out; else a word why in out */
-static int fetch_server_replay(const char *listing, const BrowserEntry *e, char *out, size_t cap)
+/* Titles/favorites are local sidecars. Editing LAST first makes a stable copy. */
+static void rv_store_meta(const char *title,int favorite)
 {
-    char url[700], q[160] = "", where[100], dir[1100];
-    char *json = malloc(65536), *rep = NULL;
-    int id = 0, st, k;
-    FILE *f;
-    if (!json) { snprintf(out, cap, "NO MEMORY"); return -1; }
-    snprintf(where, sizeof where, "%.70s:%d", e->host, e->port);
-    http_form(q, sizeof q, "server", where);
-    snprintf(url, sizeof url, "%.380s%saction=matches&limit=20&%s", listing, strchr(listing, '?') ? "&" : "?", q);
-    st = http_request(url, NULL, json, 65536, 5000);
-    if (st == 200) id = browser_replay_id(json);
-    free(json);
-    if (st != 200) { snprintf(out, cap, "THE WEB SITE DOESN'T ANSWER"); return -1; }
-    if (!id) { snprintf(out, cap, "NO MATCH WITH A REPLAY THERE YET"); return -1; }
-    if (!(rep = malloc(3200000))) { snprintf(out, cap, "NO MEMORY"); return -1; }
-    snprintf(url, sizeof url, "%.380s%saction=replay&id=%d", listing, strchr(listing, '?') ? "&" : "?", id);
-    st = http_request(url, NULL, rep, 3200000, 15000);
-    if (st != 200 || (strncmp(rep, "OFPREPLAY 1", 11) && strncmp(rep, "OFPREPLAY 2", 11))) { free(rep); snprintf(out, cap, "THAT REPLAY DIDN'T COME"); return -1; }
-    rv_dir(dir, sizeof dir);
-    mkdir(dir, 0700);
-    snprintf(where, sizeof where, "%.60s", e->host);
-    for (k = 0; where[k]; k++) if (!((where[k] >= 'a' && where[k] <= 'z') || (where[k] >= '0' && where[k] <= '9'))) where[k] = '-';
-    snprintf(out, cap, "%.1000s/openfirepower-%s-%d.ofprep", dir, where, id);
-    if (!(f = fopen(out, "wb")) || fwrite(rep, 1, strlen(rep), f) != strlen(rep)) { if (f) fclose(f); free(rep); snprintf(out, cap, "COULDN'T SAVE IT"); return -1; }
-    fclose(f);
-    free(rep);
-    return 0;
+    ReplayMeta meta;char path[1200],last[1100],dir[1100];int i;
+    if(!rv_count)return;
+    snprintf(path,sizeof path,"%s",rv_files[rv_sel].path);replay_path(last,sizeof last,"last.ofprep");
+    if(!strcmp(path,last)){
+        rv_dir(dir,sizeof dir);mkdir(dir,0700);
+        if(replay_saved_copy(last,dir,path,sizeof path)){snprintf(rv_notice,sizeof rv_notice,"COULD NOT KEEP LAST MATCH");return;}
+    }
+    replay_meta_read(path,&meta);
+    if(title)snprintf(meta.title,sizeof meta.title,"%s",title);
+    if(favorite>=0)meta.favorite=favorite;
+    if(replay_meta_write(path,&meta)){snprintf(rv_notice,sizeof rv_notice,"COULD NOT SAVE REPLAY DETAILS");return;}
+    snprintf(rv_select_after,sizeof rv_select_after,"%.1023s",path);rv_scan();
+    for(i=0;i<rv_count;i++)if(!strcmp(rv_files[i].path,path)){rv_files[i].favorite=meta.favorite;snprintf(rv_files[i].title,sizeof rv_files[i].title,"%s",meta.title);break;}
+    snprintf(rv_notice,sizeof rv_notice,"%s",title?"NAME SAVED - REPLAY KEPT":meta.favorite?"FAVOURITE - REPLAY KEPT":"FAVOURITE REMOVED");
+}
+static void rv_rename(void)
+{
+    if(!rv_count)return;
+    snprintf(rv_custom_name,sizeof rv_custom_name,"%s",rv_files[rv_sel].title);
+    osk_open(&osk,rv_custom_name,sizeof rv_custom_name,"REPLAY NAME",0);osk_for=OSK_FOR_REPLAY_NAME;
 }
 
 /* every match also kept in replays/, the 30 newest */
@@ -1001,6 +1049,9 @@ static void keep_in_replays(const Replay *r)
     mkdir(dir, 0700);
     strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", localtime(&now));
     snprintf(path, sizeof path, "%.1100s/%s-%s.ofprep", dir, stamp, biome_name((Biome)r->setup.biome));
+    {FILE *exists=fopen(path,"rb");int suffix=1;
+     while(exists&&suffix<1000){fclose(exists);snprintf(path,sizeof path,"%.1100s/%s-%s-%d.ofprep",dir,stamp,biome_name((Biome)r->setup.biome),suffix++);exists=fopen(path,"rb");}
+     if(exists){fclose(exists);return;}}
     replay_save(r, path);
     {
         DIR *dp = opendir(dir);
@@ -1009,14 +1060,20 @@ static void keep_in_replays(const Replay *r)
         int n = 0, i, j;
         if (!dp) return;
         while ((e = readdir(dp)) != NULL && n < 200)
-            if (strlen(e->d_name) < 64 && strstr(e->d_name, ".ofprep")) snprintf(names[n++], 64, "%s", e->d_name);
+            if (strlen(e->d_name) < 64) {
+                snprintf(path,sizeof path,"%.1100s/%.63s",dir,e->d_name);
+                if(replay_prunable(path))snprintf(names[n++],64,"%s",e->d_name);
+            }
         closedir(dp);
         for (i = 1; i < n; i++)                          /* oldest first (names start with the date) */
             for (j = i; j > 0 && strcmp(names[j], names[j - 1]) < 0; j--) {
                 char t[64];
                 memcpy(t, names[j], 64); memcpy(names[j], names[j - 1], 64); memcpy(names[j - 1], t, 64);
             }
-        for (i = 0; i < n - 30; i++) { snprintf(path, sizeof path, "%.1100s/%.63s", dir, names[i]); remove(path); }
+        for (i = 0; i < n - 30; i++) {
+            char cache[1320];snprintf(path,sizeof path,"%.1100s/%.63s",dir,names[i]);
+            if(!remove(path)){snprintf(cache,sizeof cache,"%s.ofpinfo",path);remove(cache);}
+        }
     }
 }
 
@@ -1032,9 +1089,11 @@ static int rv_open(const char *path)
 {
     int i;
     const char *base = strrchr(path, '/');
+    replay_events_free(&rv_events);
     replay_free(&view_rep);
     if (replay_load(&view_rep, path) != 0 || match_start_recorded(&game, &view_rep.setup, view_rep.map, view_rep.tanks) != 0) {
         snprintf(rv_notice, sizeof rv_notice, "THAT ISN'T A REPLAY THIS GAME CAN READ");
+        replay_events_free(&rv_events);
         replay_free(&view_rep);
         return -1;
     }
@@ -1043,11 +1102,15 @@ static int rv_open(const char *path)
         if (styles[i].biome == (game.biome == BIOME_SCIFI ? BIOME_MOON : game.biome)) { rv_style = i; break; }
     snprintf(rv_name, sizeof rv_name, "%.60s", base ? base + 1 : path);
     for (i = 0; rv_name[i]; i++) if (rv_name[i] >= 'a' && rv_name[i] <= 'z') rv_name[i] = (char)(rv_name[i] - 32);
+    snprintf(rv_source,sizeof rv_source,"%s",path);replay_meta_read(path,&rv_meta);rv_marks_open=rv_mark_sel=0;
     rv_tick = 0;
     rv_speed = 1;
+    rv_indexing = replay_events_begin(&rv_events, &view_rep) == 0;
+    if (rv_indexing) rv_speed = 0;
+    rv_seeking = 0; rv_event_label[0] = 0;
     rv_tank = 0;
     replay_view = 1;
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
     audio_reset();
     return 0;
 }
@@ -1055,14 +1118,29 @@ static int rv_open(const char *path)
 /* to a given tick: from the start, quietly (there's no going backwards in a simulation) */
 static void rv_seek(uint32_t target)
 {
-    InputBits in[MAX_TANKS];
+    if (rv_indexing) return;
     if (target > view_rep.ticks) target = view_rep.ticks;
+    if (!rv_seeking) rv_seek_resume = rv_speed;
+    rv_target = target; rv_seeking = 1; rv_speed = 0;
     if (target < rv_tick) {
-        match_start_recorded(&game, &view_rep.setup, view_rep.map, view_rep.tanks);
-        rv_tick = 0;
+        match_start_recorded(&game, &view_rep.setup, view_rep.map, view_rep.tanks); rv_tick = 0;
     }
-    for (; rv_tick < target; rv_tick++) { rv_feed(rv_tick, in); game_tick(&game, in); }
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
+}
+static void rv_jump_event(int direction)
+{
+    int at = replay_event_find(&rv_events, rv_tick, direction);
+    if (rv_indexing || at < 0) return;
+    rv_seek(rv_events.events[at].tick); rv_seek_resume = 0;
+    if (rv_events.events[at].tank < game.num_tanks) rv_tank = rv_events.events[at].tank;
+    snprintf(rv_event_label, sizeof rv_event_label, "%s", replay_event_name(rv_events.events[at].kind));
+    rv_event_until = SDL_GetTicks() + 4000;
+}
+static void rv_index_skip(void)
+{
+    replay_events_finish(&rv_events); rv_indexing = 0;
+    match_start_recorded(&game, &view_rep.setup, view_rep.map, view_rep.tanks); rv_tick = 0; rv_speed = 1;
+    if (smoke_replay == 1) rv_seek(view_rep.ticks > 60 ? view_rep.ticks - 60 : 0);
 }
 
 static void end_training(void)
@@ -1214,7 +1292,8 @@ static void leave_net(void)
         for (k = 0; k < 3; k++) me_tankx[k] = -1;
     }
     chat_typing = 0;
-    if (osk.open && (osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY)) osk.open = 0;
+    lobby_ui.briefing=0;
+    if (osk.open && (osk_for == OSK_FOR_SOCIAL || osk_for == OSK_FOR_ADMIN || osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY)) osk.open = 0;
     if (net_on || netc.socket_open) netc_close(&netc);
     if (hosting) {
         char path[1200];
@@ -1229,6 +1308,7 @@ static void leave_net(void)
 static void lobby_join_match(void)
 {
     int i;
+    if (!play_controller_ready(signin_count())) return;
     if (netc.server_state != SRV_RUNNING || netc.places_free <= 0) return;
     netc_join(&netc, 1);
     for (i = 0; i < net_extra; i++)
@@ -1249,12 +1329,19 @@ static int lobby_activate(NetClient *pilot, int action)
         break;
     }
     case LB_READY:
+        if (!play_controller_ready(signin_count())) break;
         if (netc_lobby_can_start(pilot)) netc_chat(pilot, "/start");
         else if (netc.server_state == SRV_RUNNING && netc.places_free > 0) lobby_join_match();
         else if (pilot->state == NC_LOBBY && !pilot->eliminated) netc_ready(pilot, !pilot->ready, pilot->want_cls);
         break;
     case LB_WATCH:
         if (netc.server_state == SRV_RUNNING) netc_watch(&netc, 1);
+        break;
+    case LB_ADMIN: admin_panel_open(&lobby_ui.admin,pilot); break;
+    case LB_BRIEF:
+        if(pilot->state==NC_LOBBY && (netc.server_state==SRV_LOBBY || netc.server_state==SRV_COUNTDOWN)) {
+            lobby_ui.briefing=1;netc_briefing(&netc,1);
+        }
         break;
     case LB_STATUS: lobby_ui.diagnostics = 1; lobby_ui.diagnostic_button = 0; lobby_ui.diagnostic_saved[0] = 0; break;
     case LB_SCORES: lobby_ui.show_scores ^= 1; break;
@@ -1304,8 +1391,10 @@ static void lobby_move(NetClient *player, int nav)
     else if (focus && nav == PAD_DOWN) lobby_ui.action = LB_CHAT;
     else if (focus && (nav == PAD_LEFT || nav == PAD_RIGHT))
         lobby_ui.action = lobby_action_step(&netc, player, &lobby_ui, nav == PAD_LEFT ? -1 : 1);
-    else if (nav == PAD_UP || nav == PAD_DOWN)
+    else if (nav == PAD_UP || nav == PAD_DOWN) {
         netc_lobby_tank_step(player, nav == PAD_UP ? -1 : 1);
+        lobby_ui.stats_until = SDL_GetTicks() + 3000;
+    }
     else if (nav == PAD_LEFT || nav == PAD_RIGHT)
         netc_lobby_team_step(player, nav == PAD_LEFT ? -1 : 1);
 }
@@ -1410,7 +1499,7 @@ static void start_game(uint32_t seed, const int cls[4], int mode, int biome)
     recording = 1;
     play_mode = mode;
     humans = custom_teams ? teams.humans : ms.players;   /* (the computer's players aren't on the screen) */
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
     audio_reset();
 }
 
@@ -1427,7 +1516,7 @@ static int start_desert_operation(void)
     for (p = 0; p < num_styles; p++) if (styles[p].biome == game.biome) { cur_style = p; break; }
     custom_teams = 0;
     humans = crew.players;
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
     audio_reset();
     return 0;
 }
@@ -1457,7 +1546,7 @@ static void start_daily(void)
     humans = 1;
     daily = 1;
     daily_result[0] = 0;
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
     audio_reset();
 }
 
@@ -1501,7 +1590,19 @@ static void apply_world_rules(const Style *st)
 }
 static int zoom;                    /* 1 = the original's close-up framing (2x) */
 static int no_save;                 /* test runs leave the player's settings alone */
-static void save_cfg(const Settings *c) { if (!no_save) settings_save(c); }
+static Uint32 save_error_until;
+static void draw_save_error(SDL_Renderer *ren) {
+    if (signin_save_failed() || (Sint32)(save_error_until-SDL_GetTicks())>0) {
+        ui_fill(ren,4,LOGICAL_H-16,LOGICAL_W-8,14,(Rgb){60,12,8});
+        ui_text(ren,8,LOGICAL_H-13,1,UI_WHITE,signin_save_failed()?"PROFILES NOT SAVED - CHECK DISK / PERMISSIONS":"SETTINGS NOT SAVED - CHECK DISK / PERMISSIONS");
+    }
+}
+static void save_cfg(const Settings *c) {
+    if (!no_save && settings_save(c)) {
+        save_error_until=SDL_GetTicks()+10000;
+        fprintf(stderr,"Cannot save settings; previous file retained.\n");
+    }
+}
 
 /* the menu changed something: make it so now, and remember it */
 static void apply_settings(SDL_Window *win, SDL_Renderer *ren, Settings *cfg, int *steer, SelectScreen *sel)
@@ -1510,6 +1611,8 @@ static void apply_settings(SDL_Window *win, SDL_Renderer *ren, Settings *cfg, in
     *steer = cfg->steer;
     zoom = cfg->zoom;
     fx_set_shake(cfg->effects);
+    fx_set_reduced_flashes(cfg->reduced_flashes);
+    render_set_readability(cfg->high_contrast, cfg->reduced_flashes);
     audio_set_near_engines(cfg->effects);
     fx_set_details(cfg->explosions, cfg->ground_fires);
     render_set_ground_fires(cfg->ground_fires);
@@ -1582,18 +1685,13 @@ static void start_from_menu(const Settings *cfg, SelectScreen *sel, Screen *scre
 /* Layout like the original: play field and riveted panel on a backdrop */
 #define REPORT_DELAY 150      /* frames of watching the wreck before the report */
 
-/* the report's buttons: PLAY AGAIN, NEW TEAMS (or TANKS), MENU; left/right chooses, FIRE (A) presses */
-static int report_sel;
+/* The report's next actions; left/right chooses, FIRE (A) presses. */
+static int report_sel, report_replay_lobby;
+static char report_notice[64];
 static void draw_report_buttons(SDL_Renderer *ren, int x, int y, int w)
 {
-    const char *lbl[3] = { "PLAY AGAIN", custom_teams ? "NEW TEAMS" : "NEW TANKS", "MENU" };
-    char rm[32];
+    const char *lbl[3] = { "PLAY AGAIN", "WATCH REPLAY", net_on ? "BACK TO LOBBY" : "MAIN MENU" };
     int k, nb = 3, bw;
-    if (net_on) {                                        /* online: REMATCH (the tally so far), LOBBY */
-        snprintf(rm, sizeof rm, netc.my_rematch ? "REMATCH %d/%d *" : "REMATCH %d/%d", netc.rematch_yes, netc.rematch_of);
-        lbl[0] = rm; lbl[1] = "LOBBY"; nb = 2;
-        if (report_sel > 1) report_sel = 1;
-    }
     bw = (w - 4 * (nb - 1)) / nb;
     for (k = 0; k < nb; k++) {
         int bx = x + k * (bw + 4), on = report_sel == k;
@@ -1643,6 +1741,7 @@ static void draw_report(SDL_Renderer *ren, const SDL_Rect *v, int tank)
     else if (game.humans_out)           { LINE("NO PLAYERS LEFT: ONLY", 0); LINE(" THE COMPUTER IS STILL IN", 0); }
     else if (game.time_up && won)       { LINE("TIME IS UP: YOUR SIDE", 0); LINE(" HAS THE MORE POINTS!", 0); }
     else if (game.time_up && game.winner >= 0) { LINE("TIME IS UP: THE ENEMY", 0); LINE(" HAS THE MORE POINTS", 0); }
+    else if (game.time_up && game.trig_ended) { LINE("THE BATTLE IS CALLED", 0); LINE(" OFF: A DRAW", 0); }
     else if (game.time_up)              { LINE("TIME IS UP: NEITHER", 0); LINE(" SIDE HAS WON. A DRAW", 0); }
     else if (won)                       { LINE("THE ENEMY FLAG IS IN", 0); LINE(" YOUR HANDS, COMMANDER!", 0); }
     else if (game.winner >= 0)          { LINE("THE ENEMY HAS TAKEN", 0);  LINE(" OUR FLAG, COMMANDER", 0); }
@@ -1759,8 +1858,8 @@ static void draw_pause_menu(SDL_Renderer *ren, const Settings *c, int zoomed, in
         int yy, on = k == pmenu_sel;
         if (k == PM_ORDERS && !game_orders_allowed(&game)) continue;
         yy = y + 20 + (k - (k > PM_ORDERS && !game_orders_allowed(&game))) * 13;
-        if (on) ui_fill(ren, x + 4, yy - 2, w - 8, 12, ui_colors()->value);
-        ui_text_bold(ren, x + 10, yy, 1, on ? (Rgb){ 20, 18, 10 } : UI_WHITE, lbl[k]);
+        Rgb fg = ui_focus(ren, x + 4, yy - 2, w - 8, 12, on, 1);
+        ui_text_bold(ren, x + 10, yy, 1, fg, lbl[k]);
         if (k == PM_MUSIC || k == PM_VOLUME) {
             int level = k == PM_MUSIC ? c->music : c->volume;
             ui_volume_meter(ren, x + w - 94, yy - 1, 84, level, ui_colors()->value);
@@ -1774,7 +1873,7 @@ static void draw_pause_menu(SDL_Renderer *ren, const Settings *c, int zoomed, in
         }
     }
     {
-        const char *hint = input_pad_count() ? "A: OK   B: BACK" : "ENTER: OK   ESC: BACK";
+        const char *hint = input_confirm_prompt(signin_count() ? signin_device(0) : -1);
         ui_text(ren, x + (w - ui_text_width(hint, 1)) / 2, y + h - 11, 1, UI_GREY, hint);
     }
 }
@@ -1817,11 +1916,13 @@ static void draw_overlay(SDL_Renderer *ren, const Theme *theme, const SDL_Rect *
                                      "HELICOPTERS! KEEP MOVING", "MEN DELIVERED",
                                      "THE ENEMY HAS OUR FLAG! STOP HIM", "FLAG RECOVERED",
                                      "ENEMY TANK DESTROYED", "THE ENEMY HAS NO TANKS LEFT", NULL,
-                                     "SUPPLY DROP! ON THE RADAR" };
+                                     "SUPPLY DROP! ON THE RADAR", "YOUR TANK SANK!",
+                                     "REBUILDING THE BRIDGE: HOLD STILL", "BRIDGE REBUILT" };
     static const char *short_events[] = { NULL, "FLAG TAKEN! GO HOME", "EXTRA TANK!", "OUT OF FUEL!",
                                           "FULL: TO FIRST AID", NULL, "HELICOPTERS!", "MEN DELIVERED",
                                           "THEY HAVE OUR FLAG!", "FLAG RECOVERED", "ENEMY TANK DOWN",
-                                          "NO ENEMY TANKS LEFT", NULL, "SUPPLY DROP!" };
+                                          "NO ENEMY TANKS LEFT", NULL, "SUPPLY DROP!", "TANK SANK!",
+                                          "REBUILDING BRIDGE", "BRIDGE REBUILT" };
     const Tank *t = &game.tanks[tank];
     if (game.extras & EXTRA_HILL) {                  /* the hill: each side's time on it, of the two minutes */
         char hb[40];
@@ -1883,6 +1984,20 @@ static void draw_overlay(SDL_Renderer *ren, const Theme *theme, const SDL_Rect *
         const char *m = narrow ? short_events[t->msg] : events[t->msg];
         ui_text_shadow(ren, cx - (ui_text_width(m, 1) + 1) / 2, view->y + 8, 1, UI_WHITE, m);
     }
+    {   /* the map's scripted message, for this tank's side (a trigger's "message") */
+        const char *said = game_trigger_message(&game, t->team & 1);
+        if (said) {
+            char line[MAP_TRIGGER_TEXT];
+            int n = 0, w;
+            for (; said[n] && n + 1 < (int)sizeof line; n++)
+                line[n] = (char)(said[n] >= 'a' && said[n] <= 'z' ? said[n] - 32 : said[n]);
+            line[n] = 0;
+            while (n > 1 && ui_text_width(line, 1) > view->w - 12) line[--n] = 0;   /* (a narrow split view: what fits) */
+            w = ui_text_width(line, 1);
+            ui_fill(ren, cx - w / 2 - 4, view->y + 20, w + 8, 11, (Rgb){ 12, 13, 12 });
+            ui_text(ren, cx - w / 2, view->y + 22, 1, ui_colors()->value, line);
+        }
+    }
 }
 
 static void rv_keep_visible(void)
@@ -1913,33 +2028,135 @@ static void draw_replays(SDL_Renderer *ren)
             ui_text(ren, 132, y, 1, got ? label : dim, buf);
         }
     } else {
-        ui_text(ren, LOGICAL_W - 20 - ui_text_width("WHEN          SIZE", 1), 57, 1, dim, "WHEN          SIZE");
-        if (!rv_count) ui_text(ren, 20, 80, 1, label, "NO REPLAYS YET");
+        snprintf(buf,sizeof buf,"< PAGE %d/%d >",rv_library.page+1,rv_library.total?(rv_library.total-1)/REPLAY_LIBRARY_MAX+1:1);
+        ui_text(ren,LOGICAL_W-20-ui_text_width(buf,1),57,1,dim,buf);
+        if (!rv_count) ui_text(ren,20,80,1,label,rv_library.loading?"READING REPLAYS...":"NO MATCHING REPLAYS - FILTERS TO RESET");
         for (i = rv_top, y = 75; i < rv_count && i < rv_top + RV_VISIBLE; i++, y += 11) {
             int selected = i == rv_sel && rv_focus == RV_LIST;
             Rgb ink = selected ? (Rgb){ 22, 16, 8 } : label;
             ui_fill(ren, 18, y - 2, LOGICAL_W - 36, 10, selected ? (Rgb){ 232, 176, 48 } : (Rgb){ 18, 20, 17 });
-            snprintf(buf, sizeof buf, "%.22s", rv_files[i].label);
+            snprintf(buf, sizeof buf, "%s%.20s",rv_files[i].favorite?"* ":"",rv_files[i].label);
             for (char *q = buf; *q; q++) if (*q >= 'a' && *q <= 'z') *q = (char)(*q - 32);
             ui_text(ren, 20, y, 1, ink, buf);
-            snprintf(buf, sizeof buf, "%s  %4ldK", rv_files[i].when, (rv_files[i].size + 1023) / 1024);
+            snprintf(buf, sizeof buf, "%s", rv_files[i].when);
             ui_text(ren, LOGICAL_W - 20 - ui_text_width(buf, 1), y, 1, selected ? ink : dim, buf);
         }
-        if (rv_notice[0]) ui_text(ren, 20, 173, 1, (Rgb){ 255, 120, 80 }, rv_notice);
+        if(rv_count){
+            if(rv_info_for!=rv_sel){rv_info=rv_files[rv_sel].info;rv_info_for=rv_sel;}
+            snprintf(buf,sizeof buf,"%.22s / %.18s",rv_info.map,rv_info.mode);for(char *q=buf;*q;q++)if(*q>='a'&&*q<='z')*q-=32;
+            ui_text(ren,20,145,1,label,rv_info.valid?buf:"REPLAY DETAILS UNAVAILABLE");
+            if(rv_info.duration_known)snprintf(buf,sizeof buf,"%u:%02u / %s",(unsigned)(rv_info.ticks/TICK_RATE/60),(unsigned)(rv_info.ticks/TICK_RATE%60),rv_info.result);
+            else snprintf(buf,sizeof buf,"DURATION UNKNOWN / %s",rv_info.result);
+            ui_text(ren,20,157,1,dim,buf);
+        }
+        if(!rv_notice[0]&&!rv_library.loading&&!rv_library.truncated)ui_text(ren,20,173,1,dim,"PGUP/DN OR LB/RB: PAGE  G: FILTERS");
+        if(rv_notice[0]||rv_library.loading||rv_library.truncated)ui_text(ren,20,173,1,(Rgb){255,120,80},rv_library.loading||(!rv_notice[0]&&rv_library.truncated)?rv_library.status:rv_notice);
+    }
+    if(rv_filters){
+        const char *names[]={"SEARCH","FAVOURITES","MAP","MODE","RESET FILTERS"};
+        const char *values[]={rv_search[0]?rv_search:"ALL",rv_favorites?"ONLY":"ALL",rv_map_filter[0]?rv_map_filter:"ALL",rv_mode_filter[0]?rv_mode_filter:"ALL",""};
+        menu_panel(ren,8,48,LOGICAL_W-16,135);ui_text_bold(ren,20,57,1,value,"REPLAY FILTERS");
+        for(i=0;i<5;i++){int yy=77+i*17;Rgb fg=ui_focus(ren,18,yy-2,LOGICAL_W-36,14,rv_filter_row==i,1);
+            ui_text(ren,23,yy,1,fg,names[i]);snprintf(buf,sizeof buf,"%.34s",values[i]);for(char *q=buf;*q;q++)if(*q>='a'&&*q<='z')*q-=32;
+            ui_text(ren,125,yy,1,fg,buf);
+        }
+        ui_text(ren,20,173,1,dim,"ARROWS / SELECT: CHANGE   BACK: CLOSE");
+        menu_panel(ren,8,188,LOGICAL_W-16,23);ui_focus(ren,18,194,LOGICAL_W-36,11,1,1);
+        ui_text(ren,(LOGICAL_W-ui_text_width("CLOSE FILTERS",1))/2,196,1,(Rgb){22,16,8},"CLOSE FILTERS");return;
     }
     menu_panel(ren, 8, 188, LOGICAL_W - 16, 23);
     for (i = RV_WATCH; i <= RV_BACK; i++) {
-        int x = 18 + (i - RV_WATCH) * 120, selected = rv_focus == i;
-        const char *text = i == RV_WATCH ? (rv_awards ? "REPLAYS" : "WATCH") : i == RV_AWARDS ? "AWARDS" : "BACK";
-        ui_fill(ren, x, 194, 108, 11, selected ? (Rgb){ 232, 176, 48 } : (Rgb){ 18, 20, 17 });
-        ui_text(ren, x + (108 - ui_text_width(text, 1)) / 2, 196, 1,
+        int x = 10 + (i - RV_WATCH) * 61, selected = rv_focus == i;
+        const char *text = i == RV_WATCH ? (rv_awards ? "REPLAYS" : "WATCH") : i==RV_NAME?"NAME":i==RV_FAVORITE?(rv_count&&rv_files[rv_sel].favorite?"UNSTAR":"STAR"):i==RV_FILTERS?"FILTERS":i == RV_AWARDS ? "AWARDS" : "BACK";
+        ui_fill(ren, x, 194, 59, 11, selected ? (Rgb){ 232, 176, 48 } : (Rgb){ 18, 20, 17 });
+        ui_text(ren, x + (59 - ui_text_width(text, 1)) / 2, 196, 1,
                 selected ? (Rgb){ 22, 16, 8 } : i == RV_WATCH && !rv_awards && !rv_count ? dim : value, text);
     }
+}
+
+static int report_combat;
+/* One report for the entire match, regardless of the split-screen layout. */
+static void draw_match_report(SDL_Renderer *ren)
+{
+    char text[96], name[20];
+    int i, y = 66;
+    Rgb dim = { 165, 166, 152 };
+    ui_backdrop(ren, 0, 0, LOGICAL_W, LOGICAL_H);
+    ui_fill(ren, 8, 8, 368, 160, (Rgb){ 22, 26, 21 });
+    ui_frame(ren, 8, 8, 368, 160);
+    if (game.ffa_winner >= 0) snprintf(text, sizeof text, "TANK %d WINS", game.ffa_winner + 1);
+    else if (game.winner >= 0) {
+        const char *team = net_on ? netc_lobby_team_name(&netc, game.winner == TEAM_PLAYER ? SIDE_CAMP : SIDE_FORTRESS) :
+                           custom_teams ? teams.side_name[game.winner == TEAM_PLAYER ? 0 : 1] :
+                           game.winner == TEAM_PLAYER ? "TEAM 1" : "TEAM 2";
+        snprintf(text, sizeof text, "%.16s WINS", team);
+    } else snprintf(text, sizeof text, "MATCH DRAWN");
+    ui_text_bold(ren, 20, 17, 1, ui_colors()->value, text);
+    ui_text(ren, 20, 30, 1, dim, match_report_reason(&game));
+    ui_text(ren, 20, 49, 1, dim, "PLAYER");
+    ui_text(ren, 126, 49, 1, dim, "KILLS");
+    ui_text(ren, 174, 49, 1, dim, report_combat?"DMG":"SAVED");
+    ui_text(ren, 222, 49, 1, dim, report_combat?"ACC %":"FLAGS");
+    ui_text(ren, 270, 49, 1, dim, report_combat?"HITS":"CP");
+    ui_text(ren, 306, 49, 1, dim, report_combat?"SHOTS":"OBJ SEC");
+    for (i = 0; i < game.num_tanks && i < MATCH_PLAYERS; i++, y += 11) {
+        const Tank *t = &game.tanks[i];
+        Rgb color = t->team == TEAM_PLAYER ? (Rgb){ 239, 168, 87 } : (Rgb){ 126, 191, 117 };
+        if (rec.names[i][0]) snprintf(name, sizeof name, "%.12s", rec.names[i]);
+        else if (!net_on && custom_teams && i < teams.humans) snprintf(name, sizeof name, "%.12s", teams.name[i]);
+        else snprintf(name, sizeof name, (net_on ? netc.ms.bot[i] != 0 : t->ai) ? "BOT %d" : "PLAYER %d", i + 1);
+        ui_text(ren, 20, y, 1, color, name);
+        snprintf(text, sizeof text, "%u", t->tank_kills); ui_text(ren, 132, y, 1, UI_WHITE, text);
+        snprintf(text, sizeof text, "%u", report_combat?t->damage_dealt:t->saved); ui_text(ren, 180, y, 1, UI_WHITE, text);
+        snprintf(text, sizeof text, "%u", report_combat?match_report_accuracy(t):t->flags_captured); ui_text(ren, 228, y, 1, UI_WHITE, text);
+        snprintf(text, sizeof text, "%u", report_combat?t->shots_hit:t->cp_captures); ui_text(ren, 270, y, 1, UI_WHITE, text);
+        snprintf(text, sizeof text, "%u", report_combat?t->shots_fired:match_report_seconds(t)); ui_text(ren, 312, y, 1, UI_WHITE, text);
+    }
+    draw_report_buttons(ren, 12, 178, 360);
+    snprintf(text,sizeof text,"%s: COMBAT OR OBJECTIVE STATS",input_active_device()>=DEV_PAD1?input_button_name(-1,SDL_CONTROLLER_BUTTON_X):"TAB");
+    ui_text(ren, 16, 200, 1, dim, report_notice[0] ? report_notice : text);
+}
+
+static int report_action(const SDL_Event *ev, int pad)
+{
+    if((ev->type==SDL_KEYDOWN&&!ev->key.repeat&&ev->key.keysym.sym==SDLK_TAB)||pad==PAD_X){report_combat=!report_combat;return 0;}
+    if (ev->type == SDL_KEYDOWN) {
+        if (ev->key.repeat) return 0;
+        pad = lobby_keypad(0, &ev->key);
+        if (ev->key.keysym.sym == SDLK_F1) return 1;
+        if (ev->key.keysym.sym == SDLK_F2) return 2;
+        if (ev->key.keysym.sym == SDLK_F3) return 3;
+    }
+    if (pad == PAD_LEFT || pad == PAD_UP) report_sel = (report_sel + 2) % 3;
+    if (pad == PAD_RIGHT || pad == PAD_DOWN) report_sel = (report_sel + 1) % 3;
+    if (pad == PAD_A) return report_sel + 1;
+    if (pad == PAD_BACK || pad == PAD_B) return 3;
+    if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT &&
+        ev->button.y >= 178 && ev->button.y < 191 && ev->button.x >= 12 && ev->button.x < 372) {
+        int k = (ev->button.x - 12) / 121;
+        if (k < 3) { report_sel = k; return k + 1; }
+    }
+    return 0;
+}
+
+static int report_watch_replay(void)
+{
+    char path[1200];
+    replay_path(path, sizeof path, "last.ofprep");
+    /* An explicit watch request also works with automatic replay storage off. */
+    if (!recording || !rec.ticks || replay_save(&rec, path) != 0) {
+        snprintf(report_notice, sizeof report_notice, "REPLAY UNAVAILABLE"); return -1;
+    }
+    end_recording();
+    if (rv_open(path) != 0) { snprintf(report_notice, sizeof report_notice, "COULD NOT OPEN REPLAY"); return -1; }
+    report_notice[0] = 0;
+    return 0;
 }
 
 static void draw_play(SDL_Renderer *ren, const Theme *th, const Style *st, int alpha, uint32_t frame,
                       int report)
 {
+    if (report && !replay_view && !operation.phase) { draw_match_report(ren); return; }
     if (replay_view) {                               /* a replay: one tank's view, and the controls */
         SDL_Rect view = { 8, 6, 274, 204 };
         char bar[96];
@@ -1958,6 +2175,12 @@ static void draw_play(SDL_Renderer *ren, const Theme *th, const Style *st, int a
             int tw = view_rep.ticks ? (int)((long)view.w * rv_tick / view_rep.ticks) : 0;
             ui_fill(ren, view.x, view.y + view.h - 16, view.w, 5, (Rgb){ 30, 28, 22 });
             ui_fill(ren, view.x, view.y + view.h - 16, tw, 5, ui_colors()->value);
+            if (!rv_indexing && !rv_events.failed) for (unsigned event = 0; event < rv_events.count; event++) {
+                const ReplayEvent *e = &rv_events.events[event];
+                int ex = view.x + (int)((uint64_t)(view.w - 1) * e->tick / (view_rep.ticks ? view_rep.ticks : 1));
+                int height = e->kind == RE_FLAG ? 7 : e->kind == RE_DEATH ? 3 : 5;
+                ui_fill(ren, ex, view.y + view.h - 16 - height, 1, height, render_side_rgb(e->team));
+            }
             ui_fill(ren, view.x + tw - 1, view.y + view.h - 18, 3, 9, UI_WHITE);
         }
         snprintf(bar, sizeof bar, "%s %u:%02u/%u:%02u %s", rv_speed ? "PLAY" : "PAUSE", (unsigned)(now_s / 60),
@@ -1972,6 +2195,14 @@ static void draw_play(SDL_Renderer *ren, const Theme *th, const Style *st, int a
         else snprintf(bar, sizeof bar, "P%d OF %d", rv_tank + 1, game.num_tanks);
         ui_text(ren, view.x + view.w - 3 - ui_text_width(bar, 1), view.y + view.h - 10, 1, UI_GREY, bar);
         if (rv_name[0]) ui_text_shadow(ren, view.x + 3, view.y + 3, 1, UI_GREY, rv_name);
+        if (rv_indexing) snprintf(bar, sizeof bar, "EVENT INDEX %u%% - %s: SKIP", (unsigned)((uint64_t)rv_events.through * 100 / (view_rep.ticks ? view_rep.ticks : 1)), input_active_device() >= DEV_PAD1 ? input_select_name(-1) : "SPACE");
+        else if (rv_seeking) snprintf(bar, sizeof bar, "SEEKING %u%%", rv_target ? (unsigned)((uint64_t)rv_tick * 100 / rv_target) : 100);
+        else if (SDL_GetTicks() < rv_event_until) snprintf(bar, sizeof bar, "%s", rv_event_label);
+        else if (rv_events.failed) snprintf(bar, sizeof bar, "EVENT INDEX UNAVAILABLE");
+        else if (input_active_device() >= DEV_PAD1) snprintf(bar, sizeof bar, "%s: BOOKMARKS  %s/%s: EVENTS%s", input_button_name(-1, SDL_CONTROLLER_BUTTON_RIGHTSTICK), input_button_name(-1, SDL_CONTROLLER_BUTTON_LEFTSHOULDER), input_button_name(-1, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER), rv_events.truncated ? " (PARTIAL)" : "");
+        else snprintf(bar, sizeof bar, "M: BOOKMARKS  [/]: EVENTS%s", rv_events.truncated ? " (PARTIAL)" : "");
+        ui_fill(ren, view.x, view.y + view.h - 41, view.w, 12, (Rgb){12,14,12});
+        ui_text(ren, view.x + 3, view.y + view.h - 39, 1, UI_WHITE, bar);
         return;
     }
     if (net_on) {                                    /* a network game: my own tank, full screen (or two halves) */
@@ -2148,7 +2379,7 @@ static int run_benchmark(SDL_Renderer *ren, const Theme *theme, char result[64])
         snprintf(result, 64, "COULD NOT START DISPLAY TEST");
         return -1;
     }
-    fx_reset();
+    fx_reset(); objective_reset(&objective_feed);
     for (i = 0; i < num_styles; i++) {
         if (styles[i].biome == BIOME_DESERT) {
             style = &styles[i];
@@ -2161,11 +2392,74 @@ static int run_benchmark(SDL_Renderer *ren, const Theme *theme, char result[64])
     for (i = 0; i < BENCH_FRAMES; i++) {
         match_benchmark_step(&demo, BENCH_TICKS_PER_FRAME);
         render_view(ren, theme, style, &demo, &view, 0, 256, -1);
+        draw_save_error(ren);
         SDL_RenderPresent(ren);
     }
     draw_time = SDL_GetPerformanceCounter() - start;
     snprintf(result, 64, "%.0f TICKS/S   %.1f FPS", BENCH_TICKS * (double)frequency / (sim_time ? sim_time : 1),
              BENCH_FRAMES * (double)frequency / (draw_time ? draw_time : 1));
+    return 0;
+}
+
+typedef struct { SDL_Renderer *ren; const Theme *theme; uint32_t last_draw, assignment, tick; } DesktopEndurance;
+static int desktop_endurance_pump(void *context, const Game *g, const NetClient *c,
+                                 unsigned cycle, unsigned long *memory, unsigned long *aux)
+{
+    DesktopEndurance *d = context;
+    SDL_Event ev;
+    (void)cycle;
+    while (SDL_PollEvent(&ev)) {
+        input_handle_event(&ev);
+        if (ev.type == SDL_QUIT || (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)) return 1;
+    }
+    *memory = 0;
+#ifdef __APPLE__
+    {
+        mach_task_basic_info_data_t info;
+        mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+        if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
+            *memory = (unsigned long)(info.resident_size / 1024);
+    }
+#elif defined(_WIN32)
+    {
+        PROCESS_MEMORY_COUNTERS info;
+        memset(&info, 0, sizeof info); info.cb = sizeof info;
+        if (GetProcessMemoryInfo(GetCurrentProcess(), &info, sizeof info))
+            *memory = (unsigned long)(info.WorkingSetSize / 1024);
+    }
+#elif defined(__linux__)
+    {
+        FILE *f = fopen("/proc/self/statm", "r");
+        unsigned long total, resident;
+        if (f) { if (fscanf(f, "%lu %lu", &total, &resident) == 2) *memory = resident * (unsigned long)sysconf(_SC_PAGESIZE) / 1024; fclose(f); }
+    }
+#endif
+    {
+        int allocations = SDL_GetNumAllocations();
+        *aux = allocations >= 0 ? (unsigned long)allocations : 0;
+    }
+    if (c->state == NC_RUNNING && g->num_tanks &&
+        (d->assignment != c->assignment || g->tick < d->tick)) {
+        fx_reset(); objective_reset(&objective_feed); audio_reset();
+        d->assignment = c->assignment;
+    }
+    d->tick = g->tick;
+    if (net_ms() - d->last_draw >= 33) {
+        int style;
+        d->last_draw = net_ms();
+        for (style = 0; style < num_styles; style++) if (styles[style].biome == g->biome) break;
+        if (style == num_styles) style = 0;
+        SDL_SetRenderDrawColor(d->ren, 0, 0, 0, 255); SDL_RenderClear(d->ren);
+        if (c->state == NC_RUNNING && g->num_tanks) {
+            net_on = 1;
+            me_tank = c->slot < g->num_tanks ? c->slot : 0;
+            apply_world_rules(&styles[style]);
+            draw_play(d->ren, d->theme, &styles[style], 256, g->tick, 0);
+            music_play(g->biome);
+            audio_update(g, c->slot < g->num_tanks ? c->slot : 0);
+        } else ui_text(d->ren, 20, 90, 1, UI_WHITE, c->status);
+        SDL_RenderPresent(d->ren);
+    }
     return 0;
 }
 
@@ -2180,6 +2474,8 @@ int main(int argc, char **argv)
     uint32_t seed = 1987, frame = 0;
     int smoke = 0, running = 1, i, frames = 0, over_frames = 0, fixed_seed = 0, paused = 0;
     int benchmark_cli = 0, exit_status = 0, text_input_before = -1;
+    const char *stability_host = NULL;
+    int stability_port = NET_PORT, stability_cycles = 10;
     int last_armor[4] = { -1, -1, -1, -1 }, last_lives[4] = { -1, -1, -1, -1 };
     double frame_dt = 0.0;
     Screen screen = SCREEN_MENU;
@@ -2227,6 +2523,8 @@ int main(int argc, char **argv)
     input_set_pad_buttons(-1, -1);                       /* (a pad nobody signed in with: the defaults) */
     input_set_pad_layout(PAD_TRIGGERS);
     render_set_red_marks(cfg.red_marks);
+    fx_set_reduced_flashes(cfg.reduced_flashes);
+    render_set_readability(cfg.high_contrast, cfg.reduced_flashes);
     fx_set_shake(cfg.effects); audio_set_near_engines(cfg.effects);
     fx_set_details(cfg.explosions, cfg.ground_fires);
     render_set_ground_fires(cfg.ground_fires);
@@ -2236,6 +2534,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--style") && i + 1 < argc)       style_name = argv[++i];
         else if (!strcmp(argv[i], "--smoke"))                       smoke = 1;
         else if (!strcmp(argv[i], "--benchmark"))                   benchmark_cli = 1;
+        else if (!strcmp(argv[i], "--stability-test") && i + 2 < argc) {
+            stability_host = argv[++i]; stability_port = atoi(argv[++i]);
+            if (i + 1 < argc && argv[i + 1][0] != '-') stability_cycles = atoi(argv[++i]);
+        }
         else if (!strcmp(argv[i], "--skip-menu"))                   skip_menu = 1;
         else if (!strcmp(argv[i], "--zoom"))                        zoom = 1;
         else if (!strcmp(argv[i], "--night"))                       cfg.night = TIME_NIGHT;   /* random maps */
@@ -2298,7 +2600,7 @@ int main(int argc, char **argv)
             return 0;
         }
         else if (!strcmp(argv[i], "--version")) {
-            printf("OpenFP %s, network protocol %d (oldest %d), rules %08x\n", OFP_VERSION, NET_PROTOCOL,
+            printf("OpenFP %s, network protocol %d (oldest %d), rules %08x\n", OFP_BUILD_LABEL, NET_PROTOCOL,
                    NET_PROTOCOL_OLDEST, (unsigned)net_rules());
             return 0;
         }
@@ -2336,7 +2638,7 @@ int main(int argc, char **argv)
 
     if (((smoke && smoke != 3 && smoke != 4 && smoke != 5) || want_versus || want_coop || want_players > 1) && !net_cli)
         skip_menu = 1;
-    no_save = smoke != 0 || benchmark_cli;
+    no_save = smoke != 0 || benchmark_cli || stability_host != NULL;
     if (cli_sides >= 0) { cfg.sides = cli_sides; render_set_sides(cli_sides); }
     if (cli_storm) cfg.weather = WEATHER_STORM;
     if (cli_extras >= 0) cfg.extras = cli_extras & EXTRA_ALL;   /* (tests: every mode's bit too) */
@@ -2512,13 +2814,11 @@ int main(int argc, char **argv)
             start_from_menu(&cfg, &sel, &screen);
         }
         if (getenv("OFP_TEST_PAGE") && !strcmp(getenv("OFP_TEST_PAGE"), "gallery")) {   /* (tests: the gallery) */
+            gallery_restore(&gallery, &cfg);
             gallery_fetch(&gallery, cfg.listing);
             gallery.sel = gallery.n > 1 ? 1 : 0;
             screen = SCREEN_GALLERY;
-            if (getenv("OFP_TEST_GALLERY_SAVE") && gallery_key(&gallery, SDL_SCANCODE_RETURN, cfg.listing) == GAL_SAVED) {
-                num_maps = maps_scan(maps, MAPS_MAX);
-                printf("gallery: saved %s; %s\n", gallery.saved_path, maps_find(maps, num_maps, gallery.saved_path) >= 0 ? "it's in the map list" : "NOT IN THE MAP LIST");
-            }
+            gallery_smoke_save = getenv("OFP_TEST_GALLERY_SAVE") != NULL;
         }
         if (!getenv("OFP_TEST_NO_OSK")) {                   /* (the menu page alone, for a picture of it) */
             snprintf(cfg.player_name, sizeof cfg.player_name, "Tom");
@@ -2552,10 +2852,29 @@ int main(int argc, char **argv)
     freq = SDL_GetPerformanceFrequency();
     last = title_timer = SDL_GetPerformanceCounter();
 
+    if (stability_host) {
+        const char *out = getenv("OFP_ENDURANCE_REPORT");
+        FILE *report = fopen(out ? out : "stability.csv", "w");
+        DesktopEndurance context = { ren, &theme, 0, 0, 0 };
+        EnduranceOptions options = { stability_host, cli_name[0] ? cli_name : "DesktopStress",
+            getenv("OFP_TEST_SERVER_PASSWORD"),
+#ifdef __APPLE__
+            "macos",
+#elif defined(_WIN32)
+            "windows",
+#else
+            "linux",
+#endif
+            (uint16_t)stability_port, (unsigned)stability_cycles, 35u * 60u * 1000u, 3u * TICK_RATE };
+        if (!report || stability_port < 1 || stability_port > 65535 ||
+            endurance_run(&game, &netc, &options, report, desktop_endurance_pump, &context)) exit_status = 1;
+        if (report && fclose(report)) exit_status = 1;
+        net_on = 0; running = 0;
+    }
     while (running) {
         Uint64 fx_started = SDL_GetPerformanceCounter();
         input_set_deadzone(cfg.stick_deadzone);
-        SDL_Event ev, test_text = { 0 };
+        SDL_Event ev;
         Uint64 now;
         int ticks = 0, alpha = 256, confirm = 0;
 
@@ -2699,25 +3018,35 @@ int main(int argc, char **argv)
                     phase = 4; at = pad_ticks;
                 }
                 break;
-            case 4: {                                    /* a local match's report: A again, X tanks, B the menu */
-                static int again, tanks;
+            case 4: {                                    /* results: play again, watch replay, return */
+                static int again, watched;
                 int cls4[4] = { 1, 1, 1, 1 };
                 if (f == 1 || f == 20 || f == 40) {      /* (a match, over: its report up) */
                     custom_teams = 0;
                     start_game(4040u, cls4, MODE_SOLO, BIOME_CLASSIC);
                     screen = SCREEN_PLAY;
+                    report_sel = 0;
+                    {   /* A real recorded tick makes Watch replay available. */
+                        InputBits inputs[MAX_TANKS] = { 0 };
+                        game_tick(&game, inputs);
+                        if (recording) replay_tick(&rec, inputs, &game);
+                    }
                     over_frames = REPORT_DELAY + 1;
                 }
                 if (f == 5) pad_press(SDL_CONTROLLER_BUTTON_A);
                 if (f == 8) { pad_press(-1); again = over_frames <= REPORT_DELAY && screen == SCREEN_PLAY; }
-                if (f == 25) pad_press(SDL_CONTROLLER_BUTTON_X);
-                if (f == 28) { pad_press(-1); tanks = screen == SCREEN_SELECT; }
+                if (f == 21) pad_press(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+                if (f == 23) pad_press(-1);
+                if (f == 25) pad_press(SDL_CONTROLLER_BUTTON_A);
+                if (f == 28) { pad_press(-1); watched = replay_view; }
+                if (f == 30) pad_press(SDL_CONTROLLER_BUTTON_BACK);
+                if (f == 32) pad_press(-1);
                 if (f == 45) pad_press(SDL_CONTROLLER_BUTTON_B);
                 if (f == 48) {
                     pad_press(-1);
-                    printf("pad: the report: A %s, X %s, B %s\n", again ? "played it again" : "DIDN'T", tanks ? "the tanks" : "DIDN'T",
-                           screen == SCREEN_MENU && menu.page == PAGE_LOCAL ? "LOCAL GAME" : "DIDN'T");
-                    if (!again || !tanks || screen != SCREEN_MENU || menu.page != PAGE_LOCAL) good = 0;
+                    printf("pad: the report: play again %s, watch replay %s, return %s\n", again ? "ok" : "FAILED", watched ? "ok" : "FAILED",
+                           screen == SCREEN_MENU && menu.page == PAGE_MAIN ? "ok" : "FAILED");
+                    if (!again || !watched || screen != SCREEN_MENU || menu.page != PAGE_MAIN) good = 0;
                     phase = 5; at = pad_ticks;
                 }
                 break;
@@ -2794,7 +3123,10 @@ int main(int argc, char **argv)
                 } else menu_notice(&menu, extra->status);
             }
         }
-        if (screen == SCREEN_LOBBY || net_on) netc_step(&netc);
+        if (screen == SCREEN_LOBBY || net_on || report_replay_lobby) {
+            netc_step(&netc);
+            if (report_replay_lobby) for (i = 0; i < net_extra; i++) netc_step(&netx[i]);
+        }
         if (training && screen == SCREEN_PLAY && !net_on) train_check();
         if (training && screen != SCREEN_PLAY && screen != SCREEN_SELECT) end_training();
         if (daily && screen != SCREEN_PLAY) daily = 0;
@@ -2825,10 +3157,18 @@ int main(int argc, char **argv)
                 net_extra = 0;
             }
         }
+        if (net_on && screen == SCREEN_PLAY && netc.state == NC_LOBBY && !net_lost_at) {
+            /* A server AFK return uses the same shared-screen lobby transition as
+             * Back to Server Lobby. Keep connections; do not leave the game frozen. */
+            screen = return_to_lobby();
+            paused = pmenu = orders_open = 0;
+        }
+        for (i = 0; i < net_extra; i++)
+            if (netx[i].state == NC_LOBBY) me_tankx[i] = -1;
         if (screen == SCREEN_LOBBY && netc.state == NC_RUNNING) {   /* our match is on: play */
             int m;
-            if (osk.open && (osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY)) osk.open = 0;
-            lobby_ui.typing = 0;
+            if (osk.open && (osk_for == OSK_FOR_SOCIAL || osk_for == OSK_FOR_ADMIN || osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY)) osk.open = 0;
+            lobby_ui.typing = lobby_ui.briefing = 0;
             if (match_start(&game, &netc.ms, netc.map_len ? netc.map : NULL) == 0) {
                 net_on = 1;
                 spec_view = 0;
@@ -2870,7 +3210,7 @@ int main(int argc, char **argv)
                 if (netc.slot >= 0 && netc.slot < MATCH_PLAYERS)   /* (my name; the server's replay has everyone's) */
                     snprintf(rec.names[netc.slot], sizeof rec.names[0], "%s", cfg.player_name);
                 recording = 1;
-                fx_reset();
+                fx_reset(); objective_reset(&objective_feed);
                 audio_reset();
                 over_frames = 0;
                 screen = SCREEN_PLAY;
@@ -2881,21 +3221,23 @@ int main(int argc, char **argv)
             if (cfg.rejoin[0]) { cfg.rejoin[0] = 0; cfg.rejoin_until = 0; if (!no_save) save_cfg(&cfg); }
         }
         if (net_on && screen == SCREEN_PLAY && netc.state == NC_ENDED && over_frames <= REPORT_DELAY) {
+            InputBits official[MAX_TANKS];
+            /* Finish buffered official inputs before presenting final objective totals. */
+            while (netc_tick(&netc, net_next, official)) {
+                game_tick(&game, official);
+                keep_live();
+                if (recording) replay_tick(&rec, official, &game);
+                net_next++;
+            }
             over_frames = REPORT_DELAY + 1;                 /* the server says it's over: the report */
             forget_rejoin();
         }
         if (net_on && screen == SCREEN_PLAY && netc.state == NC_FAILED && netc_can_retry(&netc) &&
             (!net_lost_at || SDL_GetTicks() - net_lost_at < 90000)) {   /* a dropout: call again, keep the place */
             static uint32_t last_try;
-            uint8_t key[32];
-                int portrait = netc.portrait;
             if (!net_lost_at) net_lost_at = SDL_GetTicks();
             if (SDL_GetTicks() - last_try > 2000) {
-                last_try = SDL_GetTicks();
-                memcpy(key, netc.key, 32);
-                netc_close(&netc);
-                netc_open(&netc, net_host, (uint16_t)join_port, cfg.player_name, net_pass, key, netc.want_cls, steer);
-                netc.portrait = portrait;
+                last_try = SDL_GetTicks(); netc_retry(&netc);
             }
         }
         if (net_on && screen == SCREEN_PLAY && net_lost_at && netc.state == NC_LOBBY &&
@@ -2908,7 +3250,7 @@ int main(int argc, char **argv)
             match_start(&game, &netc.ms, netc.map_len ? netc.map : NULL);
             net_next = 0;
             net_lost_at = 0;
-            fx_reset();
+            fx_reset(); objective_reset(&objective_feed);
         }
         if ((screen == SCREEN_LOBBY || (net_on && screen == SCREEN_PLAY)) && netc.state == NC_FAILED &&
             !(net_on && netc_can_retry(&netc) && net_lost_at && SDL_GetTicks() - net_lost_at < 90000)) {
@@ -2917,7 +3259,42 @@ int main(int argc, char **argv)
             menu.page = PAGE_NET;
             menu_notice(&menu, netc.status);
         }
-        if (screen == SCREEN_BROWSER && !browser.typing_pw) {      /* a pad's stick and A button in the list */
+        {
+            if(screen == SCREEN_GALLERY) {
+                int saved=gallery_poll(&gallery,cfg.listing);
+                if(gallery_smoke_save==1&&gallery.fetched&&gallery.n){gallery.sel=gallery.n>1?1:0;gallery_key(&gallery,SDL_SCANCODE_RETURN,cfg.listing);gallery_smoke_save=2;}
+                if(saved==GAL_SAVED){
+                    num_maps=maps_scan(maps,MAPS_MAX);menv.num_maps=num_maps;
+                    snprintf(cfg.map,sizeof cfg.map,"%.1023s",gallery.saved_path);save_cfg(&cfg);
+                    if(gallery_smoke_save){printf("gallery: saved %s; %s\n",gallery.saved_path,maps_find(maps,num_maps,gallery.saved_path)>=0?"it's in the map list":"NOT IN THE MAP LIST");gallery_smoke_save=0;}
+                }
+            } else if(gallery.loading) gallery_cancel(&gallery);
+            if(replay_library_poll(&rv_library)){rv_page=rv_library.page;rv_filter();}
+            if(screen!=SCREEN_REPLAYS&&rv_library.loading)replay_library_cancel(&rv_library);
+            if(screen!=SCREEN_BROWSER)replay_fetch_cancel();
+            {char path[1200];int downloaded=replay_fetch_poll(path,sizeof path,browser.status);
+             if(downloaded==1&&screen==SCREEN_BROWSER&&rv_open(path)==0){humans=1;apply_world_rules(&styles[rv_style]);over_frames=0;acc=0;screen=SCREEN_PLAY;}}
+            int fetched = browser_async_poll(&browser);
+            if (screen != SCREEN_BROWSER && browser.loading) browser_async_cancel(&browser);
+            if (screen == SCREEN_BROWSER && fetched && browser.quick) {
+                int pick = fetched > 0 ? browser_pick(&browser) : -1;
+                browser.quick = 0;
+                if (pick >= 0) {
+                    const BrowserEntry *entry = &browser.e[pick];
+                    snprintf(cfg.server, sizeof cfg.server, "%.50s:%d", entry->host, entry->port);
+                    cfg.server_password[0] = 0;
+                    screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_NET; menu_r = MENU_JOIN;
+                } else snprintf(browser.status, sizeof browser.status, fetched < 0 ? "SEARCH FAILED - REFRESH TO RETRY" : "NO OPEN MATCH WITH ROOM - REFRESH TO RETRY");
+            }
+        }
+        if(screen==SCREEN_PLAY&&osk.open&&(osk_for==OSK_FOR_SOCIAL||osk_for==OSK_FOR_ADMIN||osk_for==OSK_FOR_LOBBY||osk_for==OSK_FOR_TEAM_NAME)){osk.open=0;SDL_StopTextInput();}
+        social_ui_tick(&social_ui,signin_count()>0&&cloud_has_account(signin_key(0))?signin_key(0):NULL,
+                       (screen==SCREEN_MENU||screen==SCREEN_BROWSER||screen==SCREEN_LOBBY)&&!osk.open&&!signin_busy(),
+                       screen==SCREEN_MENU||screen==SCREEN_BROWSER||screen==SCREEN_LOBBY);
+        menu.social_pending=social_inbox_pending(&social_ui.inbox);
+        if(social_ui.panel.open&&!cloud_has_account(social_ui.panel.key))social_ui_close(&social_ui);
+        if(invitation_watch&&screen==SCREEN_LOBBY&&netc.state==NC_LOBBY){netc_watch(&netc,1);invitation_watch=0;}
+        if (screen == SCREEN_BROWSER && !browser.typing_pw && !social_ui.panel.open) {      /* a pad's stick and A button in the list */
             static InputBits prev_nav;
             InputBits nv = input_player1_menu(), pr = (InputBits)(nv & ~prev_nav);
             prev_nav = nv;
@@ -2940,7 +3317,7 @@ int main(int argc, char **argv)
             browser_due = 0;
             browser_lists(&browser, &cfg);
                 browser.need = signin_count() > 0 ? signin_count() : cfg.net_locals;   /* (room for everyone here) */
-            browser_fetch(&browser, cfg.listing);
+            browser_async_start(&browser, cfg.listing, cfg.player_name, 0);
         }
         if (screen != SCREEN_PLAY && screen != SCREEN_LOBBY && (net_on || hosting || netc.socket_open)) leave_net();
         if (screen == SCREEN_LOBBY) net_on = 0;
@@ -2948,7 +3325,7 @@ int main(int argc, char **argv)
         /* the ORIGINAL world's camp has the original's three garages; the others four */
         if (!operation.phase && !editor_test_active && !net_on) cur_style = sel.style;
         signin_set_tanks(styles[sel.style].tanks, screen == SCREEN_LOBBY || net_on ||
-                         classic_rules(&cfg, &styles[sel.style], &preview));
+                         classic_rules(&cfg, &styles[sel.style], &preview), styles[sel.style].biome);
         worldgen_set_camp_garages(styles[sel.style].faithful || cfg.local_type == TEAMS_CLASSIC ? 3 : 4);   /* (the 1987 rules: three) */
         {   /* (tests: OFP_TEST_KEYS="FRAME:KEY,..." types keys, e.g. "20:Return,40:Down"; held 3 frames) */
             static char tk[256];
@@ -2991,8 +3368,9 @@ int main(int argc, char **argv)
             int pad;
             int text_mode = -1;
             if (screen == SCREEN_LOBBY)
-                text_mode = signin_busy() || lobby_ui.typing || (osk.open && (osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY));
+                text_mode = signin_busy() || lobby_ui.typing || (osk.open && (osk_for == OSK_FOR_SOCIAL || osk_for == OSK_FOR_ADMIN || osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY));
             else if (screen == SCREEN_PLAY && net_on && chat_typing) text_mode = 1;
+            if(osk.open&&(osk_for==OSK_FOR_REPLAY_MARK||osk_for==OSK_FOR_REPLAY_NAME||osk_for==OSK_FOR_REPLAY_SEARCH||osk_for==OSK_FOR_GALLERY_SEARCH))text_mode=1;
             if (text_mode >= 0) {
                 if (text_input_before < 0) text_input_before = SDL_IsTextInputActive();
                 if (text_mode && !SDL_IsTextInputActive()) SDL_StartTextInput();
@@ -3007,6 +3385,7 @@ int main(int argc, char **argv)
                 ev = test_text;
                 test_text.type = 0;
             }
+            if (!input_event_allowed(&ev)) continue;
             if (ev.type == SDL_MOUSEMOTION) ui_mouse_position(win, &ev.motion.x, &ev.motion.y);
             if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP)
                 ui_mouse_position(win, &ev.button.x, &ev.button.y);
@@ -3017,6 +3396,23 @@ int main(int argc, char **argv)
                 continue;
             }
             pad = input_handle_event(&ev);
+            if(pad==PAD_PAUSE&&!signin_is_in(input_device_of_event(&ev))){
+                int claimed=0;for(int seat=0;seat<signin_count();seat++)if(!input_device_present(signin_device(seat))&&input_claim_missing(&ev,signin_device(seat))){claimed=1;break;}
+                if(claimed)continue;
+            }
+            if(screen==SCREEN_EDITOR&&map_publish_busy()&&((ev.type==SDL_KEYDOWN&&ev.key.keysym.sym==SDLK_ESCAPE)||pad==PAD_B||pad==PAD_BACK)){map_publish_cancel();editor_notice(&ed,"CANCELLED - SERVER MAY HAVE ACCEPTED; CHECK WEB");continue;}
+
+            if (screen == SCREEN_PLAY && net_on && !pmenu && !signin_busy() && menu_owner_ok(&ev)) {
+                ConnectionFeedback progress = connection_feedback(&netc, net_next, SDL_GetTicks(), net_lost_at != 0);
+                int cancel = (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) || pad == PAD_B;
+                if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT &&
+                    ev.button.x >= 128 && ev.button.x < 256 && ev.button.y >= 121 && ev.button.y < 136) cancel = 1;
+                if (progress.text[0] && cancel) {
+                    leave_net(); screen = SCREEN_MENU; menu.page = PAGE_NET; menu.row = 0;
+                    menu_notice(&menu, "CONNECTION CANCELLED"); continue;
+                }
+            }
+            if(screen==SCREEN_GALLERY&&pad==PAD_UPDATE){gallery_key(&gallery,SDL_SCANCODE_U,cfg.listing);continue;}
             if (screen == SCREEN_TEAMS && teams_name_event(&teams, &ev)) continue;
             if (ev.type != SDL_USEREVENT) last_input = SDL_GetTicks();   /* (power save: something happened) */
             if (editor_test_active && screen == SCREEN_PLAY &&
@@ -3033,7 +3429,7 @@ int main(int argc, char **argv)
             }
             if (editor_test_active && screen == SCREEN_PLAY && over_frames > REPORT_DELAY) continue;
             if (screen == SCREEN_PLAY && signin_busy() && signin_event(&ev, pad)) continue;
-            if (pad == PAD_PAUSE &&
+            if (!social_ui.panel.open && pad == PAD_PAUSE &&
                 ((screen == SCREEN_MENU && !osk.open) || screen == SCREEN_TEAMS ||
                  (screen == SCREEN_PLAY && !net_on && !replay_view && !pmenu &&
                   over_frames <= REPORT_DELAY))) {
@@ -3048,7 +3444,7 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            if (screen == SCREEN_LOBBY && !osk.open && !lobby_ui.typing &&
+            if (screen == SCREEN_LOBBY && !social_ui.panel.open && !osk.open && !lobby_ui.typing &&
                 (signin_busy() || signin_count() > 0) && signin_event(&ev, pad)) continue;
             if (screen == SCREEN_TEAMS) {
                 int dev = input_device_of_event(&ev);
@@ -3069,14 +3465,14 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            if (screen == SCREEN_MENU && !osk.open && menu.capture < 0 &&
+            if (screen == SCREEN_MENU && !social_ui.panel.open && !osk.open && menu.capture < 0 &&
                 (menu.page == PAGE_MAIN || signin_busy() || signin_count() > 0) &&
                 signin_event(&ev, pad)) {                     /* (FIRE on an unused device: join; the picker; a name) */
                 menu.prev = 0xFF;                             /* (that press chose nothing in the menu) */
                 continue;
             }
             if (osk.open && ev.type != SDL_QUIT &&
-                (pad != PAD_NONE || osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY)) {
+                (pad != PAD_NONE || osk_for == OSK_FOR_SOCIAL || osk_for == OSK_FOR_ADMIN || osk_for == OSK_FOR_TEAM_NAME || osk_for == OSK_FOR_LOBBY || osk_for == OSK_FOR_REPLAY_MARK || osk_for == OSK_FOR_REPLAY_NAME || osk_for == OSK_FOR_REPLAY_SEARCH || osk_for == OSK_FOR_GALLERY_SEARCH)) {
                 int r = OSK_TYPING;
                 if (pad != PAD_NONE) r = osk_pad(&osk, pad);
                 else if (ev.type == SDL_TEXTINPUT) append_input(osk.target, osk.cap, ev.text.text);
@@ -3085,17 +3481,22 @@ int main(int argc, char **argv)
                 else if (ev.type == SDL_KEYDOWN) {
                     SDL_Keycode key = ev.key.keysym.sym;
                     int nav = lobby_keypad(lobby_pilot() == &netc ? 0 : lobby_ui.seat, &ev.key);
+                    if((osk_for==OSK_FOR_REPLAY_MARK||osk_for==OSK_FOR_REPLAY_NAME||osk_for==OSK_FOR_REPLAY_SEARCH||osk_for==OSK_FOR_GALLERY_SEARCH)&&key==SDLK_ESCAPE){osk.open=0;osk_hold=1;continue;}
                     if (key == SDLK_RETURN || key == SDLK_KP_ENTER) nav = PAD_PAUSE;
                     else if (key == SDLK_BACKSPACE) nav = PAD_B;
                     else if (key >= SDLK_SPACE && key < SDLK_DELETE && (ev.key.keysym.mod & KMOD_SHIFT)) nav = PAD_NONE;
                     if (nav != PAD_NONE) {
-                        if (key >= SDLK_SPACE && key < SDLK_DELETE) SDL_FlushEvent(SDL_TEXTINPUT);
+                        if (key >= SDLK_SPACE && key < SDLK_DELETE) flush_text_input();
                         if (!ev.key.repeat || nav == PAD_B || nav >= PAD_UP) r = osk_pad(&osk, nav);
                     }
                 }
                 if (r != OSK_TYPING) osk_hold = 1;
                 if (r == OSK_DONE) {
-                    if (osk_for == OSK_FOR_SETTING) save_cfg(&cfg);
+                    if(osk_for==OSK_FOR_REPLAY_SEARCH){snprintf(rv_search,sizeof rv_search,"%s",rv_search_draft);rv_query();}
+                    else if(osk_for==OSK_FOR_GALLERY_SEARCH){gallery_search(&gallery,cfg.listing,gallery.search_draft);store_gallery(&cfg);save_cfg(&cfg);}
+                    else if(osk_for==OSK_FOR_REPLAY_MARK)rv_mark_save();
+                    else if(osk_for==OSK_FOR_REPLAY_NAME)rv_store_meta(rv_custom_name,-1);
+                    else if (osk_for == OSK_FOR_SETTING) save_cfg(&cfg);
                     else if (osk_for == OSK_FOR_LOBBY) lobby_send_chat();
                     else if (osk_for == OSK_FOR_TEAM_NAME) netc_lobby_rename(lobby_pilot(), lobby_rename_side, lobby_name);
                     else if (osk_for == OSK_FOR_MATCH && chat_line[0]) { netc_chat(&netc, chat_line); chat_line[0] = 0; chat_typing = 0; }
@@ -3109,7 +3510,7 @@ int main(int argc, char **argv)
                     }
                 }
                 if (r == OSK_CANCEL && osk_for == OSK_FOR_MATCH) chat_typing = 0;
-                if (r == OSK_CANCEL && osk_for == OSK_FOR_SERVER_PW) browser.typing_pw = 0;
+                if (r == OSK_CANCEL && osk_for == OSK_FOR_SERVER_PW) {browser.typing_pw = 0;invitation_watch=0;memset(browser.pw,0,sizeof browser.pw);}
                 continue;
             }
             if (screen == SCREEN_MENU && pad == PAD_A) {   /* A on a text row: the on-screen keyboard */
@@ -3135,12 +3536,32 @@ int main(int argc, char **argv)
                 osk_for = OSK_FOR_MATCH;
                 continue;
             }
+            if(screen==SCREEN_LOBBY && lobby_ui.briefing) {
+                if(pad==PAD_A||pad==PAD_B||pad==PAD_BACK||pad==PAD_PAUSE||ev.type==SDL_MOUSEBUTTONDOWN||
+                    (ev.type==SDL_KEYDOWN&&(ev.key.keysym.sym==SDLK_ESCAPE||ev.key.keysym.sym==SDLK_RETURN))) {
+                    lobby_ui.briefing=0;netc_briefing(&netc,0);
+                }
+                if(ev.type==SDL_QUIT)running=0;
+                continue;
+            }
+            if(cloud_maps_active()){
+                int action=cloud_maps_key(ev.type==SDL_KEYDOWN?ev.key.keysym.sym:0,pad);
+                if(action){ed.blocked_nav=0xFF;ed.blocked_buttons=mouse_b;}
+                if(action==1){num_maps=maps_scan(maps,MAPS_MAX);menv.num_maps=num_maps;editor_notice(&ed,"PRIVATE COPY RESTORED - FILE > OPEN TO EDIT");}
+                continue;
+            }
             if (screen == SCREEN_GALLERY && (ev.type == SDL_KEYDOWN || pad != PAD_NONE)) {   /* the gallery */
                 SDL_Scancode sc = ev.type == SDL_KEYDOWN ? ev.key.keysym.scancode
                                 : pad == PAD_UP ? SDL_SCANCODE_UP : pad == PAD_DOWN ? SDL_SCANCODE_DOWN
+                                : pad == PAD_LEFT ? SDL_SCANCODE_LEFT : pad == PAD_RIGHT ? SDL_SCANCODE_RIGHT
+                                : pad == PAD_X ? SDL_SCANCODE_F : pad == PAD_LB ? SDL_SCANCODE_PAGEUP : pad == PAD_RB ? SDL_SCANCODE_PAGEDOWN
+                                : pad == PAD_PAUSE ? SDL_SCANCODE_SLASH
                                 : pad == PAD_A ? SDL_SCANCODE_RETURN : pad == PAD_B || pad == PAD_BACK ? SDL_SCANCODE_ESCAPE
-                                : pad == PAD_ZOOM ? SDL_SCANCODE_R : SDL_SCANCODE_UNKNOWN;   /* (Y: the listing again) */
+                                : pad == PAD_ZOOM ? SDL_SCANCODE_TAB : SDL_SCANCODE_UNKNOWN;   /* upper face: filters */
+                int favorite_id=gallery.sel<gallery.n?gallery.e[gallery.sel].id:0;
                 int gr = gallery_key(&gallery, sc, cfg.listing);
+                if(gr==GAL_SEARCH){osk_open(&osk,gallery.search_draft,sizeof gallery.search_draft,"SEARCH MAPS / AUTHORS",0);osk_for=OSK_FOR_GALLERY_SEARCH;}
+                if(gr==GAL_CHANGED){if(sc==SDL_SCANCODE_F&&favorite_id)cloud_maps_favorite(favorite_id,gallery_favorite(&gallery,favorite_id));store_gallery(&cfg);save_cfg(&cfg);}
                 if (gr == GAL_BACK) { screen = SCREEN_MENU; menu_reset(&menu); menu_show_map_row(&menu); }   /* (back on MAP) */
                 if (gr == GAL_SAVED) {                      /* into the list, and picked */
                     num_maps = maps_scan(maps, MAPS_MAX);
@@ -3151,17 +3572,48 @@ int main(int argc, char **argv)
                 continue;
             }
 
+            if(social_ui.panel.open) {
+                int nav=pad;if(ev.type==SDL_KEYDOWN)nav=lobby_keypad(0,&ev.key);
+                if(ev.type==SDL_MOUSEBUTTONDOWN&&ev.button.button==SDL_BUTTON_LEFT){int row=(ev.button.y-36)/22;if(ev.button.y>=36&&row<7){social_ui.panel.row=row;nav=row==0||row==2?(ev.button.x<LOGICAL_W/2?PAD_LEFT:PAD_RIGHT):PAD_A;}}
+                int input=nav==PAD_UP?AP_UP:nav==PAD_DOWN?AP_DOWN:nav==PAD_LEFT?AP_LEFT:nav==PAD_RIGHT?AP_RIGHT:nav==PAD_A?AP_ACCEPT:nav==PAD_B||nav==PAD_BACK?AP_BACK:0;
+                int rc=social_ui_input(&social_ui,input);
+                if(rc==2){osk_open(&osk,social_ui.panel.username,sizeof social_ui.panel.username,"CLOUD USERNAME",0);osk_for=OSK_FOR_SOCIAL;}
+                if(rc==3){
+                    CloudInvite *v=&social_ui.join;browser_async_cancel(&browser);memset(&browser,0,sizeof browser);
+                    browser.n=browser.shown=1;browser.visible[0]=0;browser.sel=0;browser.e[0].port=v->port;browser.e[0].password=v->password;
+                    snprintf(browser.e[0].host,sizeof browser.e[0].host,"%s",v->host);snprintf(browser.e[0].name,sizeof browser.e[0].name,"%.*s",(int)sizeof browser.e[0].name-1,v->name);
+                    invitation_watch=!strcmp(v->kind,"watch");screen=SCREEN_BROWSER;frame_drawn=0;browser_due=0;
+                    if(v->password){browser.typing_pw=1;osk_open(&osk,browser.pw,sizeof browser.pw,"SERVER PASSWORD",1);osk_for=OSK_FOR_SERVER_PW;}
+                    else pending_browser_join=1;
+                }
+                if(ev.type==SDL_QUIT)running=0;
+                continue;
+            }
+            if(screen==SCREEN_BROWSER&&!browser.typing_pw&&((ev.type==SDL_KEYDOWN&&ev.key.keysym.sym==SDLK_F4)||pad==PAD_ZOOM)){
+                if(signin_count()>0&&cloud_has_account(signin_key(0))){char endpoint[96]="";if(browser.sel<browser.n)snprintf(endpoint,sizeof endpoint,"%s:%d",browser.e[browser.sel].host,browser.e[browser.sel].port);social_ui_open(&social_ui,signin_key(0),endpoint);if(browser.sel<browser.n)snprintf(social_ui.panel.server_label,sizeof social_ui.panel.server_label,"%s",browser.e[browser.sel].name);}else snprintf(browser.status,sizeof browser.status,"SIGN IN WITH A CLOUD PROFILE FIRST");continue;
+            }
+            if(screen==SCREEN_LOBBY && lobby_ui.admin.open) {
+                int nav=pad;if(ev.type==SDL_KEYDOWN)nav=lobby_keypad(lobby_ui.seat,&ev.key);
+                if(ev.type==SDL_MOUSEBUTTONDOWN && ev.button.button==SDL_BUTTON_LEFT) {int row=(ev.button.y-37)/22;if(ev.button.y>=37&&row<6){lobby_ui.admin.row=row;nav=row>0&&row<4?(ev.button.x<LOGICAL_W/2?PAD_LEFT:PAD_RIGHT):PAD_A;}}
+                int input=nav==PAD_UP?AP_UP:nav==PAD_DOWN?AP_DOWN:nav==PAD_LEFT?AP_LEFT:nav==PAD_RIGHT?AP_RIGHT:nav==PAD_A?AP_ACCEPT:nav==PAD_B||nav==PAD_BACK?AP_BACK:0;
+                char command[NET_CHAT];int result=admin_panel_input(&lobby_ui.admin,lobby_pilot(),input,command);
+                if(result==1)netc_chat(lobby_pilot(),command);
+                if(result==2){osk_open(&osk,lobby_ui.admin.target,sizeof lobby_ui.admin.target,"PLAYER USERNAME",0);osk_for=OSK_FOR_ADMIN;}
+                if(ev.type==SDL_QUIT)running=0;
+                continue;
+            }
             if (screen == SCREEN_LOBBY && lobby_ui.diagnostics) {
                 int nav = pad;
                 if (ev.type == SDL_KEYDOWN) nav = lobby_keypad(0, &ev.key);
-                if (nav == PAD_LEFT || nav == PAD_RIGHT) lobby_ui.diagnostic_button ^= 1;
+                if (nav == PAD_LEFT || nav == PAD_RIGHT) lobby_ui.diagnostic_button=(lobby_ui.diagnostic_button+3+(nav==PAD_LEFT?-1:1))%3;
                 if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT && ev.button.y >= LOGICAL_H - 29) {
-                    lobby_ui.diagnostic_button = ev.button.x >= LOGICAL_W / 2;
+                    lobby_ui.diagnostic_button=ev.button.x*3/LOGICAL_W;if(lobby_ui.diagnostic_button>2)lobby_ui.diagnostic_button=2;
                     nav = PAD_A;
                 }
                 if (nav == PAD_B || nav == PAD_BACK) lobby_ui.diagnostics = 0;
                 if (nav == PAD_A) {
-                    if (lobby_ui.diagnostic_button) lobby_ui.diagnostics = 0;
+                    if(lobby_ui.diagnostic_button==1){NetClient *pilot=lobby_pilot();if(cloud_has_account(pilot->key)){char id[33];cloud_hex(pilot->server_id,16,id);social_ui_open(&social_ui,pilot->key,id);snprintf(social_ui.panel.server_label,sizeof social_ui.panel.server_label,"%s",pilot->server_name);lobby_ui.diagnostics=0;}else snprintf(lobby_ui.diagnostic_saved,sizeof lobby_ui.diagnostic_saved,"CLOUD SIGN-IN REQUIRED");}
+                    else if (lobby_ui.diagnostic_button==2) lobby_ui.diagnostics = 0;
                     else {
                         char path[1200]; char *pref = ofp_pref_path();
                         snprintf(path, sizeof path, "%snetwork-report.txt", pref ? pref : "");
@@ -3194,10 +3646,13 @@ int main(int argc, char **argv)
                     int action = lobby_ui.action == LB_CHAT ? LB_KEYBOARD : lobby_ui.action;
                     if (lobby_activate(player, action)) { screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_NET; }
                 } else if (pad == PAD_B && lobby_ui.action) lobby_ui.action = LB_NONE;
-                else if (pad == PAD_PAUSE && netc_lobby_can_start(player)) netc_chat(player, "/start");
+                else if (pad == PAD_PAUSE && play_controller_ready(signin_count()) && netc_lobby_can_start(player)) netc_chat(player, "/start");
                 else if (pad == PAD_A || (pad == PAD_PAUSE && netc.server_state != SRV_RUNNING)) {
-                    if (player->state == NC_LOBBY) netc_ready(player, !player->ready, player->want_cls);
-                } else if (pad == PAD_X) netc_lobby_tank_step(player, 1);
+                    if (player->state == NC_LOBBY && play_controller_ready(signin_count())) netc_ready(player, !player->ready, player->want_cls);
+                } else if (pad == PAD_X) {
+                    netc_lobby_tank_step(player, 1);
+                    lobby_ui.stats_until = SDL_GetTicks() + 3000;
+                }
                 else if (pad >= PAD_UP) lobby_move(player, pad);
                 else if (pad == PAD_ZOOM && netc.nballot) {   /* Y: my vote, to the next map on the ballot */
                     int bi, cur = -1;
@@ -3255,7 +3710,7 @@ int main(int argc, char **argv)
                     else if (ev.key.keysym.sym == SDLK_F11) set_fullscreen(win, ren, &cfg, !cfg.fullscreen);
                     else {                                  /* who are you? (then the menu) */
                         int dev = input_device_of_event(&ev);
-                        screen = SCREEN_MENU; menu_reset(&menu); fx_reset(); menu_quiet_since = SDL_GetTicks() | 1;
+                        screen = SCREEN_MENU; menu_reset(&menu); fx_reset(); objective_reset(&objective_feed); menu_quiet_since = SDL_GetTicks() | 1;
                         if (signin_count() == 0) {
                             int enter = ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_KP_ENTER;
                             signin_open(enter || dev < 0 ? DEV_KEYS1 : dev);
@@ -3264,7 +3719,7 @@ int main(int argc, char **argv)
                     }
                 } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONDOWN) {
                     int dev = input_device_of_event(&ev);
-                    screen = SCREEN_MENU; menu_reset(&menu); fx_reset(); menu_quiet_since = SDL_GetTicks() | 1;
+                    screen = SCREEN_MENU; menu_reset(&menu); fx_reset(); objective_reset(&objective_feed); menu_quiet_since = SDL_GetTicks() | 1;
                     if (signin_count() == 0) { signin_open(dev >= 0 ? dev : DEV_KEYS1); from_title = 1; }
                 }
                 continue;
@@ -3278,7 +3733,7 @@ int main(int argc, char **argv)
                 if (ev.type == SDL_KEYDOWN) {
                     SDL_Keycode k = ev.key.keysym.sym;
                     if (k == SDLK_F11) set_fullscreen(win, ren, &cfg, !cfg.fullscreen);
-                    else if (!ev.key.repeat || k == SDLK_q || k == SDLK_e || (ed.details && k == SDLK_BACKSPACE)) ed_key = (int)k;
+                    else if (!ev.key.repeat || k == SDLK_q || k == SDLK_e || ((ed.details || ed.palette) && k == SDLK_BACKSPACE)) ed_key = (int)k;
                 }
                 if (pad == PAD_BACK) ed_key = SDLK_ESCAPE;
                 if (pad == PAD_PAUSE) ed_key = ED_KEY_MENU;      /* (START: the map's menu) */
@@ -3417,20 +3872,67 @@ int main(int argc, char **argv)
             if (replay_view && screen == SCREEN_PLAY && (ev.type == SDL_KEYDOWN || pad != PAD_NONE ||
                                                          ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEMOTION)) {   /* watching a replay */
                 SDL_Keycode k = ev.type == SDL_KEYDOWN ? ev.key.keysym.sym : 0;
+                if (rv_marks_open) {
+                    if (k == SDLK_ESCAPE || pad == PAD_BACK || pad == PAD_B) {
+                        rv_marks_open = 0;
+                        continue;
+                    }
+                    if (k == SDLK_UP || pad == PAD_UP) {
+                        if (rv_mark_sel > 0)
+                            rv_mark_sel--;
+                    }
+                    if (k == SDLK_DOWN || pad == PAD_DOWN) {
+                        if (rv_mark_sel < (int)rv_meta.marks)
+                            rv_mark_sel++;
+                    }
+                    if (k == SDLK_RETURN || pad == PAD_A) {
+                        if (!rv_mark_sel) {
+                            char label[49];
+                            snprintf(label, sizeof label, "MOMENT %u:%02u", (unsigned)(rv_tick / TICK_RATE / 60),
+                                     (unsigned)(rv_tick / TICK_RATE % 60));
+                            rv_mark_edit(rv_tick, label);
+                        } else {
+                            rv_seek(rv_meta.mark[rv_mark_sel - 1].tick);
+                            rv_marks_open = 0;
+                        }
+                    }
+                    if ((k == SDLK_DELETE || pad == PAD_X) && rv_mark_sel) {
+                        ReplayMeta candidate = rv_meta;
+                        replay_mark_remove(&candidate, (unsigned)(rv_mark_sel - 1));
+                        if (!replay_meta_write(rv_source, &candidate)) {
+                            rv_meta = candidate;
+                            if (rv_mark_sel > (int)rv_meta.marks)
+                                rv_mark_sel = (int)rv_meta.marks;
+                        }
+                    }
+                    if ((k == SDLK_n || pad == PAD_ZOOM) && rv_mark_sel)
+                        rv_mark_edit(rv_meta.mark[rv_mark_sel - 1].tick, rv_meta.mark[rv_mark_sel - 1].label);
+                    continue;
+                }
+                if (k == SDLK_m || pad == PAD_UPDATE) {
+                    rv_marks_open = 1;
+                    rv_speed = 0;
+                    rv_seeking = 0;
+                    rv_seek_resume = 0;
+                    continue;
+                }
                 static const int speeds[] = { 1, 2, 4, 8, 16 };
                 int si = 0;
                 while (si < 4 && speeds[si] < rv_speed) si++;
                 if (k == SDLK_ESCAPE || pad == PAD_BACK) {
-                    replay_view = 0;
+                    replay_view = 0; rv_indexing = rv_seeking = 0; replay_events_free(&rv_events);
                     over_frames = 0;
                     audio_quiet();
-                    screen = SCREEN_REPLAYS;
-                } else if (k == SDLK_SPACE || k == SDLK_p || pad == PAD_PAUSE) rv_speed = rv_speed ? 0 : 1;
+                    screen = report_replay_lobby ? SCREEN_LOBBY : SCREEN_REPLAYS;
+                    report_replay_lobby = 0;
+                } else if (rv_indexing && (k == SDLK_SPACE || pad == PAD_A || pad == PAD_PAUSE)) rv_index_skip();
+                else if (k == SDLK_SPACE || k == SDLK_p || pad == PAD_PAUSE) { if (rv_seeking) rv_seek_resume = !rv_seek_resume; else rv_speed = rv_speed ? 0 : 1; }
                 else if (k == SDLK_UP) rv_speed = speeds[rv_speed ? (si < 4 ? si + 1 : 4) : 0];
                 else if (k == SDLK_DOWN) rv_speed = rv_speed ? speeds[si > 0 ? si - 1 : 0] : 1;
                 else if (spec_keys(k, rv_tank)) {}                       /* F free camera, O the whole map */
-                else if (k == SDLK_TAB || pad == PAD_RB) { rv_tank++; spec_free = 0; spec_director = 0; }    /* the next tank (and following it) */
-                else if (pad == PAD_LB) { rv_tank += game.num_tanks ? game.num_tanks - 1 : 0; spec_free = 0; }   /* (a pad: the one before) */
+                else if (k == SDLK_TAB || pad == PAD_A) { rv_tank++; spec_free = 0; spec_director = 0; }    /* the next tank (and following it) */
+                else if (pad == PAD_LB || k == SDLK_LEFTBRACKET) rv_jump_event(-1);
+                else if (pad == PAD_RB || k == SDLK_RIGHTBRACKET) rv_jump_event(1);
                 else if (pad == PAD_X) spec_keys(SDLK_f, rv_tank);       /* (a pad: X the free camera, Y the whole map) */
                 else if (pad == PAD_ZOOM) spec_keys(SDLK_o, rv_tank);
                 else if (pad == PAD_UP) rv_speed = speeds[rv_speed ? (si < 4 ? si + 1 : 4) : 0];
@@ -3464,6 +3966,35 @@ int main(int argc, char **argv)
                 if ((ev.type == SDL_KEYDOWN || pad != PAD_NONE) && !menu_owner_ok(&ev)) continue;
                 if (ev.type == SDL_KEYDOWN) nav = lobby_keypad(0, &ev.key);
                 if (key == SDLK_SPACE) nav = PAD_A;
+                if((key==SDLK_g||nav==PAD_PAUSE)&&!rv_awards){rv_filters=!rv_filters;continue;}
+                if(rv_filters){
+                    if(ev.type==SDL_MOUSEBUTTONDOWN&&ev.button.button==SDL_BUTTON_LEFT&&ev.button.x>=18&&ev.button.x<LOGICAL_W-18&&ev.button.y>=194&&ev.button.y<205)nav=PAD_B;
+                    if(ev.type==SDL_MOUSEBUTTONDOWN&&ev.button.button==SDL_BUTTON_LEFT&&ev.button.x>=18&&ev.button.x<LOGICAL_W-18&&ev.button.y>=75&&ev.button.y<160){rv_filter_row=(ev.button.y-75)/17;nav=PAD_A;}
+                    if(nav==PAD_B||nav==PAD_BACK){rv_filters=0;continue;}
+                    if(nav==PAD_UP)rv_filter_row=(rv_filter_row+4)%5;
+                    if(nav==PAD_DOWN)rv_filter_row=(rv_filter_row+1)%5;
+                    if(nav==PAD_LEFT||nav==PAD_RIGHT||nav==PAD_A){
+                        int direction=nav==PAD_LEFT?-1:1;
+                        if(rv_filter_row==0){snprintf(rv_search_draft,sizeof rv_search_draft,"%s",rv_search);osk_open(&osk,rv_search_draft,sizeof rv_search_draft,"SEARCH REPLAYS",0);osk_for=OSK_FOR_REPLAY_SEARCH;}
+                        else if(rv_filter_row==1){rv_favorites=!rv_favorites;rv_query();}
+                        else if(rv_filter_row==2||rv_filter_row==3)rv_cycle_filter(rv_filter_row==3,direction);
+                        else{rv_search[0]=rv_map_filter[0]=rv_mode_filter[0]=0;rv_favorites=0;rv_query();}
+                    }
+                    continue;
+                }
+                if(!rv_awards && (key==SDLK_PAGEUP||key==SDLK_PAGEDOWN||nav==PAD_LB||nav==PAD_RB)) {
+                    int next=rv_page+((key==SDLK_PAGEUP||nav==PAD_LB)?-1:1);
+                    if(next>=0 && next*REPLAY_LIBRARY_MAX<rv_library.total){rv_page=next;rv_scan();}
+                    continue;
+                }
+                if(!rv_awards && ev.type==SDL_MOUSEBUTTONDOWN && ev.button.button==SDL_BUTTON_LEFT && ev.button.y>=51&&ev.button.y<67&&ev.button.x>=270) {
+                    int next=rv_page+(ev.button.x<320?-1:1);
+                    if(next>=0&&next*REPLAY_LIBRARY_MAX<rv_library.total){rv_page=next;rv_scan();}continue;
+                }
+                if(key==SDLK_r){rv_scan();continue;}
+                if((nav==PAD_B||nav==PAD_BACK)&&rv_library.loading){replay_library_cancel(&rv_library);continue;}
+                if(!rv_awards&&rv_count&&key==SDLK_n&&!ev.key.repeat){rv_rename();continue;}
+                if(!rv_awards&&rv_count&&key==SDLK_f&&!ev.key.repeat){rv_store_meta(NULL,!rv_files[rv_sel].favorite);continue;}
                 if (key == SDLK_TAB || nav == PAD_X) {
                     rv_awards = !rv_awards;
                     rv_focus = rv_awards ? RV_WATCH : RV_LIST;
@@ -3481,7 +4012,7 @@ int main(int argc, char **argv)
                     else if (rv_focus == RV_LIST) rv_focus = RV_WATCH;
                 } else if (nav == PAD_LEFT || nav == PAD_RIGHT) {
                     if (rv_focus == RV_LIST) rv_focus = RV_WATCH;
-                    else rv_focus = RV_WATCH + (rv_focus - RV_WATCH + (nav == PAD_RIGHT ? 1 : 2)) % 3;
+                    else rv_focus = RV_WATCH + (rv_focus - RV_WATCH + (nav == PAD_RIGHT ? 1 : 5)) % 6;
                 } else if (nav == PAD_A) activate = 1;
                 else if (ev.type == SDL_MOUSEWHEEL && !rv_awards && rv_count) {
                     rv_sel -= ev.wheel.y;
@@ -3493,13 +4024,16 @@ int main(int argc, char **argv)
                     if (!rv_awards && x >= 18 && x < LOGICAL_W - 18 && y >= 73 && y < 73 + RV_VISIBLE * 11) {
                         int row = rv_top + (y - 73) / 11;
                         if (row < rv_count) { rv_sel = row; rv_focus = RV_LIST; activate = ev.button.clicks >= 2; }
-                    } else if (x >= 18 && x < 366 && y >= 194 && y < 205 && (x - 18) % 120 < 108) {
-                        rv_focus = RV_WATCH + (x - 18) / 120;
+                    } else if (x >= 10 && x < 380 && y >= 194 && y < 205 && (x - 10) % 61 < 59) {
+                        rv_focus = RV_WATCH + (x - 10) / 61;
                         activate = 1;
                     }
                 }
                 if (activate) {
                     if (rv_focus == RV_BACK) { screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_TOOLS; menu.row = 1; }
+                    else if(rv_focus==RV_NAME&&!rv_awards)rv_rename();
+                    else if(rv_focus==RV_FAVORITE&&!rv_awards&&rv_count)rv_store_meta(NULL,!rv_files[rv_sel].favorite);
+                    else if (rv_focus == RV_FILTERS) rv_filters=1;
                     else if (rv_focus == RV_AWARDS) { rv_awards = 1; if (!ach_loaded) ach_load(); }
                     else if (rv_awards) { rv_awards = 0; rv_focus = RV_LIST; }
                     else if (rv_count) {
@@ -3523,7 +4057,7 @@ int main(int argc, char **argv)
                 (ev.key.keysym.sym == SDLK_t || ev.key.keysym.sym == SDLK_RETURN) && over_frames <= REPORT_DELAY) {
                 chat_typing = 1;                            /* T (or Enter): say something */
                 chat_line[0] = 0;
-                SDL_FlushEvent(SDL_TEXTINPUT);
+                flush_text_input();
                 continue;
             }
             if (net_on && screen == SCREEN_PLAY && netc.slot == 255 &&
@@ -3536,24 +4070,19 @@ int main(int argc, char **argv)
             if (net_on && screen == SCREEN_PLAY && netc.slot == 255 && ev.type == SDL_KEYDOWN &&
                 spec_keys(ev.key.keysym.sym, spec_view % (game.num_tanks ? game.num_tanks : 1))) continue;   /* F, O */
             if (net_on && screen == SCREEN_PLAY) {         /* a network match: ESC leaves, after the report: the lobby */
-                int out = pad == PAD_BACK, report = over_frames > REPORT_DELAY, back = 0;
-                if (ev.type == SDL_KEYDOWN && !ev.key.repeat && netc.slot == 255 && ev.key.keysym.sym == SDLK_ESCAPE) {
-                    screen = return_to_lobby();
-                    continue;
+                int report = over_frames > REPORT_DELAY;
+                int act = report ? report_action(&ev, pad) : 0;
+                int out = pad == PAD_BACK || (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.sym == SDLK_ESCAPE);
+                if (act == 2) {
+                    if (report_watch_replay() == 0) {
+                        return_to_lobby();
+                        report_replay_lobby = 1;
+                        over_frames = 0; acc = 0.0;
+                    }
+                } else if (act || out) {
+                    if (act == 1) netc_rematch(&netc, 1);
+                    pmenu = paused = 0; screen = return_to_lobby();
                 }
-                if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
-                    SDL_Keycode k = ev.key.keysym.sym;
-                    out |= k == SDLK_ESCAPE && !report;
-                    if (report && (k == SDLK_LEFT || k == SDLK_RIGHT)) report_sel = !report_sel;   /* REMATCH, LOBBY */
-                    if (report && (k == SDLK_RETURN || k == SDLK_SPACE) && report_sel == 0) netc_rematch(&netc, 1);
-                    back = report && (k == SDLK_RETURN || k == SDLK_ESCAPE || k == SDLK_SPACE || k == SDLK_F1);
-                    if (k == SDLK_F11) set_fullscreen(win, ren, &cfg, !cfg.fullscreen);
-                }
-                if (report && (pad == PAD_LEFT || pad == PAD_RIGHT)) report_sel = !report_sel;
-                if (report && pad == PAD_A) { if (report_sel == 0) netc_rematch(&netc, 1); back = 1; }
-                if (report && pad == PAD_B) back = 1;
-                if (report && pad == PAD_PAUSE) back = 1;
-                if (back || out) { pmenu = paused = 0; screen = return_to_lobby(); }
                 continue;
             }
             if (screen == SCREEN_LOBBY) {                  /* chat, get ready, pick a tank */
@@ -3599,7 +4128,7 @@ int main(int argc, char **argv)
                         int seat = pilot == &netc ? 0 : lobby_ui.seat;
                         int nav = lobby_keypad(seat, &ev.key);
                         if (nav == PAD_A) {
-                            SDL_FlushEvent(SDL_TEXTINPUT);
+                            flush_text_input();
                             if (lobby_activate(pilot, lobby_ui.action ? lobby_ui.action : LB_READY)) { screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_NET; }
                         } else if (nav >= PAD_UP) lobby_move(pilot, nav);
                         else if (k == SDLK_F1 && pilot->state == NC_LOBBY)
@@ -3620,6 +4149,7 @@ int main(int argc, char **argv)
                         else if (k == SDLK_F7 && netc_lobby_can_start(pilot)) netc_chat(pilot, "/start");
                         else if (k == SDLK_F4 && pilot->state == NC_LOBBY && netc_lobby_teams(pilot))
                             netc_side(pilot, (pilot->side + 1) % 3);
+                        else if (k == SDLK_F8) lobby_activate(pilot,LB_BRIEF);
                         else if (k == SDLK_F6) lobby_ui.show_scores ^= 1;
                         else if (k == SDLK_F2 && netc.server_state == SRV_RUNNING) netc_watch(&netc, 1);   /* watch */
                         else if (k == SDLK_F5) lobby_join_match();
@@ -3633,12 +4163,17 @@ int main(int argc, char **argv)
             }
             if (screen == SCREEN_BROWSER) {                /* the server list */
                 int r = BR_NOTHING;
+                if(replay_fetch_busy()&&((ev.type==SDL_KEYDOWN&&ev.key.keysym.sym==SDLK_ESCAPE)||pad==PAD_B||pad==PAD_BACK)){
+                    replay_fetch_cancel();snprintf(browser.status,sizeof browser.status,"REPLAY DOWNLOAD CANCELLED");continue;
+                }
                 if (ev.type == SDL_TEXTINPUT) r = browser_input(&browser, 0, 0, ev.text.text);
                 else if (ev.type == SDL_KEYDOWN) {
                     int sc = ev.key.keysym.scancode;
-                    InputBits nb = (InputBits)(sc == SDL_SCANCODE_UP ? IN_UP : sc == SDL_SCANCODE_DOWN ? IN_DOWN : 0);
+                    InputBits nb = (InputBits)(sc == SDL_SCANCODE_UP ? IN_UP : sc == SDL_SCANCODE_DOWN ? IN_DOWN : sc == SDL_SCANCODE_LEFT ? IN_LEFT : sc == SDL_SCANCODE_RIGHT ? IN_RIGHT : 0);
                     r = browser_input(&browser, nb, sc, NULL);
-                } else if (pad == PAD_X || pad == PAD_ZOOM || pad == PAD_B || pad == PAD_BACK || pad == PAD_LB)   /* a pad: favourite,
+                } else if (pad == PAD_PAUSE) r=browser_input(&browser,0,SDL_SCANCODE_G,NULL);
+                else if(browser.filters_open&&(pad==PAD_LEFT||pad==PAD_RIGHT))r=browser_input(&browser,pad==PAD_LEFT?IN_LEFT:IN_RIGHT,0,NULL);
+                else if (pad == PAD_X || pad == PAD_ZOOM || pad == PAD_B || pad == PAD_BACK || pad == PAD_LB)   /* a pad: favourite,
                                                                                      refresh, back, LB its last match */
                     r = browser_input(&browser, 0, pad == PAD_X ? SDL_SCANCODE_F : pad == PAD_ZOOM ? SDL_SCANCODE_R
                                                    : pad == PAD_LB ? SDL_SCANCODE_L : SDL_SCANCODE_ESCAPE, NULL);
@@ -3650,6 +4185,7 @@ int main(int argc, char **argv)
                     if (browser.mine_sel >= browser.nmine && browser.mine_sel > 0) browser.mine_sel--;
                     r = BR_NOTHING;
                 }
+                if (browser_store_preferences(&browser, &cfg)) save_cfg(&cfg);
                 if (r == BR_JOIN_MINE && browser.mine_sel < browser.nmine) {   /* MY SERVERS: there, as DIRECT CONNECT */
                     snprintf(cfg.server, sizeof cfg.server, "%s", browser.mine[browser.mine_sel]);
                     snprintf(cfg.server_password, sizeof cfg.server_password, "%s", browser.mine_pw[browser.mine_sel]);
@@ -3657,21 +4193,14 @@ int main(int argc, char **argv)
                     screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_NET; menu_r = MENU_JOIN;
                     r = BR_NOTHING;
                 }
-                if (pad == PAD_BACK) r = BR_BACK;
-                if (r == BR_BACK) { screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_NET; }
-                if (r == BR_REFRESH) { browser.fetched = 0; browser.n = 0; browser_due = 1; frame_drawn = 0; }
-                if (r == BR_WATCH && browser.sel < browser.n) {   /* L: its last match, watched */
-                    char got[1300];
-                    snprintf(browser.status, sizeof browser.status, "fetching its last match...");
-                    if (fetch_server_replay(cfg.listing, &browser.e[browser.sel], got, sizeof got) != 0)
-                        snprintf(browser.status, sizeof browser.status, "%.120s", got);
-                    else if (rv_open(got) == 0) {
-                        humans = 1;
-                        apply_world_rules(&styles[rv_style]);
-                        over_frames = 0;
-                        screen = SCREEN_PLAY;
-                    } else snprintf(browser.status, sizeof browser.status, "THAT ISN'T A REPLAY THIS GAME CAN READ");
-                    r = BR_NOTHING;
+                if (pad == PAD_BACK && !browser.filters_open && r!=BR_NOTHING) r = BR_BACK;
+                if (r == BR_BACK) { invitation_watch=0;browser_async_cancel(&browser); screen = SCREEN_MENU; menu_reset(&menu); menu.page = PAGE_NET; }
+                if (r == BR_REFRESH) { replay_fetch_cancel(); browser.fetched = 0; browser.n = 0; browser_due = 1; frame_drawn = 0; }
+                if (r == BR_WATCH && browser.sel < browser.n) {
+                    char dir[1100];rv_dir(dir,sizeof dir);mkdir(dir,0700);
+                    if(replay_fetch_start(cfg.listing,browser.e[browser.sel].host,browser.e[browser.sel].port,dir))
+                        snprintf(browser.status,sizeof browser.status,"CANNOT START REPLAY DOWNLOAD");
+                    r=BR_NOTHING;
                 }
                 if (r == BR_FAVOURITE && browser.sel < browser.n) {   /* F: a favourite, or not any more */
                     char key[72];
@@ -3689,6 +4218,7 @@ int main(int argc, char **argv)
                         snprintf(here, sizeof here, "%.50s:%d", browser.e[k].host, browser.e[k].port);
                         if (!strcmp(here, key)) { browser.sel = k; break; }
                     }
+                    browser_view(&browser);
                 }
                 if (r == BR_JOIN && browser.sel < browser.n) {
                     const BrowserEntry *e = &browser.e[browser.sel];
@@ -3701,45 +4231,24 @@ int main(int argc, char **argv)
                 }
                 continue;
             }
-            {   /* the report: again (F1, A), the tanks (F2, X), the menu (F3, B); a pad's or the keys' */
-                int report = screen == SCREEN_PLAY && over_frames > REPORT_DELAY && !net_on && !replay_view, act = 0;
-                if (report && ev.type == SDL_KEYDOWN && !ev.key.repeat) {   /* the buttons: left/right, FIRE; F1..F3 too */
-                    SDL_Keycode k = ev.key.keysym.sym;
-                    if (k == SDLK_LEFT || k == SDLK_a) report_sel = (report_sel + 2) % 3;
-                    if (k == SDLK_RIGHT || k == SDLK_d) report_sel = (report_sel + 1) % 3;
-                    act = k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE || k == SDLK_LCTRL || k == SDLK_RCTRL ? report_sel + 1
-                        : k == SDLK_F1 ? 1 : k == SDLK_F2 ? 2 : k == SDLK_F3 ? 3 : 0;
+            {
+                int report = screen == SCREEN_PLAY && over_frames > REPORT_DELAY && !net_on && !replay_view;
+                int act = report ? report_action(&ev, pad) : 0;
+                if (act == 1) {
+                    end_recording(); report_notice[0] = 0;
+                    if (daily) start_daily();
+                    else start_game(seed, sel.choices, play_mode, styles[sel.style].biome);
+                    over_frames = 0; acc = 0.0; report_sel = 0; continue;
                 }
-                if (report && pad) {                         /* a pad: the d-pad or stick chooses, A presses, B: the menu */
-                    if (pad == PAD_LEFT) report_sel = (report_sel + 2) % 3;
-                    if (pad == PAD_RIGHT) report_sel = (report_sel + 1) % 3;
-                    act = pad == PAD_A ? report_sel + 1 : pad == PAD_X ? 2 : pad == PAD_B || pad == PAD_BACK ? 3 : 0;
-                }
-                if (act) report_sel = 0;
-                if (act == 1) {                                  /* the same again */
-                    if (daily) start_daily();                   /* (today's challenge: today's again) */
-                    else start_game(seed, sel.choices, play_mode, styles[sel.style].biome);   /* same map again */
-                    over_frames = 0;
-                    acc = 0.0;
+                if (act == 2) {
+                    if (report_watch_replay() == 0) { over_frames = 0; acc = 0.0; humans = 1; }
                     continue;
                 }
-                if (act == 2) {                                  /* repick tanks (and sides) */
-                    if (custom_teams) {
-                        int q;
-                        screen = SCREEN_TEAMS;
-                        for (q = 0; q < teams.humans; q++) { teams.ready[q] = 0; teams.prev[q] = 0xFF; }
-                    } else {
-                        screen = SCREEN_SELECT;
-                        select_reset(&sel, game.tanks[0].cls, sel.style, num_styles);
-                    }
-                    continue;
+                if (act == 3) {
+                    screen = SCREEN_MENU; menu_reset(&menu);
+                    report_sel = 0; report_notice[0] = 0; continue;
                 }
-                if (act == 3) {                                  /* back to the menu: LOCAL GAME */
-                    screen = SCREEN_MENU;
-                    menu_reset(&menu);
-                    if (!training && !daily) menu_show_local(&menu);
-                    continue;
-                }
+                if (report) continue;
             }
             if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
                 SDL_Keycode k = ev.key.keysym.sym;
@@ -3784,7 +4293,7 @@ int main(int argc, char **argv)
             if (smoke) { in = ins[0] = (frame == 10 || frame == 20) ? IN_RIGHT : 0; ins[1] = frame == 15 ? IN_LEFT : 0; }
             go = sel.mode == MODE_SOLO ? select_update(&sel, in, confirm || (smoke && frame == 40))
                                        : select_update_n(&sel, ins, confirm || (smoke && frame == 40));
-            if (go) {
+            if (go && play_controller_ready(np)) {
                 if (shot_select) save_shot(ren, shot_select);
                 if (!fixed_seed && !play_map[0] && !smoke)          /* the random map you saw in the menu */
                     seed = preview_seed;
@@ -3840,7 +4349,7 @@ int main(int argc, char **argv)
             }
             else if (!signin_busy()) tr = teams_frame(&teams);
             if (tr == TEAMS_BACK) { screen = SCREEN_MENU; menu_reset(&menu); menu_show_local(&menu); }
-            if (tr == TEAMS_START) {
+            if (tr == TEAMS_START && play_controller_ready(teams.humans)) {
                 int m, mode = MODE_SOLO;
                 cfg.bots_side[0] = teams.bots[0] + teams.bots[1];   /* (the AI bots: as many next time) */
                 cfg.ai_level = ai_level = teams.bot_level;           /* (and as good: the team screen's LEVEL) */
@@ -3967,7 +4476,7 @@ int main(int argc, char **argv)
                 }
                 match_start(&game, &netc.ms, netc.map_len ? netc.map : NULL);
                 net_next = 0;
-                fx_reset();
+                fx_reset(); objective_reset(&objective_feed);
             }
             if (game_finished() && over_frames <= REPORT_DELAY) {
                 if (over_frames == 0 && !smoke) {
@@ -4006,6 +4515,17 @@ int main(int argc, char **argv)
         } else if (replay_view && screen == SCREEN_PLAY) {   /* watching a replay */
             InputBits in[MAX_TANKS];
             double step = tick_s / (rv_speed ? rv_speed : 1);
+            if (rv_indexing || rv_seeking) {
+                Uint32 started = SDL_GetTicks(); unsigned budget = 128;
+                while (budget-- && SDL_GetTicks() - started < 6) {
+                    if (rv_indexing) {
+                        if (replay_events_step(&rv_events, 1) != 0) { rv_index_skip(); break; }
+                    } else if (rv_tick < rv_target) { rv_feed(rv_tick++, in); game_tick(&game, in); }
+                    else { rv_seeking = 0; rv_speed = rv_seek_resume; break; }
+                }
+                acc = 0.0;
+            }
+            if(rv_marks_open)rv_speed=0;
             if (!rv_speed) acc = 0.0;
             while (rv_speed && acc >= step && rv_tick < view_rep.ticks && ticks < MAX_CATCHUP * 16) {
                 rv_feed(rv_tick, in);
@@ -4029,7 +4549,7 @@ int main(int argc, char **argv)
         } else if (screen == SCREEN_PLAY && signin_busy()) {
             signin_frame();
             acc = 0.0;
-        } else if (paused || (screen == SCREEN_PLAY && over_frames > REPORT_DELAY)) {
+        } else if (paused || !play_controller_ready(humans) || (screen == SCREEN_PLAY && over_frames > REPORT_DELAY)) {
             acc = 0.0;                                   /* (paused; or the report's up: the match stands still, as it ended) */
         } else {
             while (acc >= tick_s && ticks < MAX_CATCHUP) {
@@ -4108,13 +4628,22 @@ int main(int argc, char **argv)
         }
 
         {   /* three or four players get a screen twice the size each way */
-            int want = screen == SCREEN_PLAY && ((humans >= 3 && !net_on && !replay_view) ||
+            int want = screen == SCREEN_PLAY && over_frames <= REPORT_DELAY && ((humans >= 3 && !net_on && !replay_view) ||
                                                  (net_on && net_extra >= 2 && netc.slot != 255));   /* (3 or 4 of us here, online) */   /* (split screen here only:
                                                      a network match's or a replay's players aren't all at this machine) */
             if (want != big_screen) {
                 big_screen = want;
                 ui_set_logical(ren, LOGICAL_W * (want ? 2 : 1), LOGICAL_H * (want ? 2 : 1), !want);
             }
+        }
+        {
+            int previous_count=gallery.nfavs,previous_favorites[64];memcpy(previous_favorites,gallery.favs,sizeof previous_favorites);
+            cloud_maps_frame(signin_count()?signin_key(0):NULL,cfg.listing,screen==SCREEN_GALLERY?&gallery:NULL);
+            if(screen==SCREEN_GALLERY&&gallery.favorites_only&&(previous_count!=gallery.nfavs||memcmp(previous_favorites,gallery.favs,sizeof previous_favorites)))gallery_fetch(&gallery,cfg.listing);
+        }
+        if(map_publish_busy()){
+            char message[96];if(screen!=SCREEN_EDITOR)map_publish_cancel();
+            if(map_publish_poll(screen==SCREEN_EDITOR?ed.path:"",signin_count()?signin_key(0):NULL,message))editor_notice(&ed,message);
         }
         ui_set_backdrop(styles[sel.style].backdrop);      /* terrain sets the mood */
         if (screen == SCREEN_MENU && menu.page != PAGE_ABOUT && !smoke && SDL_GetTicks() - idle_since > ATTRACT_AFTER_MS) {
@@ -4171,11 +4700,30 @@ int main(int argc, char **argv)
                            (Rgb){ 250, 196, 64 }, "OPENFP");
             ui_text(ren, (LOGICAL_W - ui_text_width("AN OPEN REMAKE OF THE 1987 CLASSIC", 1)) / 2, 44, 1,
                     (Rgb){ 204, 196, 170 }, "AN OPEN REMAKE OF THE 1987 CLASSIC");
+#ifdef OFP_TVOS
+            {
+                int connected = input_pad_count() > 0;
+                char prompt[32]; snprintf(prompt, sizeof prompt, "PRESS %s", input_select_name(-1));
+                const char *title = connected ? prompt : "GAMEPAD REQUIRED";
+                const char *detail = connected ? "SIGN IN WITH YOUR GAMEPAD" : "CONNECT AN XBOX OR PLAYSTATION CONTROLLER";
+                ui_text_shadow(ren, (LOGICAL_W - ui_text_width(title, 2) - 2) / 2, LOGICAL_H - 53, 2,
+                               connected ? (Rgb){ (Uint8)pulse, (Uint8)(pulse * 3 / 4), 40 } : (Rgb){ 255, 196, 64 }, title);
+                ui_text(ren, (LOGICAL_W - ui_text_width(detail, 1)) / 2, LOGICAL_H - 33, 1, UI_WHITE, detail);
+                detail = "APPLE TV REMOTE IS NOT SUPPORTED";
+                ui_text(ren, (LOGICAL_W - ui_text_width(detail, 1)) / 2, LOGICAL_H - 21, 1, UI_GREY, detail);
+            }
+#else
             ui_text_shadow(ren, (LOGICAL_W - ui_text_width("PRESS FIRE", 2) - 2) / 2, LOGICAL_H - 43, 2,
                            (Rgb){ (Uint8)pulse, (Uint8)(pulse * 3 / 4), 40 }, "PRESS FIRE");
             ui_text(ren, (LOGICAL_W - ui_text_width("ENTER OR CONTROLLER A TO SIGN IN", 1)) / 2, LOGICAL_H - 23, 1,
                     UI_WHITE, "ENTER OR CONTROLLER A TO SIGN IN");
-            ui_text(ren, (LOGICAL_W - ui_text_width("ORIGINAL GAME BY SILENT SOFTWARE, 1987", 1)) / 2, LOGICAL_H - 12, 1,
+#endif
+            ui_text(ren, (LOGICAL_W - ui_text_width("ORIGINAL GAME BY SILENT SOFTWARE, 1987", 1)) / 2,
+#ifdef OFP_TVOS
+                    LOGICAL_H - 9, 1,
+#else
+                    LOGICAL_H - 12, 1,
+#endif
                     (Rgb){ 120, 116, 100 }, "ORIGINAL GAME BY SILENT SOFTWARE, 1987");
         } else if (screen == SCREEN_EDITOR) {
             int r;
@@ -4194,7 +4742,7 @@ int main(int argc, char **argv)
                 }
                 if (step == 40) ed_key = SDLK_F9;
             }
-            {   /* a pad: the triggers step through the tools; the right stick scrolls the map */
+            if(!cloud_maps_active()){   /* a pad: the triggers step through the tools; the right stick scrolls the map */
                 static int lt0, rt0, scroll_t;
                 int rx, ry, lt, rt;
                 input_pads_extra(&rx, &ry, &lt, &rt);
@@ -4208,7 +4756,7 @@ int main(int argc, char **argv)
                     scroll_t = 0;
                 }
             }
-            r = editor_update(&ed, ed_nav, ed_key, mouse_x, mouse_y, mouse_b, wheel);   /* (a pad's: the menus' way) */
+            r = cloud_maps_active()?ED_NOTHING:editor_update(&ed, ed_nav, ed_key, mouse_x, mouse_y, mouse_b, wheel);   /* (a pad's: the menus' way) */
             ed_key = 0; wheel = 0;
             if (r == ED_SAVED) {                           /* saved: it's on the list now */
                 num_maps = maps_scan(maps, MAPS_MAX);
@@ -4220,16 +4768,9 @@ int main(int argc, char **argv)
             if (r == ED_PLAY || r == ED_PLAY_HERE) {
                 MatchSetup setup = {0};
                 const char *text = editor_test_map(&ed);
-                int k;
-                setup.seed = ed.seed;
-                setup.versus = 1;
-                setup.players = 2;
-                setup.cls[0] = setup.cls[1] = TANK_MEDIUM;
-                setup.team[1] = TEAM_ENEMY;
+                int k, ready = text && editor_test_setup(&ed, text, &setup) == 0;   /* (TEST & VALIDATE's choices) */
                 setup.steer[0] = signin_count() ? signin_steer(0) : steer_mode;
-                setup.bot[1] = AI_NORMAL;
-                if (ed.g->map.arena) setup.extras = EXTRA_ANNIHILATION;
-                if (text && match_start(&game, &setup, text) == 0) {
+                if (ready && match_start(&game, &setup, text) == 0) {
                     editor_old_style = cur_style;
                     for (k = 0; k < num_styles; k++) if (styles[k].biome == game.biome) { cur_style = k; break; }
                     apply_world_rules(&styles[cur_style]);
@@ -4256,23 +4797,16 @@ int main(int argc, char **argv)
                     frame = over_frames = 0;
                     paused = pmenu = 0;
                     acc = 0.0;
-                    fx_reset();
+                    fx_reset(); objective_reset(&objective_feed);
                     audio_reset();
                 } else editor_notice(&ed, "CAN'T START TEST MAP");
             }
-            if (r == ED_SHARE) {                            /* F8: to the web site's map gallery */
-                char *text = maps_read(ed.path), *body = NULL, resp[200], url[400];
-                size_t cap = 0;
-                int st;
-                snprintf(url, sizeof url, "%.380s", cfg.listing);
-                http_form_grow(&body, &cap, "action", "map_upload");
-                http_form_grow(&body, &cap, "author", cfg.player_name);
-                if (text) http_form_grow(&body, &cap, "map", text);
-                st = text && body ? http_request(url, body, resp, sizeof resp, 8000) : -1;
-                editor_notice(&ed, st == 200 ? "SHARED: SEE MAPS ON THE WEB SITE" : st == 429 ? "TEN MAPS A DAY, PLEASE"
-                                 : st < 0 ? "THE WEB SITE DOESN'T ANSWER" : "THE WEB SITE DIDN'T TAKE IT");
-                free(text);
-                free(body);
+            if(r==ED_CLOUD_LIBRARY||r==ED_CLOUD_BACKUP){
+                if(!cloud_maps_open())editor_notice(&ed,"SIGN IN WITH A CLOUD PROFILE FIRST");
+                else if(r==ED_CLOUD_BACKUP)cloud_maps_backup(ed.path);
+            }
+            if (r == ED_SHARE) {
+                char message[96];map_publish_start(ed.path,signin_count()?signin_key(0):NULL,cfg.listing,signin_count()?signin_name(0):cfg.player_name,(SDL_GetModState()&KMOD_SHIFT)!=0,message);editor_notice(&ed,message);
             }
             if (screen == SCREEN_EDITOR) {               /* (drawn in its world's own style: changing the world changes the look) */
                 int es = sel.style, k3;
@@ -4319,7 +4853,7 @@ int main(int argc, char **argv)
             update_preview(&cfg, sel.style);
             if (screen == SCREEN_MENU) {
                 menu_draw(ren, &theme, &menu, &cfg, &menv, LOGICAL_W, LOGICAL_H);
-                if (menu.page == PAGE_MAIN) signin_draw_bar(ren, 24, 184, 336);   /* who's in */
+                if (menu.page == PAGE_MAIN) { signin_draw_bar(ren, 24, 184, 336); signin_draw_sync(ren, 24, 44, 336); }   /* who's in */
                 signin_draw_picker(ren, LOGICAL_W, LOGICAL_H);
             }
             else select_draw(ren, &theme, styles, &sel, LOGICAL_W * (big_screen ? 2 : 1), LOGICAL_H * (big_screen ? 2 : 1));
@@ -4336,12 +4870,26 @@ int main(int argc, char **argv)
                 InputBits mi = menu_input();                 /* (player 1's) */
                 int r2;
                 if (osk_hold && !(mi & IN_FIRE)) osk_hold = 0;
-                if (osk.open || osk_hold) mi = 0;           /* (the on-screen keyboard's A isn't the menu's) */
+                if (osk.open || osk_hold || social_ui.panel.open) mi = 0;           /* (the on-screen keyboard's A isn't the menu's) */
                 r2 = menu_with_sound(&menu, &cfg, &menv, mi, 0, 0, 0);
                 if (menu_r == MENU_NOTHING) menu_r = r2;
                 if (forced_menu) { menu_r = forced_menu; forced_menu = 0; }
             }
-            if (menu_r == MENU_QUIT) running = 0;
+            if (!play_controller_ready(signin_count()) &&
+                (menu_r == MENU_START || menu_r == MENU_TRAINING || menu_r == MENU_DAILY ||
+                 menu_r == MENU_OPERATION || menu_r == MENU_CHALLENGE_RESCUE ||
+                 menu_r == MENU_CHALLENGE_BRIDGE || menu_r == MENU_CHALLENGE_RAID)) {
+                menu_r = MENU_NOTHING;
+                menu_notice(&menu, "CONNECT A GAMEPAD FOR EACH PLAYER");
+            }
+            if (menu_r == MENU_QUIT) {
+#ifdef OFP_TVOS
+                screen = SCREEN_TITLE;
+                demo_start(styles[sel.style].biome);
+#else
+                running = 0;
+#endif
+            }
             if (menu_r == MENU_CHANGED) {
                 apply_settings(win, ren, &cfg, &steer, &sel);
                 if (menu.page == PAGE_KEYS && signin_count()) keys_page_to_profiles(&cfg, &menu);   /* (theirs, saved) */
@@ -4357,34 +4905,31 @@ int main(int argc, char **argv)
             if (menu_r == MENU_BENCHMARK) {
                 snprintf(menu.benchmark, sizeof menu.benchmark, "RUNNING BENCHMARK...");
                 menu_draw(ren, &theme, &menu, &cfg, &menv, LOGICAL_W, LOGICAL_H);
-                SDL_RenderPresent(ren);
+                draw_save_error(ren);
+        SDL_RenderPresent(ren);
                 run_benchmark(ren, &theme, menu.benchmark);
                 idle_since = SDL_GetTicks();
                 last = SDL_GetPerformanceCounter();
                 acc = 0;
             }
+            if(menu_r==MENU_SOCIAL){if(signin_count()>0&&cloud_has_account(signin_key(0)))social_ui_open(&social_ui,signin_key(0),"");else menu_notice(&menu,"SIGN IN WITH A CLOUD PROFILE FIRST");menu_r=MENU_NOTHING;}
             if (menu_r == MENU_QUICK) {                     /* QUICK MATCH: find the best open game, and join */
-                int pick;
                 memset(&browser, 0, sizeof browser);
+                browser_restore_preferences(&browser, &cfg);
                 browser_lists(&browser, &cfg);
                 browser.need = signin_count() > 0 ? signin_count() : cfg.net_locals;   /* (room for everyone here) */
                 snprintf(browser.want_goal, sizeof browser.want_goal, "%s", quick_goal_key[cfg.quick_goal % QUICK_GOALS]);
                 menu_notice(&menu, "LOOKING FOR A GAME...");
                 menu_draw(ren, &theme, &menu, &cfg, &menv, LOGICAL_W, LOGICAL_H);
-                SDL_RenderPresent(ren);
-                browser.my_rating = browser_my_rating(cfg.listing, cfg.player_name);   /* (rated: a close game first) */
-                if (browser_fetch(&browser, cfg.listing) != 0) menu_notice(&menu, "THE SERVER LIST DOESN'T ANSWER");
-                else if ((pick = browser_pick(&browser)) < 0) menu_notice(&menu, "NO COMPATIBLE OPEN GAME WITH ROOM");
-                else {
-                    if (browser.want_goal[0] && strcmp(browser.e[pick].goal, browser.want_goal))   /* (none in that mode: the best other) */
-                        menu_notice(&menu, "NONE IN THAT MODE: THE BEST OTHER GAME");
-                    snprintf(cfg.server, sizeof cfg.server, "%.50s:%d", browser.e[pick].host, browser.e[pick].port);
-                    cfg.server_password[0] = 0;
-                    menu_r = MENU_JOIN;                     /* (handled just below, as from the menu) */
-                }
+                draw_save_error(ren);
+        SDL_RenderPresent(ren);
+                if (!browser_async_start(&browser, cfg.listing, cfg.player_name, 1)) {
+                    screen = SCREEN_BROWSER; frame_drawn = 0;
+                } else menu_notice(&menu, browser.status);
             }
             if (menu_r == MENU_FIND) {                      /* the server list */
                 memset(&browser, 0, sizeof browser);
+                browser_restore_preferences(&browser, &cfg);
                 snprintf(browser.status, sizeof browser.status, "asking the listing");
                 browser_due = 1;
                 frame_drawn = 0;
@@ -4551,7 +5096,10 @@ int main(int argc, char **argv)
             if (menu_r == MENU_GALLERY) {                   /* the web site's maps */
                 menu_notice(&menu, "ASKING THE WEB SITE...");
                 menu_draw(ren, &theme, &menu, &cfg, &menv, LOGICAL_W, LOGICAL_H);
-                SDL_RenderPresent(ren);
+                draw_save_error(ren);
+        SDL_RenderPresent(ren);
+                gallery_restore(&gallery, &cfg);
+                cloud_maps_frame(signin_count()?signin_key(0):NULL,cfg.listing,&gallery);
                 gallery_fetch(&gallery, cfg.listing);
                 screen = SCREEN_GALLERY;
             }
@@ -4625,7 +5173,7 @@ int main(int argc, char **argv)
                 save_cfg(&cfg);
             }
             menu_draw(ren, &theme, &menu, &cfg, &menv, LOGICAL_W, LOGICAL_H);
-            if (menu.page == PAGE_MAIN) signin_draw_bar(ren, 24, 184, 336);   /* who's in */
+            if (menu.page == PAGE_MAIN) { signin_draw_bar(ren, 24, 184, 336); signin_draw_sync(ren, 24, 44, 336); }   /* who's in */
             signin_draw_picker(ren, LOGICAL_W, LOGICAL_H);                  /* (over it all, when open) */
         } else if (screen == SCREEN_TEAMS) {
             teams_set_tanks(num_styles && styles[sel.style < num_styles ? sel.style : 0].tanks
@@ -4637,9 +5185,28 @@ int main(int argc, char **argv)
         else if (screen == SCREEN_REPLAYS)
             draw_replays(ren);
         else {
+            if (net_on && netc.catch_to > net_next) objective_reset(&objective_feed);
+            objective_observe(&objective_feed, &game);
             paused_now = paused && !pmenu;                 /* (the menu says PAUSED itself) */
             draw_play(ren, &theme, &styles[replay_view ? rv_style : net_on || editor_test_active || operation.phase ? cur_style : sel.style],
                       alpha, frame, over_frames > REPORT_DELAY && !editor_test_active);
+            if (!pmenu && !signin_busy() && objective_visible(&objective_feed, game.tick)) {
+                int width = ui_text_width(objective_feed.text, 1) + 12, left = (LOGICAL_W - width) / 2;
+                ui_fill(ren, left, 22, width, 13, (Rgb){12, 14, 12});
+                ui_fill(ren, left, 22, 2, 13, objective_feed.team < 0 ? UI_WHITE : render_side_rgb(objective_feed.team));
+                ui_text(ren, left + 6, 25, 1, UI_WHITE, objective_feed.text);
+            }
+            if (net_on && !pmenu && !signin_busy()) {
+                ConnectionFeedback progress = connection_feedback(&netc, net_next, SDL_GetTicks(), net_lost_at != 0);
+                if (progress.text[0]) {
+                    char cancel[40]; snprintf(cancel, sizeof cancel, "%s: CANCEL", input_back_name(signin_count() ? signin_device(0) : -1));
+                    menu_panel(ren, 32, 78, LOGICAL_W - 64, 63);
+                    ui_text(ren, (LOGICAL_W - ui_text_width(progress.text, 1)) / 2, 88, 1, UI_WHITE, progress.text);
+                    if (progress.percent >= 0) ui_bar(ren, 50, 106, LOGICAL_W - 100, 5, progress.percent, 100, ui_colors()->value);
+                    ui_focus(ren, 128, 121, 128, 15, 1, 1);
+                    ui_text(ren, (LOGICAL_W - ui_text_width(cancel, 1)) / 2, 125, 1, (Rgb){22,16,8}, cancel);
+                }
+            }
             if (editor_test_active) {
                 const char *hint = input_pad_count() ? "START / ESC BACK TO EDITOR" : "ESC BACK TO EDITOR";
                 ui_fill(ren, 8, LOGICAL_H - 18, ui_text_width(hint, 1) + 10, 12, (Rgb){ 16, 16, 12 });
@@ -4648,14 +5215,33 @@ int main(int argc, char **argv)
             if (pmenu && !replay_view) draw_pause_menu(ren, &cfg, zoom, net_on);   /* (over it all) */
             signin_draw_picker(ren, LOGICAL_W, LOGICAL_H);
         }
+        if (replay_view && rv_marks_open) {
+            ui_panel(ren, 20, 28, LOGICAL_W - 40, LOGICAL_H - 56);
+            ui_text(ren, 30, 40, 1, UI_WHITE, "REPLAY BOOKMARKS");
+            int mark_top = rv_mark_sel > 6 ? rv_mark_sel - 6 : 0;
+            for (int mi = mark_top; mi <= (int)rv_meta.marks && mi < mark_top + 7; mi++) {
+                char line[64];
+                if (!mi)
+                    snprintf(line, sizeof line, "+ BOOKMARK THIS MOMENT");
+                else
+                    snprintf(line, sizeof line, "%u:%02u %.30s",
+                             (unsigned)(rv_meta.mark[mi - 1].tick / TICK_RATE / 60),
+                             (unsigned)(rv_meta.mark[mi - 1].tick / TICK_RATE % 60), rv_meta.mark[mi - 1].label);
+                Rgb c = ui_focus(ren, 28, 60 + (mi - mark_top) * 16, LOGICAL_W - 56, 15, mi == rv_mark_sel, 1);
+                ui_text(ren, 32, 63 + (mi - mark_top) * 16, 1, c, line);
+            }
+            ui_text(ren, 30, LOGICAL_H - 62, 1, UI_GREY, "A: SELECT  X: REMOVE  Y: RENAME");
+            ui_text(ren, 30, LOGICAL_H - 47, 1, UI_GREY, "ENTER: SELECT  DEL: REMOVE  N: RENAME");
+        }
+        if(cloud_maps_active())cloud_maps_draw(ren,LOGICAL_W,LOGICAL_H);
         static int rv_test;                              /* (the test's own count of passes) */
-        if (smoke_replay == 1 && replay_view) rv_test++;
+        if (smoke_replay == 1 && replay_view && !rv_indexing && !rv_seeking) rv_test++;
         if (smoke_replay == 1 && replay_view && rv_test == 3) rv_speed = 0;   /* (paused, so the click's result shows) */
         if (smoke_replay == 1 && replay_view && rv_test == 2 && getenv("OFP_TEST_SPEC")) {   /* (tests: the watching views) */
             if (!strcmp(getenv("OFP_TEST_SPEC"), "overview")) spec_overview = 1;
             else { spec_keys(SDLK_f, rv_tank); spec_cx += 300; spec_cy -= 200; }
         }
-        if (smoke_replay == 1 && replay_view && rv_test == 4) {   /* (the test: a click halfway along the timeline) */
+        if (smoke_replay == 1 && replay_view && rv_test == 4 && !rv_indexing && !rv_seeking) {   /* (the test: a click halfway along the timeline) */
             SDL_Event click;
             memset(&click, 0, sizeof click);
             click.type = SDL_MOUSEBUTTONDOWN;
@@ -4664,9 +5250,11 @@ int main(int argc, char **argv)
             click.button.y = 6 + 204 - 14;
             SDL_PushEvent(&click);
         }
-        if (smoke_replay == 1 && replay_view && rv_test == 8)
+        if (smoke_replay == 1 && replay_view && rv_test == 8) {
             printf("timeline: a click halfway went to tick %u of %u; following %s\n", (unsigned)rv_tick, (unsigned)view_rep.ticks,
                    view_rep.names[0][0] ? view_rep.names[0] : "(no name)");
+            rv_speed = 16;
+        }
         {   /* a module just started: its title, author and licence, for a few seconds (not over a match) */
             static char now_credit[130];
             static uint32_t credit_until;
@@ -4702,11 +5290,30 @@ int main(int argc, char **argv)
                 }
             }
         }
+        if(screen==SCREEN_PLAY&&osk.open&&(osk_for==OSK_FOR_SOCIAL||osk_for==OSK_FOR_ADMIN||osk_for==OSK_FOR_LOBBY||osk_for==OSK_FOR_TEAM_NAME)){osk.open=0;SDL_StopTextInput();}
+        if(screen!=SCREEN_MENU&&screen!=SCREEN_BROWSER&&screen!=SCREEN_LOBBY&&social_ui.panel.open){
+            social_ui_close(&social_ui);if(osk.open&&osk_for==OSK_FOR_SOCIAL){osk.open=0;SDL_StopTextInput();}
+        }
+        if(screen==SCREEN_MENU||screen==SCREEN_BROWSER||screen==SCREEN_LOBBY)social_ui_badge(ren,&social_ui,LOGICAL_W,LOGICAL_H);
+        if(social_ui.panel.open)social_ui_draw(ren,&social_ui,LOGICAL_W,LOGICAL_H);
         if (osk.open) osk_draw(ren, &osk, LOGICAL_W, LOGICAL_H);   /* the on-screen keyboard, over it all */
         if (smoke_replay == 2 && frames > 3) running = 0;   /* (a test run of the list: a few frames) */
         if (shot && !running) save_shot(ren, shot);
         fx_budget_frame((unsigned)((SDL_GetPerformanceCounter() - fx_started) * 1000 / freq), 20,
                         cfg.auto_effects && screen == SCREEN_PLAY && !paused && !pmenu);
+        if (screen != SCREEN_TITLE && !play_controller_ready(screen == SCREEN_PLAY && !replay_view ? humans : signin_count())) {
+            char missing[64];snprintf(missing,sizeof missing,"RECONNECT YOUR GAMEPAD");
+            for(int seat=0;seat<signin_count();seat++)if(!input_device_present(signin_device(seat))){snprintf(missing,sizeof missing,"PLAYER %d: RECONNECT GAMEPAD",seat+1);break;}
+            const char *message = missing;
+            ui_fill(ren, 20, 87, LOGICAL_W - 40, 56, (Rgb){ 18, 22, 18 });
+            ui_frame(ren, 20, 87, LOGICAL_W - 40, 56);
+            ui_text_bold(ren, (LOGICAL_W - ui_text_width(message, 1)) / 2, 97, 1, (Rgb){ 255, 196, 64 }, message);
+            message = net_on ? "ONLINE MATCH CONTINUES" : "PAUSED UNTIL THE GAMEPAD RETURNS";
+            ui_text(ren, (LOGICAL_W - ui_text_width(message, 1)) / 2, 112, 1, UI_WHITE, message);
+            message="START ON A REPLACEMENT PAD TO REJOIN";
+            ui_text(ren,(LOGICAL_W-ui_text_width(message,1))/2,127,1,UI_WHITE,message);
+        }
+        draw_save_error(ren);
         SDL_RenderPresent(ren);
         if (cfg.power_save && !smoke && !smoke_pad && !smoke_training) {   /* not a match: no need for 120 a second */
             static Uint64 last_frame;
@@ -4752,6 +5359,13 @@ int main(int argc, char **argv)
                !host_srv.cfg.allow_watching ? "off" : host_srv.cfg.spectator_delay_s ? "30 s behind" : "live", host_srv.cfg.bots);
 
     save_cfg(&cfg);
+    replay_events_free(&rv_events); replay_free(&view_rep);
+    browser_async_shutdown();
+    cloud_maps_shutdown();
+    map_publish_shutdown();
+    gallery_shutdown();
+    replay_library_shutdown();replay_fetch_shutdown();
+    social_ui_shutdown(&social_ui);
     signin_shutdown();
     input_shutdown();
     ui_shutdown();

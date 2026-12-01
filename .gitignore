@@ -81,3 +81,14 @@ data/sounds/original/*
 
 # Local source snapshot
 /Archive.zip
+
+# Scoped dedicated-server owner credentials (created by --owner-login).
+server-owner.ini
+server-owner.ini.*
+
+# Private moderation journals, including custom owner_file names.
+*.events/
+
+# Generated server diagnostic snapshots.
+diagnostics.json
+diagnostics.json.bak

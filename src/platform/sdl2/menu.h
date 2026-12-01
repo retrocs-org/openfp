@@ -14,7 +14,7 @@ enum { PAGE_MAIN, PAGE_OPTIONS, PAGE_KEYS, PAGE_NET, PAGE_HOSTSET, PAGE_LOCAL, P
 void menu_show_map_row(void *menu);
 void menu_show_local(void *menu);    /* the LOCAL GAME page, on START (back from a local game) */  /* the LOCAL GAME page, on its MAP row (back from the gallery) */
 enum { MENU_NOTHING, MENU_START, MENU_QUIT, MENU_CHANGED, MENU_EDIT, MENU_IMPORT, MENU_HOST, MENU_JOIN, MENU_FIND,
-       MENU_REPLAYS, MENU_QUICK, MENU_TRAINING, MENU_GALLERY, MENU_DAILY, MENU_BENCHMARK, MENU_OPERATION, MENU_CHALLENGE_RESCUE, MENU_CHALLENGE_BRIDGE, MENU_CHALLENGE_RAID };
+       MENU_REPLAYS, MENU_QUICK, MENU_TRAINING, MENU_GALLERY, MENU_DAILY, MENU_BENCHMARK, MENU_OPERATION, MENU_CHALLENGE_RESCUE, MENU_CHALLENGE_BRIDGE, MENU_CHALLENGE_RAID, MENU_SOCIAL };
 
 typedef struct {                 /* what there is to choose from */
     const Style *styles;
@@ -29,6 +29,7 @@ typedef struct {
     int       capture;           /* waiting for a key for this row (keys page), -1 = no */
     int       solo;              /* the TRAINING row: 0 training, 1 the daily challenge */
     int       diagnostic_pad;
+    int       social_pending;
     int       keypair;           /* the KEYS page: 0 players 1 and 2's sets, 1 players 3 and 4's */
     uint32_t  credits_start;
     uint32_t  frame;

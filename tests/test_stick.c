@@ -7,6 +7,7 @@
 #include <SDL.h>
 #include "platform/sdl2/input.h"
 #include "platform/sdl2/profiles.h"
+#include "platform/sdl2/settings.h"
 static SDL_Joystick *j;
 static void pump(int ms) { SDL_Event ev; Uint32 until = SDL_GetTicks() + ms;
     do { SDL_Delay(5); while (SDL_PollEvent(&ev)) { int pad = input_handle_event(&ev); signin_event(&ev, pad); } signin_frame(); } while (SDL_GetTicks() < until); }
@@ -37,9 +38,38 @@ int main(void) {
         }
     }
     input_init(NULL); signin_init();
+    {
+        Settings saved, loaded; SDL_Event event;
+        settings_defaults(&saved); settings_defaults(&loaded); saved.high_contrast = saved.reduced_flashes = 1;
+        saved.n_gallery_favs=2;saved.gallery_favs[0]=7;saved.gallery_favs[1]=321;saved.gallery_mode=4;
+        snprintf(saved.gallery_search,sizeof saved.gallery_search,"Snow Maker");
+        snprintf(saved.gallery_listing,sizeof saved.gallery_listing,"%s",saved.listing);
+        ok &= settings_save(&saved) == 0; settings_load(&loaded);
+        ok &= loaded.n_gallery_favs==2 && loaded.gallery_favs[1]==321 && loaded.gallery_mode==4;
+        ok &= !strcmp(loaded.gallery_search,"Snow Maker") && !strcmp(loaded.gallery_listing,saved.listing);
+        ok &= loaded.high_contrast && loaded.reduced_flashes;
+        SDL_zero(event); event.type = SDL_KEYDOWN; event.key.keysym.scancode = SDL_SCANCODE_PERIOD;
+        input_handle_event(&event);
+        ok &= input_active_device() == DEV_KEYS1 && strstr(input_menu_prompt(-1), "ESC: BACK") != NULL;
+        ok &= strstr(input_menu_prompt(DEV_KEYS2), "WASD") != NULL;
+        int custom[6][2]; memcpy(custom, input_default_keys[0], sizeof custom); custom[4][0] = SDL_SCANCODE_K;
+        input_set_keyset(DEV_KEYS1, custom); ok &= strstr(input_menu_prompt(DEV_KEYS1), "K: SELECT") != NULL;
+        input_set_keyset(DEV_KEYS1, input_default_keys[0]);
+    }
     SDL_zero(d); d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION; d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
     d.naxes = SDL_CONTROLLER_AXIS_MAX; d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
     idx = SDL_JoystickAttachVirtualEx(&d); j = SDL_JoystickOpen(idx); pump(60);
+    {
+        SDL_Event event; SDL_zero(event);
+        event.type = SDL_CONTROLLERBUTTONDOWN; event.cbutton.which = SDL_JoystickInstanceID(j); event.cbutton.button = SDL_CONTROLLER_BUTTON_A;
+        input_handle_event(&event);
+        ok &= input_active_device() == DEV_PAD1 && !strcmp(input_select_name(-1), "A") && !strcmp(input_back_name(-1), "B");
+        event.type = SDL_KEYDOWN; event.key.keysym.scancode = SDL_SCANCODE_PERIOD; event.key.repeat = 0;
+        input_handle_event(&event);
+        event.type = SDL_CONTROLLERAXISMOTION; event.caxis.which = SDL_JoystickInstanceID(j); event.caxis.value = 500;
+        input_handle_event(&event);
+        ok &= input_active_device() == DEV_KEYS1; /* drift must not switch the prompt */
+    }
     button(SDL_CONTROLLER_BUTTON_A); stick(SDL_CONTROLLER_AXIS_LEFTY, 30000); button(SDL_CONTROLLER_BUTTON_A);
     printf("the list, the stick down: %s\n", signin_name(0)); ok &= !strcmp(signin_name(0), "BERT"); sign_out();
     button(SDL_CONTROLLER_BUTTON_A); button(SDL_CONTROLLER_BUTTON_DPAD_DOWN); button(SDL_CONTROLLER_BUTTON_A);
@@ -87,12 +117,12 @@ int main(void) {
             printf("FACE, right: face %d -> %d\n", face0, signin_avatar(0)); ok &= signin_avatar(0) != face0;
             {
                 int old_tank = signin_tank(0);
-                signin_set_tanks(NULL, 0);
+                signin_set_tanks(NULL, 0, BIOME_CLASSIC);
                 signin_set_tank(0, TANK_HEAVY);
                 button(SDL_CONTROLLER_BUTTON_DPAD_DOWN);              /* Favorite Tank */
                 button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
                 ok &= signin_tank(0) == TANK_RHINO;
-                signin_set_tanks(NULL, 1);
+                signin_set_tanks(NULL, 1, BIOME_CLASSIC);
                 button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
                 ok &= signin_tank(0) == TANK_LIGHT;
                 signin_set_tank(0, old_tank);

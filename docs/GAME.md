@@ -30,11 +30,23 @@ how it's built. The short version is in the [README](../README.md).
 * **SERVER** + **PASSWORD** + **JOIN** connects to an address directly.
 * **HOST** runs a server in the game itself, for the game chosen on the main page.
 
+Menus show a steady highlighted row, with unavailable choices dimmed. Prompts follow intentional keyboard/controller input, ignore stick drift and use PlayStation or Xbox button names. Amiga prompts distinguish keys, joystick and CD32 input.
+
+Connection messages distinguish connecting, queue position, map-download percentage, waiting for ready players and match catch-up percentage. If a match stops receiving server messages, a waiting/reconnecting panel appears; use the shown Back/Cancel control to leave. Brief team-coloured notices announce flags, checkpoint captures/contests and rescued soldiers. Existing match sounds provide the audio cues; alerts do not add another loud sound over them.
+
 Each server has a **lobby** with team columns, avatars, tanks, latency, ready status and chat. Select a team or tank with the direction controls. Select **Chat** before typing, or **Keyboard** for the on-screen keyboard. **F1** toggles Ready; the first human is the lobby host and can start once the others are ready when auto-start is off. Select **Leave** to disconnect. Leaving an active match returns to its lobby; a surviving player can rejoin, while an eliminated player can watch until the next match. The map capacity is at most eight tanks, including bots.
 
 **Dedicated server:** `cmake -S . -B build-server -DOFP_BUILD_SDL2=OFF && cmake --build build-server` builds just `ofp_server` and `ofp_match` (Linux, macOS; SQLite for statistics). Configure it with `server.cfg` (see `server.cfg.example`): name, message of the day, password, max players, public or not, the game, the statistics database, chat log, log file. **Listing service:** `public-website/`, a small PHP + MariaDB site where public servers announce themselves, with a server list page like OpenTTD's.
 
 Play is deterministic lockstep with the server as referee. Only buttons travel (a few bytes a tick), and every 50 ticks each machine's game is compared with the server's. Every match is saved as a replay (`last.ofprep` beside the settings); `ofp_match verify` plays one back and checks it. The details are in [docs/NETWORK.md](docs/NETWORK.md).
+
+On desktop, the public server list and Quick Match load in the background.
+Back cancels a search; Refresh retries it. A cancelled request cannot replace
+the results of a newer search. Temporary match interruptions reconnect using
+the same identity and server password. AmigaOS retries for up to 90 seconds,
+then offers a clean return to the menus. Back cancels recovery. The client
+catches up the recorded match when the server still has it; a match that has
+ended returns to the lobby. Authentication failures are not retried.
 
 ## Title screen
 
@@ -62,6 +74,8 @@ The game starts on a game-type screen, like the original's mode screen:
 * **GRAPHICS → COMBAT FX** controls camera shake, flashes and nearby tank engine sounds on desktop. Calm also softens lightning in thunderstorms.
 * **GRAPHICS → EXPLOSIONS** offers Full, Simple and Off. Simple uses small fire bursts with fewer particles.
 * **GRAPHICS → GROUND FIRES** switches lingering flames, smoke and glow from wrecks and ruins on or off.
+* **GRAPHICS → HIGH CONTRAST** gives radar markers a dark background and distinct team shapes. Desktop objective colours also become brighter.
+* **GRAPHICS → REDUCED FLASHES** suppresses lightning and bright combat flashes on desktop, and uses softer blasts on Amiga. Projectiles, flags, checkpoint markers and capture progress remain visible with all graphics settings.
 * **GRAPHICS → WEATHER EFFECTS** hides rain, snow and other map weather in matches while keeping time-of-day lighting.
 * **SCREEN** switches between a window and edge-to-edge fullscreen on desktop.
 * **REDEFINE KEYS** for players 1 and 2, with a reset to the defaults. Players 3 and 4 use pads.
@@ -73,6 +87,11 @@ Everything is saved as you go and comes back next time. This includes the hotkey
 * Linux: `~/.local/share/OpenFirePower/`
 * Windows: `%APPDATA%\OpenFirePower\`
 
+Desktop settings and profiles are written to a private temporary file, checked,
+then replaced as a complete file. The previous version is kept alongside as
+`settings.ini.bak` or `profiles.ini.bak`. A failed save shows a message and leaves
+the previous file intact; check free space and directory permissions before retrying.
+
 **Replays.** Every match you play is kept: the last one, and the 30 newest in `replays/`
 next to `settings.ini`. **Tools → Replays & Awards** lists them, along with `.ofprep`
 files in your Downloads folder. Player 1 can use their keys, D-pad or stick to choose
@@ -80,7 +99,30 @@ a replay and Fire to watch it. The Watch, Awards and Back buttons also work with
 the mouse and controller. Drop a replay on the window or
 start with `--replay FILE` to watch it straight away. Space pauses, Up and Down change
 the speed (1x to 16x), Left and Right go 10 seconds back or on, Tab follows the next tank,
-Esc goes back.
+Esc goes back. The timeline marks flag captures/takes, checkpoint captures,
+rescues and tank losses in team colours. `[` and `]` jump to the previous/next
+event and pause there. On a gamepad, use LB/RB or L1/R1 for events and A/Cross
+to follow the next tank. Mouse timeline seeking still works.
+
+The library searches names, maps and modes across the whole collection, including
+older recordings. Search, Favourites, Map and Mode are under **Filters** (`G` or
+controller Start). Desktop pages hold 128 recordings; use Page Up/Down, LB/RB
+or click the page arrows to browse older pages. On AmigaOS, pages hold 64:
+F6/F7 or the Previous/Next Page rows in Filters change pages. F5 opens Filters.
+Changing a filter returns to the first page.
+
+Derived replay details are cached in disposable `.ofpinfo` sidecars. Stale or
+incomplete caches are rebuilt; read-only folders work without caching. Playback
+still loads and validates the original recording. Both LF and CRLF downloads
+are accepted without rewriting embedded map data.
+
+Before playback, **Event index** scans the recorded simulation in small chunks
+and checks its recorded checksums. Space or the controller's Select action
+skips the scan and keeps the markers collected so far; **PARTIAL** labels an
+incomplete index or the 2,048-event limit. Playback remains available if the
+index cannot be built. Long seeks also run in chunks with visible progress.
+On AmigaOS, Fire skips indexing, F1/F2 or the CD32 shoulder buttons jump between
+events, and the existing arrows still control tank/speed selection.
 
 **Music.** Each world and the menus have a song. Drop tracker modules (`.mod`, `.xm`,
 `.s3m`, `.it`) named `classic`, `desert`, `jungle`, `winter`, `moon`, `volcanic`, `wasteland`, `swamp` or `menu` into the
@@ -98,8 +140,8 @@ one page with your tank (the card as on the selection screen; left and right thr
 three) and, below it, ten avatars to pick from. Then you're in, and you're the
 players' count for every game, local or online. Anyone else presses FIRE on their own
 pad or key set, on any menu page, and gets their own window; up to four. The bar along
-the first page shows who's in; hold MINE there for a second to sign out (a pad unplugged
-signs out too). Each picks their own tank with their own keys or pad, every match (in the
+the first page shows who's in; hold MINE there for a second to sign out. Unplugging
+a pad retains its profile and player slot. Each picks their own tank with their own keys or pad, every match (in the
 lobby: MINE). The keyboard has four key sets (OPTIONS → KEYS, KEYS FOR: players 1-2 or
 3-4; sets 3 and 4 are empty until you give them keys); four pads work as they are.
 On a pad, the d-pad and the left stick both move everywhere,
@@ -108,6 +150,16 @@ the on-screen keyboard included. Profiles are kept in `profiles.ini` beside the 
 The game types and worlds follow how many are in (the Original world takes two at most),
 and the server list shows which servers have room for all of you: the others say NO ROOM,
 and QUICK MATCH leaves them out.
+
+**Cloud friends.** The network menu includes a friends panel for the signed-in
+cloud account. Use left/right to change view, player or action, and select Apply.
+Friend requests need acceptance; invitations to public servers expire after 15
+minutes and still require the server password. The desktop/Apple TV browser opens
+friends with F4 or the controller's upper face button; AmigaOS uses F6. Desktop
+lobbies also offer Status → Friends. Owners/admins have a separate Admin panel
+with player selection, confirmation and timed bans/mutes.
+Cloud friends also offers Block/Unblock, menu activity counts and clear action
+feedback. Lists refresh automatically in menus; matches remain quiet.
 
 **Local games: modes and the team screen.** LOCAL GAME sets the MODE: CAPTURE THE FLAG
 (the classic: bring their flag home), CONQUEST (three capture points; alone on one for five
@@ -150,6 +202,13 @@ web site (openfp.retrocs.org/daily/), which keeps your fastest and says your pla
 
 **More maps.** FIRE on the main menu's MAP row opens the web site's map gallery: a
 picture of each, FIRE to download it into your maps (and it's picked).
+The desktop/Apple TV gallery searches the full community catalogue rather than
+only the first page. Tab (pad upper face button) opens world/mode/favourites
+filters; arrows change a choice. `/` (pad Menu/Options) opens name/author search.
+F (left face button) toggles a favourite. Page Down (RB) loads older catalogue pages; Page Up (LB) returns to newer ones. Choices and up to 64 favourites are saved on this device. Favourites belong to
+the saved gallery URL. F5/R refreshes the current page;
+Esc/Back cancels a request before leaving the screen. Install the matching
+public-web update to enable full catalogue filters and pagination.
 
 **Keys and pads.** OPTIONS → KEYS: every key of players 1 and 2 (choose a row, press the
 new key), and a pad's FIRE and MINE buttons (A, B, X, Y, LB or RB; the triggers always
@@ -171,7 +230,8 @@ corners copies and V pastes, 1 to 5 set the brush, F10 plays the map from the cu
 F1 lists every key.
 
 **Watching replays.** Tab or 1 to 6 follow a player (by name when the replay knows it);
-click or drag along the timeline to go anywhere in the match.
+click or drag along the timeline to go anywhere in the match. `[`/`]` or a
+controller's shoulder buttons jump between event markers.
 
 **Training.** New to it? TRAINING on the main menu is a first mission in five steps: drive,
 shoot, lay a mine, rescue prisoners, take the enemy's flag home. The instructions are at
@@ -221,7 +281,7 @@ See [docs/MAPS.md](docs/MAPS.md) for the controls and the plain-text `.ofpmap` f
 * **Don't camp:** stand still outside your base for 5 seconds and helicopters come for you. They take off from the nearest helipad, or fly in from off-screen if there is none. They return to the pad once you have kept moving for a while. A shot-down helicopter is replaced after 30 seconds.
 * **Fuel and armour:** running dry costs a tank. Your garage refuels, repairs and restocks mines.
 * **Soldiers** patrol near their barracks and shoot at you. When you blow up a manned building, its survivors run for their lives. Run them over or shoot them.
-* **The final report** at the end counts your tanks and men lost, men rescued, helicopters and soldiers destroyed, and your score; the match stands still behind it. Its buttons: PLAY AGAIN (the same map), NEW TEAMS (or TANKS) and MENU; left/right chooses, FIRE (A) presses, B goes to the menu. Every new game gets a new map unless you pass `--seed`.
+* **The final report** shows the winning team and how the match ended, then each tank's kills, rescued soldiers, flag captures, checkpoint captures and objective seconds. Objective seconds count conquest capture progress or uncontested hill/hardpoint control; contested points give no credit. Choose PLAY AGAIN, WATCH REPLAY or MAIN MENU (RETURN TO LOBBY online) with the menu controls, controller or mouse. Watching a replay after an online match keeps the server connection open.
 * **The enemy tank.** As in the original, a computer-driven tank plays against you by the same rules: a light tank on easy, medium on normal, heavy on hard. It starts out guarding its side of the map and goes for anyone who comes too near its camp. After a while (5 minutes on easy, 2½ on normal, 1½ on hard) it raids your camp, blasts open your flag bunker and runs your flag home. If it gets the flag inside its walls, you lose. It fights whenever it sees you, and it limps home to its garage for repairs when badly hurt or low on fuel. It chases you down if you take its flag, and takes its own flag back if you drop it. On hard it also leads its shots, dodges, and drops mines behind it when chased. Shoot it down for 500 points, and if your flag is lying out in the open, drive over it to send it back home.
 * **Soldiers on both sides.** Your camp's barracks have their own squads: khaki uniforms with **blue** armbands, like our flag, shown on the radar in your colour. They never shoot you, your tank doesn't run them over, and they open fire on enemy soldiers and the enemy tank. Enemy soldiers wear green with **red** armbands and do shoot you. When the two sides meet, they fight it out.
 * **Bushes** don't stop you: drive through them and they're flattened.
@@ -417,8 +477,7 @@ window shows it.
 
 **Pads.** A pad rumbles when hit (harder for more), destroyed, and lightly when firing
 (`rumble=0` in settings.ini: not). Every screen's hints name the pad's buttons when one is
-plugged in: the server list (A join, X favourite, Y refresh, B back), the gallery (Y
-again), replays and awards (X switches), the lobby (Y votes for the next map).
+plugged in: the server list (A join, X favourite, Y refresh, B back), the gallery (upper face button filters, Menu/Options search, shoulder buttons pages), replays and awards (X switches), the lobby (Y votes for the next map).
 
 **The vote.** On a server with `rotation = vote`, after each match three maps made for its
 mode are on the ballot (the lobby shows them and their votes); Y on a pad, or /vote N,
@@ -552,9 +611,9 @@ minute. A side alone on it scores a point a second; nobody scores while it's con
 **Small maps.** A map 64 tiles across gets compact bases, 22 x 16, the same for camp and fortress,
 and its country's buildings and guns are shared out by nearness (as conquest does everywhere).
 
-**Rematch.** After an online match, the report offers REMATCH (with the tally) and LOBBY; `/rematch`
-in the lobby votes too. If more than half of the match's players still there want one, the next
-match is the same map (or random battlefield) with everyone on the same side.
+**Rematch.** PLAY AGAIN on the online results screen votes for a rematch and returns
+to the server lobby; `/rematch` in the lobby votes too. The server decides when a
+new match can start. WATCH REPLAY plays your recording, then returns to the lobby.
 
 **A server's mode rotation.** `modes = flag, conquest, killconfirmed` (any of flag, hill, conquest,
 hardpoint, deathmatch, killconfirmed, annihilation, warlord) plays a match of each in turn; after each
@@ -566,7 +625,6 @@ mode's shared matches, every public server's, the most wins first.
 
 **QUICK MATCH preferences.** Left/right on QUICK MATCH chooses a mode for it to look for first
 (ANY MODE, or one); with none open in that mode, it takes the best other game, and says so.
-
 
 ## Match limits and world vehicles
 
@@ -590,7 +648,6 @@ or Conquest checkpoints. Vegetation and decorative debris are excluded.
 
 **About** rolls the credits upward on desktop and AmigaOS while playing Legion’s
 Rally at your saved music volume. Fire, Enter or Back leaves the credits.
-
 
 ## Ice, oil and power-ups
 
@@ -659,3 +716,42 @@ Classic worlds, Classic rules on authored maps, and free-for-all matches have
 no team order controls and reject order requests. Existing team names and lobby
 administration remain available. An updated dedicated server is needed for
 orders; older protocol-38 servers simply do not offer them.
+
+## Tactical briefing before a network match
+
+Choose **BRIEF** in the server lobby (desktop keyboard: F8), using Tab/directions
+and Fire/Confirm on a gamepad. Desktop, Apple TV and AmigaOS show a public terrain
+sketch, spawn areas, control points/hill when applicable, the victory condition,
+tank allowance, match duration and the rule used when time expires. Hidden flag
+locations are not marked. Opening the briefing never changes Ready or starts a
+match. Return with Enter/Esc or Confirm/Back; the Amiga uses Fire/Mine/Esc.
+
+The server supplies the sketch. For random battlefields it reserves the same
+seed used when the match starts. Vote, mode, rematch and configuration changes
+refresh the briefing while it is open. The view closes automatically when the
+match begins. Older servers remain playable but do not supply briefings.
+
+## Contribution reports
+
+The match report has objective and combat pages. On desktop and Apple TV, use
+Tab or the displayed controller button to switch. On AmigaOS, use Tab or click
+the table header. Combat shows actual weapon damage removed from opposing tanks,
+shots fired and the percentage of projectiles that hit a tank. Terrain, buildings,
+soldiers and helicopters do not count as tank hits; splash hits count once per
+projectile. Damage is capped at remaining armour. Objective reports retain flag
+captures, checkpoints, uncontested control time and rescued soldiers. These
+counters are presentation data and do not change gameplay or its checksum.
+
+## Reconnecting a controller
+
+Unplugging a signed-in player's controller preserves their profile, player
+number and tank. Local matches wait while that device is missing; online matches
+continue with neutral input from the missing controller. The screen identifies
+the affected player. Reconnect the controller, or press Start/Menu/Options on an
+unassigned replacement controller to reclaim the missing slot. Release held
+buttons and sticks before controlling the game again.
+
+Controller GUIDs and available serial numbers restore slots when controllers
+return in a different order. Identical controllers without serial numbers cannot
+be distinguished reliably; their first matching slots are used. Physical
+controller and Apple TV checks remain part of release validation.

@@ -4,17 +4,32 @@
 #ifndef OFP_SDL2_EDITOR_H
 #define OFP_SDL2_EDITOR_H
 
-#include <SDL.h>
+#include "common/map_edit.h"
 #include "common/mapcheck.h"
+#include "core/match.h"
 #include "platform/sdl2/theme.h"
+#include <SDL.h>
 
-enum { ED_NOTHING, ED_QUIT, ED_SAVED, ED_PLAY, ED_SHARE, ED_PLAY_HERE };   /* PLAY_HERE: from the cursor (cx, cy) */
+enum { ED_NOTHING, ED_QUIT, ED_SAVED, ED_PLAY, ED_SHARE, ED_CLOUD_BACKUP, ED_CLOUD_LIBRARY, ED_PLAY_HERE };   /* PLAY_HERE: from the cursor (cx, cy) */
 
 typedef struct {
+    int inspector, inspect_index;
+    int zoom, grid, library, library_row, library_count, naming, library_confirm, library_yes;
+    int coverage, coverage_stale;      /* turret coverage overlay: 0 off, 1 the camp's tanks, 2 the fortress's */
+    /* TRIGGERS: the map's scripted events. trig_open: the panel (0 closed, 1 list, 2 one trigger, 3 zones);
+     * trig_pick: choosing on the map (1 a tile, 2 a zone's first corner, 3 its second) */
+    int trig_open, trig_row, trig_top, trig_edit, trig_text_edit, trig_pick, trig_pick_x, trig_pick_y, trig_pick_field;
+    char trig_draft[MAP_TRIGGER_TEXT];
+    char library_name[41];
     Game     *g;                     /* the map being edited lives in a game struct, for drawing */
     int       cx, cy;                /* cursor tile */
     int       tool, brush;     /* brush: 1..3 tiles across, for ground */
     int       dirty, wait_fire;
+    int paste, paste_valid, paste_x, paste_y, symmetry, validation_pending, bot_open, bot_row;
+    MapSelection selection;
+    MapShape shape;
+    int selected, shape_stage, shape_valid, shape_tile, heat_refresh, paste_move, bot_page, heatmap,
+        heat_baseline, heat_stale;
     char      name[64], path[1024];  /* path: where it saves ("" = a new file in your maps folder) */
     int       user;                  /* path is in your own maps folder */
     char      msg[64];
@@ -33,10 +48,16 @@ typedef struct {
     int       checking;              /* F7: the map's check is showing */
     MapCheck  check;
     int       check_row, check_scroll;
+    int       check_overlay;        /* routes and selected issue, until the map changes */
     int       modes;                 /* L: the modes it's made for (ED_MODES' index; 0: it doesn't say) */
     int       menu, msel, confirm, confirm_yes, open_index;
     int       option_world, option_weather, option_time, option_music, option_size, option_mode, option_players;
+    int       option_bridges_fixed;       /* Options: broken bridges stay broken (the map's bridges= line) */
     int       option_auto_mode;
+    /* the command palette (/ or Ctrl+K): every menu row and tool by name */
+    int       palette, palette_row;
+    int       diff;                       /* the changes since a named version, over the map (Canvas View) */
+    char      palette_query[32];
     int       category, first_tool;
     int       overview, overview_x, overview_y, area_team, area_keyboard;
     uint32_t autosave_at;
@@ -55,6 +76,9 @@ void editor_open(Editor *e, Game *g, const char *text, const char *path, int use
 int  editor_update(Editor *e, InputBits nav, int key, int mx, int my, int buttons, int wheel);
 void editor_resume_test(Editor *e, InputBits nav, int mx, int my, int buttons);
 const char *editor_test_map(Editor *e);  /* the current draft, serialized without saving */
+/* The test run's match, from TEST & VALIDATE's choices (your side, bots with you and against you,
+ * their level), fitted to the room the map has: player 0 is you. 0 = ready; -1 = the map can't start. */
+int  editor_test_setup(Editor *e, const char *map_text, MatchSetup *out);
 void editor_text(Editor *e, const char *text);
 int  editor_save(Editor *e);         /* 0 = written; sets path to the file */
 void editor_notice(Editor *e, const char *msg);   /* a message along the bottom for a while */

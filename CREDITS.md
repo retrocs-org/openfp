@@ -95,3 +95,9 @@ pixel by pixel in code. CC0 (no rights reserved).
 `data/sounds/original/laugh-evil-1.ogg` is **Evil Laugh** by AntumDeluge,
 released under CC0. The Amiga skull uses a trimmed, mono 8-bit conversion.
 [OpenGameArt](https://opengameart.org/content/evil-laugh)
+
+## Workbench installer icons
+
+Drawer and installer artwork: Beam68 contributors (MIT), as used by AmiRocket.
+OpenFP installer metadata adapted; client launcher icons use OpenFP tank art.
+See THIRD-PARTY-NOTICES.md for the retained licence.

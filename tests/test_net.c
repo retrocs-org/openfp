@@ -20,6 +20,18 @@
 #endif
 
 static int failures;
+#ifdef OFP_NET_TEST_CLOCK
+extern void net_test_clock_set(uint32_t at);
+#endif
+static FILE *trace_file;
+static void trace_state(const char *scenario, Server *s, NetClient *a, NetClient *b) {
+    if (trace_file) {
+        fprintf(trace_file, "%s,%u,%u,%u,%d,%u,%d,%u,%u,%d,%u,%u\n", scenario, (unsigned)net_ms(), s->ms.seed,
+                s->cfg.base.extras, s->state, s->tick, a->state, a->have, a->used, b->state, b->have,
+                b->used);
+        fflush(trace_file);
+    }
+}
 
 /* a port nobody has just now (asked of the system: the tests run beside others, each needs its own) */
 static uint16_t free_port(void)
@@ -653,6 +665,11 @@ static void test_modes_online(void)
         server_default_config(&cfg);
         cfg.min_players = 2; cfg.countdown_ms = 200; cfg.base.versus = 1;
         cfg.base.extras = modes[m];
+        const char *mode_seed = getenv("OFP_NET_MODE_SEED");
+        cfg.base.seed =
+            mode_seed
+                ? (!strcmp(mode_seed, "auto") ? 0 : (uint32_t)strtoul(mode_seed, NULL, 10) + (uint32_t)m)
+                : (uint32_t)(77 + m);
         cfg.bots = 2; cfg.bot_level = AI_NORMAL;
         CHECK(server_open(&srv, port, &cfg, NULL) == 0);
         netc_open(&nj1, "127.0.0.1", port, "Ivan", "", NULL, TANK_LIGHT, STEER_TANK);
@@ -667,6 +684,11 @@ static void test_modes_online(void)
             play(&nj1, &gj1, &t1, &q1, 0); play(&nj2, &gj2, &t2, &q2, 1);
             net_sleep(1);
         }
+        trace_state(names[m], &srv, &nj1, &nj2);
+        if (srv.tick < 301)
+            printf(
+                "  mode-start failure: server=%d seed=%u client1=%d reason=%d %s; client2=%d reason=%d %s\n",
+                srv.state, srv.ms.seed, nj1.state, nj1.reason, nj1.status, nj2.state, nj2.reason, nj2.status);
         CHECK(srv.state == SRV_RUNNING && srv.tick > 300);              /* (not over at once) */
         CHECK(nj1.ms.extras == modes[m] && (gj1.extras & modes[m]) && (gj2.extras & modes[m]) &&   /* (an arena adds the pickups) */
               gj1.extras == srv.game.extras && gj2.extras == srv.game.extras);
@@ -1082,7 +1104,17 @@ static void test_lobby_features(void)
     CHECK(!seen_line(&na, "admin now"));                 /* (that was for Dora alone) */
     CHECK(srv.state == SRV_RUNNING);
     netc_chat(&nd, "/restart");
-    for (start = net_ms(); net_ms() - start < 3500;) { server_step(&srv); netc_step(&na); netc_step(&nb); netc_step(&nc); netc_step(&nd); net_sleep(1); }
+    for (start = net_ms(); net_ms() - start < 3500;) {
+        server_step(&srv);
+        netc_step(&na);
+        netc_step(&nb);
+        netc_step(&nc);
+        netc_step(&nd);
+        play(&na, &g3, &ta, &sa, 0);
+        play(&nb, &c1, &tb, &sb, 1);
+        play(&nc, &g4, &tc, &scc, 2);
+        net_sleep(1);
+    }
     CHECK(srv.state == SRV_LOBBY);
     CHECK(nd.next_extras == EXTRA_HARDPOINT);
     CHECK(!strcmp(nd.next_map, "Second Map"));          /* the rotation moved on */
@@ -1119,7 +1151,17 @@ static void test_lobby_features(void)
         CHECK(srv.ms.extras == 0);
         CHECK(srv.ms.seed == rm_seed && na.slot >= 0 && na.slot < MATCH_PLAYERS && srv.ms.team[na.slot] == rm_team);
         netc_chat(&nd, "/restart");
-        for (start = net_ms(); net_ms() - start < 3500;) { server_step(&srv); netc_step(&na); netc_step(&nb); netc_step(&nc); netc_step(&nd); net_sleep(1); }
+        for (start = net_ms(); net_ms() - start < 3500;) {
+            server_step(&srv);
+            netc_step(&na);
+            netc_step(&nb);
+            netc_step(&nc);
+            netc_step(&nd);
+            play(&na, &g3, &ta, &sa, 0);
+            play(&nb, &c1, &tb, &sb, 1);
+            play(&nc, &g4, &tc, &scc, 2);
+            net_sleep(1);
+        }
     }
     {
         char out[600];
@@ -1144,6 +1186,62 @@ static void test_lobby_features(void)
 
 /* audit regressions: a command is answered (so the game stops resending it, /login's password too);
  * changing weather travels; a bad cached map is fetched again; history past a full record isn't sent */
+/* Protocol 41: after the WELCOME the server trusts a packet only with the player's session token, not
+ * for its source address alone (which can be forged). Sent from the player's own socket here: the
+ * same address and port a forger would put in its packets. */
+static void test_session(void)
+{
+    static Server sv;
+    static NetClient np;
+    ServerConfig cfg;
+    uint16_t port = free_port();
+    uint32_t start;
+    uint8_t b[64];
+    Pack k;
+    server_default_config(&cfg);
+    cfg.min_players = 2;
+    CHECK(server_open(&sv, port, &cfg, NULL) == 0);
+    CHECK(netc_open(&np, "127.0.0.1", port, "Sam", "", NULL, TANK_LIGHT, STEER_TANK) == 0);
+    for (start = net_ms(); net_ms() - start < 3000 && np.state != NC_LOBBY;) { server_step(&sv); netc_step(&np); net_sleep(1); }
+    CHECK(np.state == NC_LOBBY && np.session_on && server_people(&sv) == 1);
+    {
+        const SrvClient *c = NULL;
+        int i;
+        for (i = 0; i < NET_LOBBY_MAX; i++) if (sv.c[i].used && sv.c[i].authed) c = &sv.c[i];
+        CHECK(c && c->session_on && !memcmp(c->session, np.session, NET_SESSION));
+    }
+    /* a forged BYE: no token, then a wrong one. The player stays */
+    pk_init(&k, b, sizeof b); pk_header(&k, NM_BYE); pk_u8(&k, 0);
+    net_send(np.sock, &np.server, b, k.n);
+    memset(b + k.n, 0x5a, NET_SESSION);
+    net_send(np.sock, &np.server, b, k.n + NET_SESSION);
+    {   /* a forged chat line: not passed on */
+        Pack ck;
+        uint8_t cb[64];
+        pk_init(&ck, cb, sizeof cb); pk_header(&ck, NM_CHAT); pk_u32(&ck, 999); pk_str(&ck, "forged words", 40);
+        net_send(np.sock, &np.server, cb, ck.n);
+    }
+    for (start = net_ms(); net_ms() - start < 400;) { server_step(&sv); netc_step(&np); net_sleep(1); }
+    CHECK(server_people(&sv) == 1 && np.state == NC_LOBBY && !seen_line(&np, "forged words"));
+    /* the game's own packets still get through: a chat line arrives */
+    netc_chat(&np, "real words");
+    for (start = net_ms(); net_ms() - start < 1000 && !seen_line(&np, "real words");) { server_step(&sv); netc_step(&np); net_sleep(1); }
+    CHECK(seen_line(&np, "real words"));
+    /* and with the right token, a BYE is the player's own: gone */
+    memcpy(b + k.n, np.session, NET_SESSION);
+    net_send(np.sock, &np.server, b, k.n + NET_SESSION);
+    for (start = net_ms(); net_ms() - start < 400 && server_people(&sv);) { server_step(&sv); net_sleep(1); }
+    CHECK(server_people(&sv) == 0);
+    netc_close(&np);
+    server_close(&sv);
+    CHECK(!sv.sock_open);
+    server_close(&sv);                                   /* (twice: harmless, and never closes descriptor 0) */
+    {   /* the system's generator, and two draws differ */
+        uint8_t r1[32], r2[32];
+        CHECK(net_random(r1, sizeof r1) == 0 && net_random(r2, sizeof r2) == 0 && memcmp(r1, r2, sizeof r1));
+    }
+}
+
 static void test_audit_fixes(void)
 {
     static Server sv;
@@ -1208,7 +1306,9 @@ static void test_audit_fixes(void)
         pk_init(&k, hb, sizeof hb);
         pk_header(&k, NM_HISTREQ);
         pk_u32(&k, sv.replay.ticks + 1);                 /* past the record: nothing (it used to read past it) */
-        net_send(nq.sock, &nq.server, hb, k.n);
+        CHECK(nq.session_on);
+        memcpy(hb + k.n, nq.session, NET_SESSION);       /* (as the game sends it: with its session) */
+        net_send(nq.sock, &nq.server, hb, k.n + NET_SESSION);
         for (start = net_ms(); net_ms() - start < 100;) { server_step(&sv); net_sleep(1); }
     }
     netc_close(&nq);
@@ -1327,7 +1427,7 @@ static void test_spectator_ending(void)
     ServerConfig cfg;
     uint16_t port = free_port();
     uint32_t start, played = 0, watched = 0;
-    int player_started = 0, watcher_started = 0;
+    int player_started = 0, watcher_started = 0, saw_pending = 0, checked_stale = 0;
     server_default_config(&cfg);
     cfg.min_players = 1;
     cfg.countdown_ms = 100;
@@ -1335,6 +1435,7 @@ static void test_spectator_ending(void)
     cfg.allow_watching = 1;
     cfg.spectator_delay_s = 1;
     cfg.base.time_limit = 2;
+    cfg.base.seed = 77;
     CHECK(server_open(&srv, port, &cfg, NULL) == 0);
     CHECK(netc_open(&n1, "127.0.0.1", port, "Player", "", NULL, TANK_LIGHT, STEER_TANK) == 0);
     CHECK(netc_open(&n2, "127.0.0.1", port, "Watcher", "", NULL, TANK_LIGHT, STEER_TANK) == 0);
@@ -1346,9 +1447,39 @@ static void test_spectator_ending(void)
     for (start = net_ms(); net_ms() - start < 8000 && n2.state != NC_ENDED;) {
         server_step(&srv); netc_step(&n1); netc_step(&n2);
         play(&n1, &c1, &played, &player_started, 0);
-        play(&n2, &c2, &watched, &watcher_started, 0);
+        if (watched >= 20 && !checked_stale) {
+            NetAddr to;
+            uint8_t bytes[32];
+            Pack packet;
+            CHECK(!net_resolve("127.0.0.1", net_port(n2.sock), &to));
+            for (int partial = 0; partial < 2; partial++) {
+                pk_init(&packet, bytes, sizeof bytes);
+                pk_header(&packet, NM_END);
+                pk_u8(&packet, 0);
+                pk_u32(&packet, srv.tick);
+                if (!partial)
+                    pk_u32(&packet, n2.assignment + 1);
+                CHECK(net_send(srv.sock, &to, bytes, packet.n) == packet.n);
+                for (int wait = 0; wait < 10; wait++) {
+                    netc_step(&n2);
+                    net_sleep(1);
+                }
+                CHECK(n2.state == NC_RUNNING && !n2.end_pending);
+            }
+            checked_stale = 1;
+        }
+        /* Deliberately stop consuming the spectator stream before the final tick.
+         * NM_END must not terminate playback while this tail is buffered. */
+        if (n2.end_pending) {
+            saw_pending = 1;
+            CHECK(n2.state == NC_RUNNING);
+        }
+        if (watched < 20 || saw_pending)
+            play(&n2, &c2, &watched, &watcher_started, 0);
         net_sleep(1);
     }
+    trace_state("spectator ending", &srv, &n1, &n2);
+    CHECK(checked_stale && saw_pending);
     CHECK(n2.state == NC_ENDED && watched > 0 && watched == srv.tick);
     CHECK(game_checksum(&c2) == game_checksum(&srv.game));
     {
@@ -1361,8 +1492,33 @@ static void test_spectator_ending(void)
     server_close(&srv);
 }
 
-int main(void)
-{
+int main(int argc, char **argv) {
+    const char *scenario = argc > 1 ? argv[1] : "all";
+#ifdef OFP_NET_TEST_CLOCK
+    const char *virtual_start = getenv("OFP_NET_VIRTUAL_START");
+    if (virtual_start)
+        net_test_clock_set((uint32_t)strtoul(virtual_start, NULL, 10));
+#endif
+    const char *trace = getenv("OFP_NET_TRACE");
+    if (trace) {
+        trace_file = fopen(trace, "w");
+        if (!trace_file)
+            return 2;
+        fprintf(trace_file,
+                "scenario,ms,seed,mode,server_state,tick,a_state,a_have,a_used,b_state,b_have,b_used\n");
+    }
+    if (strcmp(scenario, "all")) {
+        if (!strcmp(scenario, "modes"))
+            test_modes_online();
+        else if (!strcmp(scenario, "spectator"))
+            test_spectator_ending();
+        else
+            return 2;
+        if (trace_file)
+            fclose(trace_file);
+        return failures ? 1 : 0;
+    }
+
     test_replay(0);
     test_replay(1);
     test_server_bot_commands();
@@ -1379,9 +1535,12 @@ int main(void)
     test_limits();
     test_join();
     test_versions();
+    test_session();
     test_audit_fixes();
     test_spectator_ending();
     test_ipv6();
+    if (trace_file)
+        fclose(trace_file);
     if (failures) { printf("%d net test(s) FAILED\n", failures); return 1; }
     printf("all replay and network tests passed\n");
     return 0;

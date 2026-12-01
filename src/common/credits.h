@@ -2,10 +2,12 @@
  * Shared scrolling credits, ASCII for the native 16-colour client. */
 #ifndef OFP_CREDITS_H
 #define OFP_CREDITS_H
+#include "common/build_info.h"
 typedef struct { const char *text; int heading; } CreditLine;
 static const CreditLine ofp_credits[] = {
     { "OPENFP", 1 },
     { "An open remake", 0 },
+    { OFP_BUILD_LABEL, 0 },
     { "Code, art and maps", 0 },
     { "OpenFP contributors", 0 },
     { "MIT licence", 0 },

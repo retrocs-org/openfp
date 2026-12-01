@@ -9,7 +9,7 @@ function ofp_settings(): array
 {
     static $cfg = null;
     if ($cfg !== null) return $cfg;
-    $file = __DIR__ . '/../config.inc.php';
+    $file = PHP_SAPI==='cli'&&defined('OFP_CONFIG_FILE')?OFP_CONFIG_FILE:__DIR__ . '/../config.inc.php';
     if (!is_file($file)) $file = __DIR__ . '/../config.inc.example.php';
     $cfg = require $file;
     $cfg['listing'] = array_merge(['expire_after' => 180, 'probe' => true, 'probe_timeout' => 1.5, 'rate_limit' => 60,
@@ -116,7 +116,6 @@ function ofp_list(): array
     $db = ofp_db();
     ofp_expire();
     $hide = in_array('hidden', ofp_columns('servers'), true) ? ' WHERE hidden = 0' : '';
-    if (in_array('cloud_server',ofp_columns('servers'),true)) $hide .= ($hide ? ' AND' : ' WHERE') . ' cloud_server IS NOT NULL';   // (join-code only: not listed)
     $servers = $db->query("SELECT * FROM servers$hide ORDER BY players DESC, name")->fetchAll();
     $hours = (int)$cfg['history_hours'];
     $since = time() - $hours * 3600;
@@ -325,7 +324,7 @@ function ofp_store_match(array $m, ?string $replay): int
     $db = ofp_db();
     $db->prepare('INSERT INTO matches(host, port, server_name, ended, seconds, mode, goal, world, map, winner, players, has_replay)
                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-       ->execute([$m['host'], $m['port'], $m['server_name'], time(), $m['seconds'], $m['mode'], $m['goal'] ?? 'flag', $m['world'], $m['map'],
+       ->execute([$m['host'], $m['port'], $m['server_name'], $m['ended']??time(), $m['seconds'], $m['mode'], $m['goal'] ?? 'flag', $m['world'], $m['map'],
                   $m['winner'], json_encode($m['players']), $replay !== null ? 1 : 0]);
     $id = (int)$db->lastInsertId();
     if ($replay !== null) {
@@ -334,10 +333,13 @@ function ofp_store_match(array $m, ?string $replay): int
         $q->bindValue(2, $replay, PDO::PARAM_LOB);
         $q->execute();
     }
-    // keep each server's last 500 matches and the last 90 days
-    $old = $db->prepare('SELECT id FROM matches WHERE (host = ? AND port = ? AND id <= ?) OR ended < ?');
-    $old->execute([$m['host'], $m['port'], $id - 500, time() - 90 * 86400]);
-    foreach ($old->fetchAll(PDO::FETCH_COLUMN) as $gone) {
+    // Count this server's rows, not IDs allocated to other servers. Aggregate
+    // career totals are independent of these expiring details/replays.
+    $old=$db->prepare('SELECT id FROM matches WHERE host=? AND port=? ORDER BY id DESC LIMIT 18446744073709551615 OFFSET 500');
+    $old->execute([$m['host'],$m['port']]);$goneIds=$old->fetchAll(PDO::FETCH_COLUMN);
+    $old=$db->prepare('SELECT id FROM matches WHERE ended<? AND id<>?');$old->execute([time()-90*86400,$id]);
+    $goneIds=array_unique([...$goneIds,...$old->fetchAll(PDO::FETCH_COLUMN)]);
+    foreach ($goneIds as $gone) {
         $db->prepare('DELETE FROM account_results WHERE match_id = ?')->execute([$gone]);
         $db->prepare('DELETE FROM replays WHERE match_id = ?')->execute([$gone]);
         $db->prepare('DELETE FROM matches WHERE id = ?')->execute([$gone]);
@@ -426,7 +428,7 @@ function ofp_schema_behind(): ?int
 
 // ---- 0.4: players --------------------------------------------------------------------
 
-const OFP_TANKS = ['Jackal', 'Bison', 'Mammoth'];
+const OFP_TANKS = ['Jackal', 'Bison', 'Mammoth', 'Rhino'];
 const OFP_ACHIEVEMENTS = [                               // (as src/common/achieve.c)
     ['Victory', 'Win a match'], ['Untouchable', 'Win, losing no tank'], ['Tank Buster', '3 tanks in one match'],
     ['Rescuer', '5 men saved in a match'], ['Lifesaver', '100 men saved in all'], ['Heli Hunter', 'Shoot down a helicopter'],
@@ -447,7 +449,7 @@ function ofp_player(string $name, ?string $host = null, ?int $port = null): arra
         $q->execute([$like]);
     }
     $p = ['name' => $name, 'matches' => 0, 'wins' => 0, 'kills' => 0, 'score' => 0, 'rating' => null, 'history' => [],
-          'tanks' => [0, 0, 0], 'worlds' => [], 'ach' => 0, 'servers' => [], 'recent' => []];
+          'tanks' => [0, 0, 0, 0], 'worlds' => [], 'ach' => 0, 'servers' => [], 'recent' => []];
     foreach ($q->fetchAll() as $m) {
         foreach (json_decode($m['players'] ?: '[]', true) ?: [] as $pl) {
             if (!empty($pl['bot']) || strcasecmp($pl['name'], $name)) continue;
@@ -468,7 +470,7 @@ function ofp_player(string $name, ?string $host = null, ?int $port = null): arra
             $p['ach'] |= (int)($pl['ach'] ?? 0);
             $p['recent'][] = ['id' => (int)$m['id'], 'ended' => (int)$m['ended'], 'map' => $m['map'], 'world' => $m['world'],
                               'server' => $m['server_name'], 'won' => (int)$pl['won'], 'change' => (int)$pl['change'],
-                              'kills' => (int)$pl['kills'], 'replay' => (int)$m['has_replay']];
+                              'contributions'=>$pl['contributions']??null, 'kills' => (int)$pl['kills'], 'replay' => (int)$m['has_replay']];
         }
     }
     $p['recent'] = array_reverse(array_slice($p['recent'], -15));
@@ -513,6 +515,15 @@ function ofp_forget(string $name, ?string $host = null, ?int $port = null): arra
 {
     $db = ofp_db();
     $n = ['leaders' => 0, 'matches' => 0, 'maps' => 0];
+    if($host===null){
+        require_once __DIR__.'/accounts.php';
+        $db->beginTransaction();try{
+            $q=$db->prepare('SELECT * FROM accounts WHERE username_key=? FOR UPDATE');$q->execute([strtolower($name)]);$account=$q->fetch(PDO::FETCH_ASSOC);
+            if($account)ofp_erasure_enqueue($db,$account);$db->commit();
+        }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+        if($account){try{ofp_erasure_run($db,48,0.25,$account['id']);}catch(Throwable $e){error_log('OpenFP account anonymization is pending.');}return $n+['queued'=>ofp_erasure_status($db,$account['id'])!==null];}
+    }
+
     $where = $host !== null ? ' AND host = ? AND port = ?' : '';
     $args = $host !== null ? [$host, $port] : [];
     $q = $db->prepare("DELETE FROM leaders WHERE name = ?$where");
@@ -532,9 +543,10 @@ function ofp_forget(string $name, ?string $host = null, ?int $port = null): arra
         $q = $db->prepare("UPDATE gallery SET author = '' WHERE author = ?");
         $q->execute([$name]);
         $n['maps'] = $q->rowCount();
+        $db->prepare("UPDATE gallery_meta SET header_author='',contact='',search_text=LOWER((SELECT name FROM gallery WHERE id=map_id)) WHERE map_id IN (SELECT id FROM gallery WHERE author='')")->execute();
         $q=$db->prepare('SELECT id FROM accounts WHERE username_key = ?' . ($db->inTransaction() ? ' FOR UPDATE' : ''));$q->execute([strtolower($name)]);$id=$q->fetchColumn();
         if ($id) {
-            foreach (['account_client_preferences','account_preferences','account_results','account_sessions','account_tickets','account_resets','account_devices','account_email_changes','account_verifications'] as $table)
+            foreach (['account_map_favorites','account_map_drafts','account_career','account_client_preferences','account_preferences','account_results','account_sessions','account_tickets','account_resets','account_devices','account_email_changes','account_verifications'] as $table)
                 $db->prepare("DELETE FROM $table WHERE account_id = ?")->execute([$id]);
             $db->prepare('DELETE FROM accounts WHERE id = ?')->execute([$id]);
         }
@@ -561,33 +573,22 @@ function ofp_map_details(string $header): array
     return $details;
 }
 
-// Filter before limiting the results, so an older matching map is not lost behind newer maps.
-function ofp_gallery_maps(string $world = '', string $mode = '', int $limit = 200, ?PDO $db = null): array
-{
-    $limit = max(1, min(300, $limit));
-    $db ??= ofp_db();
-    $rows = [];
-    for ($offset = 0; count($rows) < $limit; $offset += 300) {
-        $q = $db->prepare("SELECT id, name, author, world, time, size, uploaded, downloads,
-            SUBSTRING_INDEX(text, CONCAT(CHAR(10), 'tiles', CHAR(10)), 1) AS map_header
-            FROM gallery WHERE hidden = 0" . ($world !== '' ? ' AND world = ?' : '')
-            . ' ORDER BY uploaded DESC, id DESC LIMIT 300 OFFSET ' . $offset);
-        $q->execute($world !== '' ? [$world] : []);
-        $batch = $q->fetchAll();
-        foreach ($batch as $m) {
-            $details = ofp_map_details($m['map_header']);
-            $m['modes'] = ofp_map_modes($details, $m['world']);
-            if ($mode !== '' && !in_array($mode, $m['modes'], true)) continue;
-            if ($m['author'] && $details['author'] !== '') $m['author'] = $details['author'];
-            $m['description'] = $details['description'];
-            $m['contact'] = $details['contact'];
-            unset($m['map_header']);
-            $rows[] = $m;
-            if (count($rows) === $limit) break;
-        }
-        if (count($batch) < 300) break;
-    }
-    return $rows;
+require_once __DIR__.'/gallery-index.php';
+function ofp_gallery_maps(string $world='',string $mode='',int $limit=200,?PDO $db=null,int $skip=0,string $search='',array $ids=[]): array {
+    $db??=ofp_db();$params=[];$where=['g.hidden=0'];
+    $ids=array_slice(array_values(array_unique(array_filter(array_map('intval',$ids),fn($id)=>$id>0))),0,64);
+    if($ids){$where[]='g.id IN ('.implode(',',array_fill(0,count($ids),'?')).')';$params=$ids;}
+    else $where[]='(v.map_id IS NULL OR s.latest_id=g.id)';
+    if($world!==''){$where[]='g.world=?';$params[]=$world;}
+    if($mode!==''){$where[]='EXISTS (SELECT 1 FROM gallery_modes gm WHERE gm.map_id=g.id AND gm.mode=?)';$params[]=$mode;}
+    if($search!==''){$where[]="m.search_text LIKE ? ESCAPE '!'";$params[]=ofp_gallery_like($search);}
+    $q=$db->prepare("SELECT g.id,g.name,CASE WHEN g.author<>'' AND m.header_author<>'' THEN m.header_author ELSE g.author END AS author,g.world,g.time,g.size,g.uploaded,g.downloads,m.description,m.contact,
+        COALESCE(v.series_id,0) AS series_id,COALESCE(v.revision,0) AS revision,CASE WHEN latest.hidden=0 THEN s.latest_id ELSE 0 END AS latest_id,(s.owner_id IS NOT NULL) AS verified_creator,COALESCE(lv.revision,0) AS latest_revision
+        FROM gallery g JOIN gallery_meta m ON m.map_id=g.id LEFT JOIN map_versions v ON v.map_id=g.id LEFT JOIN map_series s ON s.id=v.series_id LEFT JOIN gallery latest ON latest.id=s.latest_id LEFT JOIN map_versions lv ON lv.map_id=s.latest_id WHERE ".implode(' AND ',$where).' ORDER BY g.uploaded DESC,g.id DESC LIMIT '.max(1,min(300,$limit)).' OFFSET '.max(0,min(1000000,$skip)));
+    $q->execute($params);$rows=$q->fetchAll(PDO::FETCH_ASSOC);if(!$rows)return [];
+    $q=$db->prepare('SELECT map_id,mode FROM gallery_modes WHERE map_id IN ('.implode(',',array_fill(0,count($rows),'?')).') ORDER BY mode');$q->execute(array_column($rows,'id'));$modes=[];
+    foreach($q->fetchAll(PDO::FETCH_ASSOC) as $m)$modes[$m['map_id']][]=$m['mode'];
+    foreach($rows as &$m)$m['modes']=$modes[$m['id']]??[];return $rows;
 }
 
 // a gallery map's picture: 64 x 64 characters (a tile's letter for each 2 x 2 of the map, or P/E a camp,
@@ -631,7 +632,7 @@ function ofp_map_thumbs(array $ids): array
     $ids = array_slice(array_values(array_unique(array_filter(array_map('intval', $ids)))), 0, 60);
     if (!$ids) return [];
     $db = ofp_db();
-    $q = $db->prepare('SELECT id, thumb, text FROM gallery WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
+    $q = $db->prepare('SELECT id, thumb, text FROM gallery WHERE hidden=0 AND id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
     $q->execute($ids);
     $out = [];
     $keep = $db->prepare('UPDATE gallery SET thumb = ? WHERE id = ?');

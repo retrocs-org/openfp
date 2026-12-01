@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "platform/sdl2/pref_path.h"
+#include "common/atomic_file.h"
 #include <SDL.h>
 #include <stdio.h>
 #ifndef _WIN32
@@ -156,11 +157,18 @@ int settings_load(Settings *s)
         else if (!strcmp(line, "weather"))    s->weather = clampi(atoi(v), 0, 1);
         else if (!strcmp(line, "auto_effects")) s->auto_effects = atoi(v) != 0;
         else if (!strcmp(line, "stick_deadzone")) s->stick_deadzone = clampi(atoi(v), 12, 50);
+        else if (!strcmp(line, "high_contrast")) s->high_contrast = atoi(v) != 0;
+        else if (!strcmp(line, "reduced_flashes")) s->reduced_flashes = atoi(v) != 0;
         else if (!strcmp(line, "weather_effects")) s->weather_effects = atoi(v) != 0;
         else if (!strcmp(line, "extras"))     s->extras = clampi(atoi(v), 0, 3);
         else if (!strcmp(line, "power_save")) s->power_save = atoi(v) != 0;
         else if (!strcmp(line, "local_mode")) s->local_type = clampi(atoi(v), 0, 5);   /* (5: CLASSIC) */
         else if (!strcmp(line, "marks")) s->red_marks = atoi(v) != 0;
+        else if (!strcmp(line, "browser_compatible")) s->browser_compatible = clampi(atoi(v), 0, 1);
+        else if (!strcmp(line, "browser_slots")) s->browser_slots = clampi(atoi(v), 0, 1);
+        else if (!strcmp(line, "browser_password")) s->browser_password = clampi(atoi(v), 0, 2);
+        else if (!strcmp(line, "browser_goal")) s->browser_goal = clampi(atoi(v), 0, 7);
+        else if (!strcmp(line, "browser_sort")) s->browser_sort = clampi(atoi(v), 0, 2);
         else if (!strcmp(line, "quick_goal")) s->quick_goal = clampi(atoi(v), 0, 7);
         else if (!strcmp(line, "explosions")) s->explosions = clampi(atoi(v), 0, EXPLOSION_STYLES - 1);
         else if (!strcmp(line, "ground_fires")) s->ground_fires = atoi(v) != 0;
@@ -179,6 +187,17 @@ int settings_load(Settings *s)
         else if (!strcmp(line, "favourite") && s->nfavs < 16)    snprintf(s->favs[s->nfavs++], sizeof s->favs[0], "%s", v);
         else if (!strcmp(line, "recent") && s->nrecent < 10)     snprintf(s->recent[s->nrecent++], sizeof s->recent[0], "%s", v);
         else if (!strcmp(line, "friend") && s->nfriends < 24)    snprintf(s->friends[s->nfriends++], sizeof s->friends[0], "%s", v);
+        else if (!strcmp(line, "gallery_favourite") && s->n_gallery_favs < 64) {
+            char *end; long id = strtol(v, &end, 10);
+            int duplicate = 0;
+            for (int k = 0; k < s->n_gallery_favs; k++) duplicate |= s->gallery_favs[k] == id;
+            if (!*end && id > 0 && id <= 2147483647 && !duplicate) s->gallery_favs[s->n_gallery_favs++] = (int)id;
+        }
+        else if (!strcmp(line, "gallery_world")) s->gallery_world = clampi(atoi(v), 0, 8);
+        else if (!strcmp(line, "gallery_mode")) s->gallery_mode = clampi(atoi(v), 0, 8);
+        else if (!strcmp(line, "gallery_favorites")) s->gallery_favorites = atoi(v) != 0;
+        else if (!strcmp(line, "gallery_listing")) snprintf(s->gallery_listing, sizeof s->gallery_listing, "%s", v);
+        else if (!strcmp(line, "gallery_search")) snprintf(s->gallery_search, sizeof s->gallery_search, "%.63s", v);
         else if (!strcmp(line, "player_key") && strlen(v) >= 64) {
             int i, ok = 1;
             for (i = 0; i < 32 && ok; i++) { unsigned x; ok = sscanf(v + i * 2, "%2x", &x) == 1; s->player_key[i] = (unsigned char)x; }
@@ -216,15 +235,8 @@ int settings_load(Settings *s)
 
 int settings_save(const Settings *s)
 {
-    /* only the user may read it: it holds the player key (and the server password) */
-#ifndef _WIN32
-    mode_t old = umask(077);                             /* a new file: rw for the user only */
-    FILE *f = fopen(settings_path(), "w");
-    umask(old);
-    chmod(settings_path(), 0600);                        /* (and one written before) */
-#else
-    FILE *f = fopen(settings_path(), "w");
-#endif
+    AtomicFile file;
+    FILE *f = atomic_file_open(&file, settings_path());
     int p, a;
     if (!f) return -1;
     fprintf(f, "# OpenFP settings, written by the game\nversion=4\n");
@@ -232,10 +244,13 @@ int settings_save(const Settings *s)
             s->mode, s->ai_level, s->steer == STEER_DIRECT ? "original" : "tank", s->zoom, time_name(s->night),
             s->fullscreen, s->volume);
     fprintf(f, "powerups=%d\n", s->powerups);
+    fprintf(f, "high_contrast=%d\nreduced_flashes=%d\n", s->high_contrast, s->reduced_flashes);
     fprintf(f, "auto_effects=%d\nstick_deadzone=%d\n", s->auto_effects, s->stick_deadzone);
     fprintf(f, "radar_detail=%d\nweather_effects=%d\nmatch_lives=%d\n", s->radar, s->weather_effects, s->match_lives);
     fprintf(f, "sides=%d\nweather=%d\nadapt_skill=%d\nextras=%d\n", s->sides, s->weather, s->adapt_skill, s->extras);
     fprintf(f, "explosions=%d\nground_fires=%d\n", s->explosions, s->ground_fires);
+    fprintf(f, "browser_compatible=%d\nbrowser_slots=%d\nbrowser_password=%d\nbrowser_goal=%d\nbrowser_sort=%d\n",
+            s->browser_compatible, s->browser_slots, s->browser_password, s->browser_goal, s->browser_sort);
     fprintf(f, "marks=%d\neffects=%d\nquick_goal=%d\n", s->red_marks, s->effects, s->quick_goal);
     fprintf(f, "map_size=%s\n", s->map_size == SIZE_ANY ? "any" :
             map_size_name[s->map_size >= 0 && s->map_size < MAP_SIZES ? s->map_size : SIZE_LARGE]);
@@ -252,6 +267,10 @@ int settings_save(const Settings *s)
     }
     fprintf(f, "host_time=%d\nhost_rule=%d\nhost_start=%d\nhost_watch=%d\nhost_maps=%d\n", s->host_time, s->host_rule,
             s->host_start, s->host_watch, s->host_maps);
+    fprintf(f, "gallery_world=%d\ngallery_mode=%d\ngallery_favorites=%d\ngallery_search=%s\n",
+            s->gallery_world, s->gallery_mode, s->gallery_favorites, s->gallery_search);
+    fprintf(f, "gallery_listing=%s\n", s->gallery_listing);
+    for (int k = 0; k < s->n_gallery_favs && k < 64; k++) fprintf(f, "gallery_favourite=%d\n", s->gallery_favs[k]);
     fprintf(f, "direct_save=%d\n", s->direct_save);
     { int i; for (i = 0; i < s->n_mine; i++) fprintf(f, "my_server=%s%s%s\n", s->mine[i], s->mine_pw[i][0] ? " " : "", s->mine_pw[i]); }
     fprintf(f, "rejoin=%s\nrejoin_until=%ld\n", s->rejoin, s->rejoin_until);
@@ -270,8 +289,7 @@ int settings_save(const Settings *s)
             const char *k1 = key_save_name(s->keys[p][a][1]);
             fprintf(f, "p%d_%s=%s%s%s\n", p + 1, act_names[a], k0, k1[0] ? "," : "", k1);
         }
-    fclose(f);
-    return 0;
+    return atomic_file_commit(&file);
 }
 
 void settings_add_mine(Settings *s, const char *addr, const char *pw)

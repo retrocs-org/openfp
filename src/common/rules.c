@@ -88,6 +88,89 @@ uint32_t net_rules(void)
             h = (h ^ play(&ms, NULL, 600)) * 16777619u;
         }
     }
+    {   /* a map's scripted events: zones, every condition, building, blasting, weather and the end */
+        const Base *camp;
+        const Structure *target = NULL;
+        int i, bx = 0, by = 0;
+        char add[640];
+        char *tiles;
+        unsigned n;
+        game_init(&g, 4243, BIOME_DESERT);
+        camp = &g.bases[TEAM_PLAYER];
+        for (i = 0; i < g.map.num_st && !target; i++)   /* a building out in the country */
+            if (g.map.st[i].hp && !(struct_info[g.map.st[i].type].flags & SF_INDESTRUCTIBLE) &&
+                g.map.sid[g.map.st[i].y][g.map.st[i].x] == i + 1 && (g.map.st[i].x > camp->x1 + 4 || g.map.st[i].y < camp->y0 - 4))
+                target = &g.map.st[i];
+        for (i = 0; i < 400 && !bx; i++) {               /* open ground for a gun, below the camp's way out */
+            int x = camp->spawn_tx + i % 20 - 10, y = camp->y0 - 6 - i / 20;
+            if (x > 1 && y > 1 && x < g.map.w - 2 && y < g.map.h - 2 && g.map.type[y][x] == TILE_SAND && !g.map.sid[y][x]) { bx = x; by = y; }
+        }
+        n = mapfile_save(&g.map, g.bases, BIOME_DESERT, "Rules events", map, sizeof map - sizeof add);
+        tiles = n ? strstr(map, "\ntiles\n") : NULL;
+        if (tiles && target && bx) {                     /* (built by hand: no stdio, for the web's core) */
+            const int v[11] = { camp->spawn_tx - 3, camp->spawn_ty - 3, target->x > 0 ? target->x - 1 : 0,
+                                target->y > 0 ? target->y - 1 : 0, struct_info[target->type].w + 2,
+                                struct_info[target->type].h + 2, bx, by, bx, by, 0 };
+            static const char *const parts[] = {
+                "\nzone=1 ", " ", " 8 8\nzone=2 ", " ", " ", " ",
+                "\ntrigger=enter 1 camp -> message any Contact\ntrigger=time 2 -> build cannon fortress ", " ",
+                "\ntrigger=after 2 1 -> destroy ", " ", "\ntrigger=time 4 -> destroy zone 2\ntrigger=destroyed ", " ",
+                " -> weather storm\ntrigger=after 5 repeat -> message camp Storm\ntrigger=rescued any 1 -> message any Saved"
+                "\ntrigger=kills fortress 1 -> win fortress\ntrigger=time 7 -> draw" };
+            const int tv[2] = { target->x, target->y };
+            int k = 0, p, value = 0;
+            for (p = 0; p < (int)(sizeof parts / sizeof parts[0]); p++) {
+                const char *q = parts[p];
+                char digits[12];
+                int nd = 0, num;
+                while (*q && k < (int)sizeof add - 1) add[k++] = *q++;
+                if (p == (int)(sizeof parts / sizeof parts[0]) - 1) break;
+                num = value < 10 ? v[value] : 0;
+                if (p == 10 || p == 11) num = tv[p - 10];   /* (the destroyed building's tile) */
+                else value++;
+                if (num < 0) num = 0;
+                do digits[nd++] = (char)('0' + num % 10); while ((num /= 10) > 0 && nd < 11);
+                while (nd && k < (int)sizeof add - 1) add[k++] = digits[--nd];
+            }
+            memmove(tiles + k, tiles, strlen(tiles) + 1);
+            memcpy(tiles, add, (size_t)k);
+        }
+        memset(&ms, 0, sizeof ms);
+        ms.seed = 4243; ms.biome = BIOME_DESERT; ms.camp_garages = 4; ms.players = 1; ms.cls[0] = TANK_MEDIUM; ms.ai_level = AI_HARD;
+        h = (h ^ play(&ms, map, 400)) * 16777619u;
+    }
+    {   /* water: a lake outside the camp, a shallow shore round deep water that sinks tanks;
+         * and on Volcanic the same shore is a hot crust round lava */
+        static const uint8_t worlds[2] = { BIOME_JUNGLE, BIOME_VOLCANIC };
+        int w2;
+        for (w2 = 0; w2 < 2; w2++) {
+            const Base *camp;
+            char *tiles;
+            unsigned n;
+            int x, y;
+            game_init(&g, 4244u + (uint32_t)w2, (Biome)worlds[w2]);
+            camp = &g.bases[TEAM_PLAYER];
+            for (y = camp->y0 - 16; y <= camp->y0 - 3; y++)
+                for (x = camp->spawn_tx - 9; x <= camp->spawn_tx + 9; x++) {
+                    int dx = x - camp->spawn_tx, dy = y - (camp->y0 - 10), d = dx * dx + dy * dy * 2;
+                    if (x < 2 || y < 2 || x >= g.map.w - 2 || y >= g.map.h - 2 || g.map.sid[y][x] || d > 72) continue;
+                    map_set(&g.map, x, y, d > 24 ? TILE_SHALLOW : dx == 0 || dx == 1 ? TILE_BRIDGE : TILE_WATER);   /* (a bridge across) */
+                }
+            n = mapfile_save(&g.map, g.bases, (Biome)worlds[w2], "Rules water", map, sizeof map - 64);
+            tiles = n ? strstr(map, "\ntiles\n") : NULL;
+            if (tiles) {
+                static const char add[] = "\nwater=sinks";
+                memmove(tiles + strlen(add), tiles, strlen(tiles) + 1);
+                memcpy(tiles, add, strlen(add));
+            }
+            memset(&ms, 0, sizeof ms);
+            ms.seed = 4244u + (uint32_t)w2; ms.biome = worlds[w2]; ms.camp_garages = 4; ms.players = 2;
+            ms.cls[0] = TANK_LIGHT; ms.cls[1] = TANK_HEAVY; ms.bot[1] = AI_HARD; ms.ai_level = AI_NORMAL;
+            h = (h ^ play(&ms, map, 500)) * 16777619u;
+        }
+    }
+    /* Bridge collapse and orientation change lockstep outcomes on existing maps. */
+    h = (h ^ 0x42524732u) * 16777619u;
     rules = h ? h : 1;
     return rules;
 }

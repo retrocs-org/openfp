@@ -52,22 +52,25 @@ if [ -f "$FROM/server.cfg" ]; then
     cp -p "$FROM/server.cfg" /etc/ofp-server/server.cfg
     echo "settings: $FROM/server.cfg -> /etc/ofp-server/server.cfg"
 fi
-for f in ofp_server.db ofp_server.db-wal ofp_server.db-shm ofp_server.log; do
+for f in ofp_server.db ofp_server.db-wal ofp_server.db-shm ofp_server.log server-owner.ini server-owner.ini.pairing; do
     if [ -f "$FROM/$f" ]; then
         [ -f "/var/lib/ofp-server/$f" ] && mv "/var/lib/ofp-server/$f" "/var/lib/ofp-server/$f.before-service"
         cp -p "$FROM/$f" /var/lib/ofp-server/
         echo "kept: $f"
     fi
 done
-for d in maps replays backups; do
+for d in maps replays backups server-owner.ini.events server-owner.ini.matches; do
     [ -d "$FROM/$d" ] && cp -rp "$FROM/$d" /var/lib/ofp-server/ && echo "kept: $d/"
 done
 # (a database or log somewhere else than the server's folder: say so, the service can't reach it)
-for k in database log_file backup_dir replays maps; do
+for k in database log_file backup_dir replays maps owner_file; do
     v=$(sed -n "s/^[[:space:]]*${k}[[:space:]]*=[[:space:]]*\([^#]*\).*/\1/p" /etc/ofp-server/server.cfg 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')
-    case "$v" in /*) echo "note: $k = $v is outside /var/lib/ofp-server: the service (ProtectSystem=strict) can't write there; make it relative" ;; esac
+    case "$v" in /var/lib/ofp-server/*) ;; /*) echo "note: $k = $v is outside /var/lib/ofp-server: the service (ProtectSystem=strict) can't write there; make it relative" ;; esac
 done
 chown -R ofp-server:ofp-server /var/lib/ofp-server
+for private in server-owner.ini server-owner.ini.pairing; do
+    [ ! -f "/var/lib/ofp-server/$private" ] || chmod 600 "/var/lib/ofp-server/$private"
+done
 chown root:ofp-server /etc/ofp-server/server.cfg
 chmod 640 /etc/ofp-server/server.cfg
 
@@ -78,6 +81,18 @@ if command -v firewall-cmd > /dev/null && firewall-cmd --state > /dev/null 2>&1;
     firewall-cmd --permanent --add-port="$PORT/udp" > /dev/null && firewall-cmd --reload > /dev/null && echo "firewall: $PORT/udp open"
 fi
 systemctl daemon-reload
+CHECK_LOG=$(mktemp)
+if ! (cd /var/lib/ofp-server && /usr/bin/ofp_server -c /etc/ofp-server/server.cfg --check) >"$CHECK_LOG" 2>&1; then
+    START=no
+    cat "$CHECK_LOG" >&2
+    if grep -Eq 'Owner credential missing\.|Server credential expired\.' "$CHECK_LOG"; then
+        echo "Get a setup PIN at https://openfp.retrocs.org/account/#my-servers before starting it:" >&2
+        echo '  cd /var/lib/ofp-server && sudo -u ofp-server /usr/bin/ofp_server -c /etc/ofp-server/server.cfg --pair' >&2
+    else
+        echo "Fix the configuration before starting the service." >&2
+    fi
+fi
+rm -f "$CHECK_LOG"
 if [ "$START" = yes ]; then
     systemctl enable --now ofp-server
     sleep 2

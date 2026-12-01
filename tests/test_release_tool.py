@@ -21,6 +21,8 @@ import release_common as common
 import release_build as build
 import release_destinations as destinations
 import release as cli
+import release_policy as policy
+import release_stage as stage
 
 
 def git(root, *args):
@@ -55,7 +57,8 @@ class Fixture(unittest.TestCase):
         self.write("THIRD-PARTY-NOTICES.md", "Fixture notices\n")
         self.write("public-website/index.php", "<?php echo 'fixture';\n")
         self.write("data/maps/builtin.txt", "fixture map\n")
-        self.write("docs/RELEASE-NOTES.md", "OpenFirePower 0.1\n\nFixture release notes.\n")
+        self.write("CHANGELOG.md", "# Changelog\n\n## 0.1 - First release\n\n### Features\n- Fixture feature.\n")
+        self.write("docs/RELEASE-NOTES.md", "# OpenFP 0.1\n\nFixture first release.\n\n## Features\nFixture feature.\n\n## Installation\nUnpack.\n\n## Source and licence\nMIT.\n\n## Version changelog\n\n## 0.1 - First release\n\n### Features\n- Fixture feature.\n")
         self.write(".gitignore", "/work/\n__pycache__/\n.env\n*.key\n")
         self.write("tests/fake_build.py", '''import os, pathlib, zipfile
 w = pathlib.Path(os.environ["WORK"])
@@ -111,6 +114,11 @@ class InputsTests(Fixture):
         self.assertIn("--msi", " ".join(build.catalog(self.root, common.DEFAULT, "0.1")["windows"]["commands"][0]))
         self.assertIn("Experimental", out.getvalue())
 
+    def test_build_revision_matches_source_and_handles_archives(self):
+        self.assertEqual(self.project.env("windows")["OFP_SOURCE_REVISION"], "unknown-source")
+        commit = self.committed()
+        self.assertEqual(self.project.env("windows")["OFP_SOURCE_REVISION"], commit[:12])
+
     def test_default_matrix_and_destinations(self):
         cfg = common.config(self.root)
         self.assertEqual(len(build.catalog(self.root, cfg, "0.1")), 5)
@@ -149,7 +157,7 @@ class InputsTests(Fixture):
             p.write_text(original)
 
     def test_local_credentials_and_generated_records_excluded(self):
-        for path in (".env", "work/release-config.json", "private.key", "release/build-records.json", "public-website/config.inc.php", "data/styles/imported/a.png"):
+        for path in (".env", "work/release-config.json", "private.key", "diagnostics.json", "diagnostics.json.bak", "server-owner.ini.events/server/event.event", "custom-owner.events/server/event.event", "release/build-records.json", "public-website/config.inc.php", "data/styles/imported/a.png"):
             self.write(path, "fixture secret\n")
         files = common.source_files(self.root)
         self.assertFalse(any("fixture secret" in (self.root / p).read_text() for p in files))
@@ -192,7 +200,7 @@ class BuildTests(Fixture):
         self.project.verify_manifest(manifest)
         self.assertIsNone(manifest["commit"])
         self.assertEqual(manifest["runtime_checks"], {"windows": "not-recorded"})
-        records = common.read_json(self.project.folder / "build-records.json")
+        records = common.read_json(self.project.work / "build-records.json")
         self.assertEqual(records["tests"]["automated_tests"], "passed")
         self.assertIn("Python", records["targets"]["windows"]["tool_versions"][0])
         self.assertEqual(set(manifest["files"]), self.project.expected_names())
@@ -239,29 +247,26 @@ class BuildTests(Fixture):
 
     def test_duplicate_checksum_entries_rejected(self):
         self.built()
-        p = self.project.folder / "SHA256SUMS"
-        p.write_bytes(p.read_bytes() + p.read_bytes().splitlines()[0] + b"\n")
-        with self.assertRaisesRegex(common.ReleaseError, "Checksum"):
+        p = self.project.folder / "openfp-client-windows-x86_64-0.1.msi.sha256"
+        p.write_bytes(p.read_bytes() + p.read_bytes())
+        with self.assertRaisesRegex(common.ReleaseError, "sidecar"):
             self.project.check()
 
     def test_changed_staged_asset_rejected_even_with_updated_checksum(self):
         self.built()
         p = self.project.folder / "openfp-client-windows-x86_64-0.1.msi"
         p.write_bytes(b"changed")
-        hashes = {f.name: common.sha(f) for f in self.project.folder.iterdir() if f.name != "SHA256SUMS"}
-        common.atomic(self.project.folder / "SHA256SUMS", self.project.sums(hashes))
+        common.atomic(p.with_name(p.name + ".sha256"), self.project.sums({p.name: common.sha(p)}))
         with self.assertRaisesRegex(common.ReleaseError, "differs from build record"):
             self.project.check()
 
-    def test_website_downloads_and_source_records_match(self):
+    def test_only_binary_packages_and_sidecars_are_public(self):
         manifest = self.prepared()
-        with tarfile.open(self.project.folder / "OpenFirePower-0.1-website-update.tar.gz") as t:
-            for name, expected in manifest["files"].items():
-                if name not in ("SHA256SUMS", "OpenFirePower-0.1-website-update.tar.gz"):
-                    self.assertEqual(hashlib.sha256(t.extractfile("assets/releases/" + name).read()).hexdigest(), expected)
-        with tarfile.open(self.project.folder / "OpenFirePower-0.1-source.tar.gz") as t:
-            self.assertIn("openfirepower-0.1/release/source-inputs.json", t.getnames())
-            self.assertIn("openfirepower-0.1/release/build-records.json", t.getnames())
+        self.assertEqual(len(manifest["files"]), 4)
+        self.assertEqual(manifest["title"], "0.1")
+        self.assertEqual(manifest["release_policy"], {"draft": False, "prerelease": False, "latest": True})
+        self.assertTrue((self.project.work / "build-records.json").is_file())
+        self.assertTrue(all(n.endswith((".zip", ".msi", ".sha256")) for n in manifest["files"]))
 
     def test_source_change_during_build_invalidates_record(self):
         original = build.run
@@ -358,7 +363,8 @@ class GitTests(Fixture):
         remote = self.base / "remote.git"
         remote.mkdir()
         git(remote, "init", "--bare", "-q")
-        m = {"tag": "v0.1", "commit": commit, "title": "OpenFirePower 0.1"}
+        m = {"tag": "v0.1", "commit": commit, "title": "v0.1", "tag_message": "Fixture release"}
+        m["tag_object"] = policy.prepare_tag(self.root, commit, m["tag"], m["tag_message"])
         with contextlib.redirect_stdout(io.StringIO()):
             destinations.push_tag(self.root, str(remote), m)
             destinations.push_tag(self.root, str(remote), m)
@@ -394,7 +400,8 @@ class GitHubAPI:
     def request(self, method, url, **kw):
         self.events.append((method, url))
         if method == "GET" and url.endswith("/repos/retrocs-org/openfp"):
-            return {"full_name": "retrocs-org/openfp", "permissions": {"push": True}}
+            return {"id": 42, "full_name": "retrocs-org/openfp", "html_url": "https://github.com/retrocs-org/openfp", "permissions": {"push": True}}
+        if method == "GET" and url.endswith("/releases/latest"): return copy.deepcopy(self.item)
         if method == "GET" and "/releases/tags/" in url: return copy.deepcopy(self.item)
         if method == "GET" and "/releases?per_page=" in url: return [copy.deepcopy(self.item)] if self.item else []
         if method == "GET" and "/assets?" in url: return list(copy.deepcopy(self.assets).values())
@@ -404,7 +411,7 @@ class GitHubAPI:
         if method == "POST" and "/assets?name=" in url:
             name = Path(kw["file"]).name
             if name == self.fail_name: raise common.ReleaseError("interrupted upload")
-            asset = {"name": name, "state": "uploaded", "digest": "sha256:" + ("bad" if self.bad_digest else self.m["files"][name])}
+            asset = {"name": name, "size": Path(kw["file"]).stat().st_size, "state": "uploaded", "digest": "sha256:" + ("bad" if self.bad_digest else self.m["files"][name])}
             self.assets[name] = asset
             return copy.deepcopy(asset)
         if method == "PATCH":
@@ -430,6 +437,9 @@ class GitLabAPI:
             name = url.rsplit("/", 1)[1]
             if method == "GET": return ("bad" if self.bad_download else self.packages[name]) if name in self.packages else None
             if method == "PUT": self.packages[name] = common.sha(kw["file"]); return {}
+        if method == "PUT" and "/releases/" in url:
+            self.item.update(kw["data"])
+            return copy.deepcopy(self.item)
         if method == "POST" and url.endswith("/releases"):
             self.item = kw["data"]
             return copy.deepcopy(self.item)
@@ -444,8 +454,8 @@ class AdapterTests(Fixture):
         for name in ("a.zip", "b.txt"):
             (folder / name).write_bytes(name.encode())
             files[name] = common.sha(folder / name)
-        return {"tag": "v0.1", "version": "0.1", "commit": "1" * 40, "title": "OpenFirePower 0.1", "notes": "Reviewed notes",
-                "files": files, "github": common.DEFAULT["github"], "gitlab": common.DEFAULT["gitlab"]}, folder
+        return {"tag": "0.1", "version": "0.1", "commit": "1" * 40, "title": "0.1", "notes": "Reviewed notes",
+                "sizes": {n: (folder / n).stat().st_size for n in files}, "files": files, "github": common.DEFAULT["github"], "gitlab": common.DEFAULT["gitlab"]}, folder
 
     def test_github_draft_becomes_public_last(self):
         m, folder = self.manifest()
@@ -454,7 +464,9 @@ class AdapterTests(Fixture):
         a.preflight(); a.publish()
         self.assertFalse(api.item["draft"])
         self.assertEqual(set(api.assets), set(m["files"]))
-        self.assertEqual(api.events[-1][0], "PATCH")
+        self.assertEqual(api.events[-1][1].rsplit("/", 1)[-1], "latest")
+        self.assertFalse(api.item["prerelease"])
+        self.assertEqual(api.item["make_latest"], "true")
         self.assertEqual(sum(e[0] == "POST" and "/assets?" in e[1] for e in api.events), 2)
 
     def test_github_unknown_digest_and_notes_conflicts_stop(self):
@@ -616,8 +628,9 @@ class PublicationTests(Fixture):
             common.run([sys.executable, "-c", "import os; print(os.environ['GITHUB_TOKEN'])"], self.root)
             m = self.prepared()
             self.assertNotIn(value, json.dumps(m))
-            with tarfile.open(self.project.folder / "OpenFirePower-0.1-source.tar.gz") as t:
-                self.assertFalse(any(value.encode() in t.extractfile(n).read() for n in t.getnames()))
+            for path in self.project.folder.iterdir():
+                self.assertNotIn(value.encode(), path.read_bytes())
+            self.assertNotIn(value, (self.project.work / "build.log").read_text())
         self.assertNotIn(value, out.getvalue())
 
     def test_lock_prevents_concurrent_mutation(self):
@@ -630,8 +643,14 @@ class AminetTests(Fixture):
     def setup_aminet(self, fail=False):
         folder = self.base / "aminet"
         folder.mkdir()
-        names = ["openfp-client-amigaos-m68k-0.1.lha", "openfp-client-amigaos-m68k-0.1.readme"]
+        names = ["OpenFP.lha", "OpenFP.readme"]
         for n in names: (folder / n).write_bytes(n.encode())
+        (folder / "OpenFP.readme").write_text(policy.aminet_readme(
+            (self.root / 'CHANGELOG.md').read_text(), '0.1', '0.1',
+            'release@example.invalid', 'OpenFP contributors', common.DEFAULT['github']))
+        # These adapter fixtures use fake archive bytes. Actual archive integrity
+        # and the Unix LhA command are exercised by policy and packaging tests.
+        self.enterContext(patch.object(destinations, 'validate_archive'))
         hashes = {n: common.sha(folder / n) for n in names}
         m = {"version": "0.1", "files": hashes, "aminet": {"host": "main.aminet.net", "directory": "/new", "uploader": "release@example.invalid", "files": hashes}}
         events = []
@@ -646,14 +665,14 @@ class AminetTests(Fixture):
                 events.append(cmd)
                 if fail and cmd.endswith(".readme"): raise common.ReleaseError("fixture interruption")
         path = self.base / "aminet-receipt.json"
-        return destinations.Aminet(m, folder, path, FTP), events, path
+        return destinations.Aminet(m, folder, path, FTP, metadata_fetcher=lambda path: None), events, path
 
     def test_submission_readme_last_and_receipt_prevents_duplicate(self):
         a, events, path = self.setup_aminet()
         a.preflight(); a.publish()
         uploads = [e for e in events if e.startswith("STOR")]
         self.assertTrue(uploads[-1].endswith(".readme"))
-        self.assertEqual(common.read_json(path)["state"], "submitted")
+        self.assertEqual(common.read_json(path)["state"], "submitted_awaiting_moderation")
         before = list(events)
         a.preflight(); a.publish()
         self.assertEqual(before, events)
@@ -662,18 +681,53 @@ class AminetTests(Fixture):
         a, events, path = self.setup_aminet(fail=True)
         a.preflight()
         with self.assertRaises(common.ReleaseError): a.publish()
-        self.assertEqual(common.read_json(path)["uploaded"], ["openfp-client-amigaos-m68k-0.1.lha"])
+        self.assertEqual(common.read_json(path)["uploaded"], ["OpenFP.lha"])
         before = list(events)
         with self.assertRaisesRegex(common.ReleaseError, "partial"): a.preflight()
         self.assertEqual(before, events)
 
     def test_contact_argument_and_header_validation(self):
-        base = "Short: game\nAuthor: old\nType: game/actio\n"
-        value = self.project.aminet_readme(base, "release@example.invalid")
-        self.assertTrue(value.startswith("Uploader:     release@example.invalid\n"))
-        self.assertIn("OpenFirePower contributors", value)
+        changes = (self.root / "CHANGELOG.md").read_text()
+        value = policy.aminet_readme(changes, "0.1", "0.1", "release@example.invalid", "OpenFP contributors", common.DEFAULT["github"])
+        self.assertEqual([line.split(":", 1)[0] for line in value.split("\n\n", 1)[0].splitlines()],
+                         ["Short", "Author", "Uploader", "Type", "Version", "Architecture", "Requires", "Distribution", "URL"])
+        self.assertTrue(value.isascii())
+        self.assertTrue(all(len(line) <= 76 for line in value.splitlines()))
+        self.assertIn("Fixture feature.", value)
         with self.assertRaises(common.ReleaseError):
-            self.project.aminet_readme(base, "bad\nUploader: injected")
+            policy.aminet_readme(changes, "0.1", "0.1", "bad\nUploader: injected", "OpenFP", common.DEFAULT["github"])
+
+    def test_short_description_limit_counts_value_not_header_padding(self):
+        for size in (1, 39, 40):
+            policy.validate_aminet_short("Short:        " + "x" * size + "\nAuthor:       Fixture\n\nBody.\n")
+        with self.assertRaisesRegex(common.ReleaseError, "exceeds 40 characters \\(41\\)"):
+            policy.validate_aminet_short("Short:        " + "x" * 41 + "\n\nBody.\n")
+        for value in ("Short: \n", "Author: Fixture\n", "Short: One\nShort: Two\n",
+                      "Short: First line\n              continued description\n", "Short: T\u00e4nks\n"):
+            with self.subTest(value=value), self.assertRaises(common.ReleaseError):
+                policy.validate_aminet_short(value)
+
+    def test_overlong_short_is_rejected_before_ftp_or_receipt(self):
+        adapter, events, receipt = self.setup_aminet()
+        readme = adapter.folder / "OpenFP.readme"
+        readme.write_text("Short:        " + "x" * 41 + "\n\nFixture readme.\n")
+        adapter.value["files"][readme.name] = common.sha(readme)
+        with self.assertRaisesRegex(common.ReleaseError, "exceeds 40 characters"):
+            adapter.preflight()
+        self.assertEqual(events, [])
+        self.assertFalse(receipt.exists())
+
+    def test_readme_check_command_rejects_an_overlong_short(self):
+        script = Path(policy.__file__)
+        readme = self.base / "OpenFP.readme"
+        valid = policy.aminet_readme((self.root / 'CHANGELOG.md').read_text(), '0.1', '0.1',
+                                    'release@example.invalid', 'OpenFP contributors', common.DEFAULT['github'])
+        for size, code in ((40, 0), (41, 1)):
+            readme.write_text(valid.replace(valid.splitlines()[0], "Short:        " + "x" * size))
+            result = subprocess.run([sys.executable, str(script), str(readme)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stderr)
+            if code:
+                self.assertIn("exceeds 40 characters", result.stderr)
 
 
 if __name__ == "__main__":

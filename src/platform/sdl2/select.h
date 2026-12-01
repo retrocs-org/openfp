@@ -25,7 +25,7 @@ void select_set_caps(int ours, int theirs);
 void select_set_max_players(int n);              /* the faithful Classic: 2, as in the original */
 int  mode_side_players(int mode, int team);      /* players on a side in a mode */
 int  mode_team(int mode, int player);            /* TEAM_PLAYER or TEAM_ENEMY */
-void select_tank_card(SDL_Renderer *r, const Theme *t, SDL_Texture *tanks, int pick, int choices, int x, int y, int focus);
+void select_tank_card(SDL_Renderer *r, const Theme *t, SDL_Texture *tanks, int pick, int choices, int biome, int x, int y, int focus);
 
 typedef struct {
     int      choice;        /* TankClass (player 1) */

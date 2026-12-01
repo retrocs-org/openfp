@@ -69,6 +69,21 @@ typedef struct {
 
 extern const TankStats tank_stats[TANK_CLASS_COUNT];
 const TankStats *world_tank_stats(int biome, TankClass cls);
+/* Read-only presentation of the same turret table used by combat. RPM is
+ * projectiles/minute within sustained bursts, before aiming/target delays. */
+typedef struct {
+    int damage, range_px, reload_ticks, burst, burst_gap, salvo, rpm;
+} TurretSpecs;
+int game_turret_specs(int structure_type, TurretSpecs *out);
+/* Could this live turret (structure index) shoot a tank sitting in the middle of tile tx, ty? By the
+ * combat rules: its range, a clear line (mortars lob over walls). 0: no. 1: in range and sight, but off
+ * its eight firing lanes (turrets fire only when lined up on one). 2: on a lane (mortars: anywhere they
+ * reach). For the editor's coverage overlay; read-only. */
+int game_turret_threat(const Map *m, int structure_index, int tx, int ty);
+/* Standard weapon values, before temporary rapid-fire or mode bonuses. */
+int tank_weapon_damage(int pick);
+int tank_weapon_reload(int biome, int pick);
+int tank_fire_rate(int biome, int pick); /* tenths of a shot per second */
 
 typedef struct {
     fx       x, y, prev_x, prev_y;   /* centre, world px */
@@ -76,6 +91,7 @@ typedef struct {
     fx       speed;
     fx       drift_x, drift_y;       /* enhanced slippery-surface momentum */
     uint16_t boost_ticks, rapid_ticks;
+    uint16_t repair;                 /* ticks spent rebuilding a broken bridge beside it */
     uint8_t  cls, team, reload, active;
     uint16_t fuel;                   /* ticks of throttle left */
     uint8_t  armor, lives, mines, pows;
@@ -90,6 +106,10 @@ typedef struct {
     uint16_t saved;                  /* men delivered to first aid, ever */
     uint16_t lost, pows_lost;        /* final report: tanks lost, our men who died */
     uint16_t kills, helis_down;      /* final report: soldiers and helicopters destroyed */
+    /* Report-only counters. Reconstructed from inputs; excluded from lockstep checksums. */
+    uint16_t flags_captured, cp_captures;
+    uint32_t damage_dealt, shots_fired, shots_hit; /* tank weapon damage; one hit per projectile */
+    uint32_t objective_ticks;         /* uncontested capture / hill / hardpoint contribution */
     uint8_t  msg, msg_t;             /* last event for the HUD (MSG_*) and its timer */
     uint8_t  steer;                  /* STEER_TANK or STEER_DIRECT (the original's controls) */
     uint8_t  ai;                     /* 0 = a player drives it, else computer at AI_EASY..AI_HARD */
@@ -106,7 +126,7 @@ enum { AI_OFF, AI_EASY, AI_NORMAL, AI_HARD };
 enum { STEER_TANK, STEER_DIRECT };
 
 enum { MSG_NONE, MSG_FLAG, MSG_EXTRA_LIFE, MSG_NO_FUEL, MSG_FULL, MSG_WIN, MSG_HELI, MSG_SAVED,
-       MSG_FLAG_LOST, MSG_FLAG_BACK, MSG_TANK_KILLED, MSG_ENEMY_OUT, MSG_LOST, MSG_DROP };
+       MSG_FLAG_LOST, MSG_FLAG_BACK, MSG_TANK_KILLED, MSG_ENEMY_OUT, MSG_LOST, MSG_DROP, MSG_SANK, MSG_REPAIR, MSG_REPAIRED };
 
 typedef enum { MAN_NONE, MAN_POW, MAN_SOLDIER } ManKind;
 #define MAX_EVACUEES (4 * MAX_TANKS)
@@ -212,6 +232,7 @@ typedef enum {
     EFF_SPARK,      /* shot hits a tank                   */
     EFF_SPLAT,      /* a soldier under the tracks         */
     EFF_CHEER,      /* men delivered / extra life         */
+    EFF_SPLASH,     /* a tank goes under (deep water, lava) */
     EFF_KINDS
 } EffectKind;
 
@@ -289,6 +310,7 @@ typedef struct {
     uint32_t tick;
     uint32_t time_limit;             /* ticks; 0 = none. When it's up: */
     uint8_t enhanced_rules, no_powerups; /* surface physics and temporary power-ups */
+    uint8_t water_sinks;                 /* deep water: tanks can drive in, and sink (enhanced rules) */
     uint8_t legacy_arena_spawns;     /* old recordings used alternating player slots */
     uint8_t life_limit, vehicle_world; /* 0: legacy lives/standard vehicles; 255: unlimited */
     uint8_t  time_rule;              /* TIME_RULE_*: the side with more points wins, or a draw */
@@ -323,6 +345,17 @@ typedef struct {
     uint16_t kc_score[2];            /* kill confirmed: kills confirmed */
     uint16_t hp_score[2];            /* hardpoint: seconds alone on the active point */
     uint8_t  hp_active;              /* hardpoint: the point that counts (cp_tx, cp_ty) */
+    /* the map's scripted events (Map.triggers): their state, in the checksum when a map has any */
+    uint8_t  trig_ready;                       /* targets looked up (the first tick) */
+    uint8_t  trig_count[MAP_TRIGGERS];         /* times each has fired */
+    uint8_t  trig_armed[MAP_TRIGGERS];         /* may fire when its condition is true ("repeat": after it was false) */
+    uint8_t  trig_seen[MAP_TRIGGERS];          /* "after": the firings of the other already answered */
+    uint32_t trig_tick[MAP_TRIGGERS];          /* when it last fired */
+    int16_t  trig_target[MAP_TRIGGERS];        /* "destroyed": the building that stood on the tile at the start, -1 none */
+    uint8_t  trig_ended;                       /* a trigger ended the match (win or draw) */
+    /* presentation only (what to show; not in the checksum): the last message, for whom, and when */
+    uint8_t  trig_msg, trig_msg_side;          /* trig_msg: trigger number from 1; 0 none */
+    uint32_t trig_msg_tick;
 } Game;
 
 int game_checkpoint_positions(const Game *g, int16_t xs[MAX_CP], int16_t ys[MAX_CP]);
@@ -347,6 +380,10 @@ void     game_set_tank_class(Game *g, int idx, TankClass cls);  /* also refills 
 void     game_tick(Game *g, const InputBits inputs[MAX_TANKS]);
 /* Advance an online match and write the resolved bot commands into the tick. */
 void     game_tick_server(Game *g, InputBits inputs[MAX_TANKS]);
+/* Offline policy evaluation: request each bot's command at its normal update
+ * point. NULL controller preserves the regular server AI. No state is exported. */
+typedef InputBits (*GameBotController)(void *ctx, Game *g, int tank);
+void game_tick_controlled(Game *g, InputBits inputs[MAX_TANKS], GameBotController controller, void *ctx);
 void     game_set_ai(Game *g, int tank, int level);     /* hand a tank to the computer */
 int game_orders_allowed(const Game *g);
 int game_order_active(const Game *g, int team);
@@ -356,6 +393,11 @@ InputBits ai_think(Game *g, int tank);                  /* the computer's button
 void ai_local_reset(void);
 InputBits ai_think_local(Game *g, int tank, unsigned route_nodes);
 uint32_t game_checksum(const Game *g);                      /* for desync detection */
+
+/* The map's scripted message to show a player of this side (TEAM_*) now, or NULL: for about
+ * TRIGGER_MESSAGE_TICKS after it fired. */
+#define TRIGGER_MESSAGE_TICKS (4 * TICK_RATE)
+const char *game_trigger_message(const Game *g, int team);
 
 /* Should a gate at this world-pixel midpoint raise its barrier? */
 int      game_gate_open(const Game *g, int x, int y);

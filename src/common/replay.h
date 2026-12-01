@@ -25,6 +25,7 @@
 
 typedef struct {
     MatchSetup setup;
+    int summary, summary_extras, summary_winner, summary_finished; /* optional display metadata */
     char      *map;                  /* malloc'd .ofpmap text, or NULL */
     int        stopped;              /* recording reached its limit or ran out of memory */
     int        tanks;                /* buttons recorded per tick */

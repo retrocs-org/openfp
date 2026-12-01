@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""Project-specific build matrix and source/website packaging."""
-import gzip
+"""Project-specific build matrix and verified binary release inventory."""
 import hashlib
-import io
 import json
 import os
 import platform
@@ -12,17 +10,27 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
-from release_common import (ReleaseError, atomic, canonical, clean_git, config, fingerprint,
+from release_common import (ReleaseError, atomic, canonical, clean_git, fingerprint,
                             git_commit, read_json, regular, require, run, sha, source_files,
                             tree_hashes, version)
 from release_credentials import build_environment
+from release_common import build_log, SECRETS
+from release_policy import release_notes, prepare_tag, verify_tag
+from release_stage import prepare_aminet_pair
 from release_assets import package_name
+from release_amiga import stage_installer
+from amiga_archive import check_archive
+from amiga_installer import render as render_amiga_installer
 
 
 def catalog(root, cfg, ver):
+    if (root / "tools/web_release.py").is_file() and (root / "public-website/assets/ofp.wasm").is_file():
+        run([sys.executable, "tools/web_release.py", "check"], root)
+        run(["node", "tools/replays_wasm.js"]+[str(p) for p in sorted((root/"tests/replays").glob("*.ofprep"))],root)
     work = Path(cfg["work"]) / "targets"
     result = {}
     for name in cfg["targets"]:
@@ -64,6 +72,8 @@ def catalog(root, cfg, ver):
                         "env": settings.get("env", {}), "files": files, "work": w,
                         "ready": w / ready, "dest": Path(cfg["builds"]) / dest,
                         "host": None if "commands" in settings else host}
+        if name == "amiga":
+            result[name]["installer_dest"] = Path(cfg["builds"]).parent
     return result
 
 
@@ -73,7 +83,7 @@ class Project:
         self.cfg = cfg
         self.ver = version(self.root)
         require(tag is None or isinstance(tag, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", tag), "Invalid release tag")
-        self.tag = tag or "v" + self.ver
+        self.tag = tag or self.ver
         if tag is not None:
             from release_source import validate_ref
             validate_ref(self.root, "refs/tags/" + tag)
@@ -81,7 +91,7 @@ class Project:
         require(isinstance(self.tag_message, str) and self.tag_message.strip() and "\x00" not in self.tag_message, "Empty or invalid tag annotation")
         self.work = Path(cfg["work"])
         self.packages = Path(cfg["packages"])
-        self.folder = self.packages / "Release" / self.tag
+        self.folder = Path(cfg["output"]) if cfg.get("output") else self.packages / "Release" / self.tag
         self.targets = catalog(self.root, cfg, self.ver)
 
     def inputs(self):
@@ -113,6 +123,11 @@ class Project:
         result.update(self.targets[name]["env"])
         result = {k: os.path.expandvars(os.path.expanduser(v)) for k, v in result.items()}
         result["PYTHON"] = result.get("OFP_RELEASE_PYTHON", sys.executable)
+        # The build receipt and compiled diagnostic label identify the same source.
+        commit = git_commit(self.root)
+        result["OFP_SOURCE_REVISION"] = commit[:12] if commit else "unknown-source"
+        if name == "amiga":
+            result["OFP_INSTALLER_DIR"] = str(self.targets[name]["work"] / "Installer")
         if name == "windows":
             result["SDL2_CACHE_DIR"] = str(Path(self.cfg["tools"]) / "windows/SDL2")
         if name == "macos":
@@ -147,7 +162,7 @@ class Project:
             for cmd in self.targets[name]["commands"]:
                 print("  " + shlex.join(self.expand(cmd, name)))
             print("  verify signatures, package contents, ready build and source fingerprint; record hashes")
-        print("build completion: package source + build records + website downloads; write SHA256SUMS")
+        print("build completion: versioned binary packages and individual SHA-256 sidecars only")
         print("check: verify every configured target and the complete inventory")
         print("prepare: write " + str(self.work / "manifest.json") + "; no publication")
 
@@ -173,7 +188,21 @@ class Project:
             return {"signature": "developer-id-verified", "notarization": "staples-verified"}
         return {"signature": "ad-hoc-verified" if policy["identity"] == "-" else "developer-id-verified", "notarization": "not-requested"}
 
-    def build(self, names):
+    def build(self, names, verbose=False):
+        require(not any((self.work / n).exists() for n in ("receipt.json", "aminet-receipt.json", "aminet-existing/receipt.json", "aminet-existing/aminet-receipt.json")),
+                "Preserve publication receipts; use a new release work folder for rebuilding")
+        for service, spec in self.cfg.get("credentials", {}).items():
+            if spec.get("provider", "env") == "env":
+                value = os.environ.get(spec.get("variable", service.upper() + "_TOKEN"))
+                if value:
+                    SECRETS.add(value)
+        for key in ("GITHUB_TOKEN", "GITLAB_TOKEN", "GH_TOKEN", "GL_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_TOKEN"):
+            if os.environ.get(key):
+                SECRETS.add(os.environ[key])
+        with build_log(self.work, verbose):
+            return self._build(names)
+
+    def _build(self, names):
         start, _ = self.inputs()
         require(not (self.work / "receipt.json").exists(), "Preserve publication receipts; use a new release work folder for rebuilding")
         # Check platform requirements before doing expensive work. Overrides may invoke another build machine.
@@ -235,6 +264,10 @@ class Project:
                 atomic(out, p.read_bytes())
                 artifacts[category + "/" + file] = sha(out)
                 atomic(out.with_name(out.name + ".sha256"), self.sums({file: sha(out)}))
+            if name == "amiga":
+                archive = self.packages / "AmigaOS" / package_name("client", "amigaos", "m68k", self.ver, "lha")
+                stage_installer(target["work"] / "Installer", target["installer_dest"], archive)
+                atomic(dest.with_name(dest.name + ".info"), regular(self.root / "packaging/amiga/Drawer.info").read_bytes())
             signing = self.signing_check(name)
             self.validate_contents(name)
             atomic(record, canonical({**start, "target": name, "settings_sha256": self.settings(name),
@@ -245,6 +278,8 @@ class Project:
             self.make_bundle(self.records(), self.cfg["aminet"]["uploader"] or None)
             self.check()
             print("Complete release inventory: " + str(self.folder))
+            for file in sorted(self.package_names()):
+                print("  " + file + ": " + str((self.folder / file).stat().st_size) + " bytes")
         else:
             print("Target records saved; build the remaining configured targets before check/prepare")
 
@@ -257,14 +292,34 @@ class Project:
             dest = dest / "OpenFirePower"
         if name == "amiga":
             archive = self.packages / "AmigaOS" / package_name("client", "amigaos", "m68k", self.ver, "lha")
+            try:
+                check_archive(archive)
+            except (ValueError, OSError) as error:
+                raise ReleaseError("Amiga archive compatibility check failed: " + str(error)) from error
             listing = run(["bsdtar", "-tf", str(archive)], self.root, capture=True).splitlines()
             expected = {"OpenFirePower/bin/ECS/" + n: dest / n for n in ("OpenFirePower", "OpenFirePowerOnline")}
             expected.update({"OpenFirePower/LICENSE": self.root / "LICENSE", "OpenFirePower/Credits": self.root / "CREDITS.md",
                              "OpenFirePower/ThirdPartyNotices": self.root / "THIRD-PARTY-NOTICES.md"})
+            expected.update({
+                "OpenFirePower.info": self.root / "packaging/amiga/Drawer.info",
+                "OpenFirePower/Install.info": self.root / "packaging/amiga/Install.info",
+                "OpenFirePower/bin/ECS/OpenFirePower.info": dest / "OpenFirePower.info",
+                "OpenFirePower/bin/ECS/OpenFirePowerOnline.info": dest / "OpenFirePowerOnline.info",
+            })
             for member, local in expected.items():
                 require(listing.count(member) == 1, "Missing or duplicate Amiga package member: " + member)
                 result = subprocess.run(["bsdtar", "-xOf", str(archive), member], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 require(result.returncode == 0 and hashlib.sha256(result.stdout).hexdigest() == sha(local), "Amiga package content mismatch: " + member)
+            installed_script = run(["bsdtar", "-xOf", str(archive), "OpenFirePower/Install"], self.root, capture=True)
+            require(installed_script.encode('ascii') == render_amiga_installer(self.root), "Amiga Installer inventory differs from source")
+            staged = target["installer_dest"]
+            require(sha(staged / archive.name) == sha(archive), "Builds archive differs from package")
+            require(sha(staged / (archive.name + ".sha256")) == sha(archive.with_name(archive.name + ".sha256")), "Builds archive checksum differs")
+            for member in ("OpenFirePower.info", "OpenFirePower/Install.info"):
+                require(sha(staged / member) == sha(expected[member]), "Staged installer differs: " + member)
+            require((staged / "OpenFirePower/Install").read_bytes() == render_amiga_installer(self.root), "Staged Installer differs")
+            for binary in ("OpenFirePower", "OpenFirePowerOnline"):
+                require(sha(staged / "OpenFirePower/bin/ECS" / binary) == sha(dest / binary), "Staged installer binary differs: " + binary)
             return
         portable = next((self.packages / category / f for f, category in target["files"] if f.endswith((".zip", ".tar.gz"))), None)
         require(portable is not None, "Missing portable package")
@@ -361,190 +416,116 @@ class Project:
         # Only portable records are embedded; local commands may contain machine paths.
         return {"source": current, "tests": {"automated_tests": "passed"}, "targets": records}
 
-    def archive_source(self, path, records, files):
-        prefix = "openfirepower-" + self.ver
-        with path.open("wb") as stream:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as gz:
-                with tarfile.open(fileobj=gz, mode="w") as t:
-                    for rel, desc in files.items():
-                        data = (self.root / rel).read_bytes()
-                        require(hashlib.sha256(data).hexdigest() == desc["sha256"], "Source changed during packaging")
-                        self.tar_bytes(t, prefix + "/" + rel, data, 0o755 if desc["executable"] else 0o644)
-                    self.tar_bytes(t, prefix + "/release/build-records.json", canonical(records))
-                    self.tar_bytes(t, prefix + "/release/source-inputs.json", canonical(files))
-
-    @staticmethod
-    def tar_bytes(t, name, data, mode=0o644):
-        entry = tarfile.TarInfo(name)
-        entry.size, entry.mode, entry.mtime = len(data), mode, 0
-        t.addfile(entry, io.BytesIO(data))
-
     @staticmethod
     def sums(files):
         return "".join(digest + "  " + name + "\n" for name, digest in sorted(files.items())).encode()
 
     def make_bundle(self, records, uploader=None):
-        current, files = self.inputs()
-        require(not (self.work / "receipt.json").exists() and not (self.work / "aminet-receipt.json").exists(),
+        current, _ = self.inputs()
+        require(not any((self.work / n).exists() for n in ("receipt.json", "aminet-receipt.json", "aminet-existing/receipt.json", "aminet-existing/aminet-receipt.json")),
                 "Preserve publication receipts; use a new release work folder for preparing different bytes")
         require(current == records["source"], "Source changed before packaging")
-        require(not self.folder.is_symlink(), "Release folder is symlinked")
-        self.folder.parent.mkdir(parents=True, exist_ok=True)
-        temp = Path(tempfile.mkdtemp(prefix=".prepare-", dir=str(self.folder.parent)))
-        try:
-            for record in records["targets"].values():
-                for rel in record["artifacts"]:
-                    shutil.copy2(regular(self.packages / rel), temp / Path(rel).name)
-            aminet = None
-            if uploader:
-                require("amiga" in self.targets, "Aminet needs the Amiga target")
-                readme = temp / package_name("client", "amigaos", "m68k", self.ver, "readme")
-                readme.write_text(self.aminet_readme(readme.read_text(), uploader))
-                names = [package_name("client", "amigaos", "m68k", self.ver, ext) for ext in ("lha", "readme")]
-                aminet = {"uploader": uploader, "host": "main.aminet.net", "directory": "/new", "files": {n: sha(temp / n) for n in names}}
-            for name in sorted(self.package_names()):
-                atomic(temp / (name + ".sha256"), self.sums({name: sha(temp / name)}))
-            source = "OpenFirePower-" + self.ver + "-source.tar.gz"
-            self.archive_source(temp / source, records, files)
-            atomic(temp / "build-records.json", canonical(records))
-            downloads = {p.name: sha(p) for p in sorted(temp.iterdir())}
-            website = "OpenFirePower-" + self.ver + "-website-update.tar.gz"
-            with tarfile.open(temp / website, "w:gz") as t:
-                for rel in files:
-                    if rel.startswith("public-website/"):
-                        self.tar_bytes(t, rel[len("public-website/"):], (self.root / rel).read_bytes())
-                for name in downloads:
-                    t.add(temp / name, arcname="assets/releases/" + name)
-                self.tar_bytes(t, "assets/releases/OpenFirePower-" + self.ver + "-SHA256SUMS.txt", self.sums(downloads))
-            inventory = {p.name: sha(p) for p in sorted(temp.iterdir())}
-            atomic(temp / "SHA256SUMS", self.sums(inventory))
-            require(self.inputs()[0] == current, "Source changed during release packaging")
-            if self.folder.exists():
-                # Preserve prepared manifests and receipts. Do not silently replace a reviewed release.
-                require(not (self.work / "receipt.json").exists(), "A publication receipt exists; use a new work folder instead of replacing release bytes")
-                shutil.rmtree(self.folder)
-            os.replace(temp, self.folder)
-            return aminet
-        finally:
-            if temp.exists():
-                shutil.rmtree(temp)
-
-    def verify_source_archive(self, records, files):
-        archive = self.folder / ("OpenFirePower-" + self.ver + "-source.tar.gz")
-        prefix = "openfirepower-" + self.ver + "/"
-        with tarfile.open(regular(archive)) as t:
-            members = t.getmembers()
-            names = [m.name for m in members]
-            expected = {prefix + n for n in files} | {prefix + "release/build-records.json", prefix + "release/source-inputs.json"}
-            require(len(names) == len(set(names)) and set(names) == expected and all(m.isfile() for m in members), "Source archive inventory mismatch")
-            for rel, desc in files.items():
-                data = t.extractfile(prefix + rel).read()
-                require(hashlib.sha256(data).hexdigest() == desc["sha256"], "Stale source archive member: " + rel)
-                require(bool(t.getmember(prefix + rel).mode & 0o100) == desc["executable"], "Source archive executable mode differs: " + rel)
-            require(t.extractfile(prefix + "release/build-records.json").read() == canonical(records) and
-                    t.extractfile(prefix + "release/source-inputs.json").read() == canonical(files), "Source archive build records mismatch")
+        require(not self.folder.is_symlink() and not any(p.is_symlink() for p in self.folder.parents), "Release folder is symlinked")
+        self.folder.mkdir(parents=True, exist_ok=True)
+        names = self.package_names()
+        legacy = {"build-records.json", "SHA256SUMS", "OpenFirePower-" + self.ver + "-source.tar.gz",
+                  "OpenFirePower-" + self.ver + "-website-update.tar.gz"}
+        legacy |= {package_name("client", "amigaos", "m68k", self.ver, "readme") + ext for ext in ("", ".sha256")}
+        actual = {p.name for p in self.folder.iterdir()}
+        allowed = self.expected_names() | legacy | ({"release"} if self.cfg.get("output") else set())
+        require(actual <= allowed, "Unknown files in release output; preserve them and choose a fresh --output")
+        if actual & legacy:
+            superseded = self.work / "superseded" / str(time.time_ns())
+            superseded.mkdir(parents=True)
+            for name in sorted(actual & legacy):
+                shutil.move(str(regular(self.folder / name)), str(superseded / name))
+        for record in records["targets"].values():
+            for rel in record["artifacts"]:
+                name = Path(rel).name
+                if name in names:
+                    atomic(self.folder / name, regular(self.packages / rel).read_bytes())
+        for name in sorted(names):
+            atomic(self.folder / (name + ".sha256"), self.sums({name: sha(self.folder / name)}))
+        atomic(self.work / "build-records.json", canonical(records))
+        aminet = None
+        if uploader:
+            require("amiga" in self.targets, "Aminet needs the Amiga target")
+            m = {"version": self.ver, "tag": self.tag, "github": self.cfg["github"]}
+            aminet = prepare_aminet_pair(self.work / "aminet", self.folder / package_name("client", "amigaos", "m68k", self.ver, "lha"),
+                                          (self.root / "CHANGELOG.md").read_text(), m, uploader, self.cfg["aminet"]["author"], self.cfg["aminet"]["replaces"])
+        require(self.inputs()[0] == current, "Source changed during release packaging")
+        return aminet
 
     def package_names(self):
-        return {f for target in self.targets.values() for f, _ in target["files"]}
+        return {f for target in self.targets.values() for f, _ in target["files"] if not f.endswith(".readme")}
 
     def expected_names(self):
         names = self.package_names()
-        return names | {n + ".sha256" for n in names} | {"build-records.json", "SHA256SUMS", "OpenFirePower-" + self.ver + "-source.tar.gz",
-                        "OpenFirePower-" + self.ver + "-website-update.tar.gz"}
+        return names | {n + ".sha256" for n in names}
 
     def check(self):
         records = self.records()
-        require(self.folder.is_dir() and not self.folder.is_symlink(), "No release inventory; run prepare after building all targets")
-        actual = {p.name for p in self.folder.iterdir()}
+        require(self.folder.is_dir() and not self.folder.is_symlink(), "No release inventory; build all targets first")
+        actual = {p.name for p in self.folder.iterdir()} - ({"release"} if self.cfg.get("output") else set())
         require(actual == self.expected_names(), "Missing or unexpected release artifacts")
         hashes = {n: sha(self.folder / n) for n in sorted(actual)}
         for record in records["targets"].values():
             for rel, expected in record["artifacts"].items():
                 name = Path(rel).name
-                if name.endswith(".readme") and hashes[name] != expected:
-                    base = (self.packages / rel).read_text()
-                    final = (self.folder / name).read_text()
-                    match = re.match(r"Uploader:     ([^\r\n]+)\n", final)
-                    require(match is not None, "Modified Aminet readme")
-                    require(final == self.aminet_readme(base, match.group(1)), "Modified Aminet readme")
-                else:
+                if name in self.package_names():
                     require(hashes[name] == expected, "Release artifact differs from build record: " + name)
         for name in self.package_names():
             require((self.folder / (name + ".sha256")).read_bytes() == self.sums({name: hashes[name]}), "Package checksum sidecar differs: " + name)
-        require((self.folder / "SHA256SUMS").read_bytes() == self.sums({n: d for n, d in hashes.items() if n != "SHA256SUMS"}),
-                "Checksum inventory is missing, duplicated, changed or unexpected")
-        require((self.folder / "build-records.json").read_bytes() == canonical(records), "Release build records changed")
-        _, files = self.inputs()
-        self.verify_source_archive(records, files)
-        site = self.folder / ("OpenFirePower-" + self.ver + "-website-update.tar.gz")
-        with tarfile.open(site) as t:
-            members = t.getmembers()
-            names = [m.name for m in members]
-            require(len(names) == len(set(names)), "Duplicate website members")
-            require(all(m.isfile() for m in members), "Unexpected website archive entry")
-            downloads = {n: h for n, h in hashes.items() if not n.endswith("-website-update.tar.gz") and n != "SHA256SUMS"}
-            expected = {n[len("public-website/"):] for n in files if n.startswith("public-website/")}
-            expected |= {"assets/releases/" + n for n in downloads}
-            sum_name = "assets/releases/OpenFirePower-" + self.ver + "-SHA256SUMS.txt"
-            expected.add(sum_name)
-            require(set(names) == expected, "Website file/download inventory mismatch")
-            for n in files:
-                if n.startswith("public-website/"):
-                    require(hashlib.sha256(t.extractfile(n[len("public-website/"):]).read()).hexdigest() == files[n]["sha256"], "Website source changed")
-            for n, h in downloads.items():
-                require(hashlib.sha256(t.extractfile("assets/releases/" + n).read()).hexdigest() == h, "Website download bytes mismatch")
-            require(t.extractfile(sum_name).read() == self.sums(downloads), "Website checksums mismatch")
+        require((self.work / "build-records.json").read_bytes() == canonical(records), "Release build records changed")
         return hashes
-
-    def aminet_readme(self, base, uploader):
-        require(len(uploader) <= 254 and re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", uploader), "Invalid Aminet uploader email")
-        author = self.cfg["aminet"]["author"]
-        require(author and "\n" not in author and "\r" not in author, "Invalid Aminet author")
-        text = re.sub(r"^Uploader:.*\n", "", base, flags=re.M)
-        text = re.sub(r"^Author:.*$", lambda _: "Author:       " + author, text, flags=re.M)
-        return "Uploader:     " + uploader + "\n" + text
 
     def prepare(self, notes_path, uploader=None):
         records = self.records()
-        notes = regular(notes_path).read_text().strip()
+        notes = release_notes(regular(notes_path).read_text(), (self.root / "CHANGELOG.md").read_text(), self.ver)
         require(notes and not re.search(r"github_pat_|gh[pousr]_|glpat-", notes), "Missing release notes or credential-like text in notes")
         for key in ("GITHUB_TOKEN", "GITLAB_TOKEN"):
             require(not os.environ.get(key) or os.environ[key] not in notes, "Credential in release notes")
         aminet = self.make_bundle(records, uploader or self.cfg["aminet"]["uploader"])
         hashes = self.check()
-        manifest = {"schema": 1, **records["source"], "tag": self.tag, "tag_message": self.tag_message, "title": "OpenFP " + self.ver,
+        manifest = {"schema": 2, "release_policy": {"draft": False, "prerelease": False, "latest": True},
+                    "tag_object": prepare_tag(self.root, records["source"]["commit"], self.tag, self.tag_message), **records["source"], "tag": self.tag, "tag_message": self.tag_message, "title": self.tag,
                     "github": self.cfg["github"], "github_git": self.cfg["github_git"],
                     "gitlab": self.cfg["gitlab"], "gitlab_git": self.cfg["gitlab_git"],
-                    "targets": self.cfg["targets"], "notes": notes, "files": hashes, "aminet": aminet,
+                    "targets": self.cfg["targets"], "notes": notes, "files": hashes, "sizes": {n: (self.folder / n).stat().st_size for n in hashes}, "aminet": aminet,
                     "macos_signing": self.cfg["macos"] if "macos" in self.targets else None,
                     "runtime_checks": {n: r["runtime_check"] for n, r in records["targets"].items()}}
         path = self.work / "manifest.json"
         atomic(path, canonical(manifest))
-        print("Prepared " + str(path) + "; review notes, destinations, signing policy and SHA256SUMS")
+        print("Prepared " + str(path) + "; review notes, destinations, signing policy and package checksums")
         return manifest
 
     def verify_manifest(self, manifest, publication=False):
         hashes = self.check()
         current, files = self.inputs()
-        require(manifest.get("schema") == 1 and all(manifest.get(k) == v for k, v in current.items()) and
+        require(manifest.get("schema") == 2 and all(manifest.get(k) == v for k, v in current.items()) and
                 manifest.get("tag") == self.tag and manifest.get("targets") == self.cfg["targets"] and
-                manifest.get("title") == "OpenFP " + self.ver and manifest.get("files") == hashes,
+                manifest.get("title") == self.tag and manifest.get("files") == hashes and
+                manifest.get("sizes") == {n: (self.folder / n).stat().st_size for n in hashes} and
+                manifest.get("release_policy") == {"draft": False, "prerelease": False, "latest": True},
                 "Prepared manifest is stale; rebuild/check/prepare as needed")
         require(manifest.get("tag_message", "OpenFP " + self.ver) == self.tag_message, "Prepared tag annotation differs")
         for k in ("github", "github_git", "gitlab", "gitlab_git"):
             require(manifest.get(k) == self.cfg[k], "Prepared destination differs from configuration: " + k)
         require(manifest.get("macos_signing") == (self.cfg["macos"] if "macos" in self.targets else None), "Prepared signing policy differs")
-        records = read_json(self.folder / "build-records.json")
+        records = read_json(self.work / "build-records.json")
         require(manifest.get("runtime_checks") == {n: r["runtime_check"] for n, r in records["targets"].items()}, "Prepared runtime checks differ")
         require(isinstance(manifest.get("notes"), str) and manifest["notes"].strip(), "Missing reviewed release notes")
+        release_notes(manifest["notes"], (self.root / "CHANGELOG.md").read_text(), self.ver)
         if manifest.get("aminet"):
             a = manifest["aminet"]
-            expected = {package_name("client", "amigaos", "m68k", self.ver, ext) for ext in ("lha", "readme")}
-            require("amiga" in self.targets and a.get("host") == "main.aminet.net" and a.get("directory") == "/new" and
-                    set(a.get("files", {})) == expected and all(hashes[n] == a["files"][n] for n in expected), "Prepared Aminet inventory differs")
-            name = package_name("client", "amigaos", "m68k", self.ver, "readme")
-            require((self.folder / name).read_text() == self.aminet_readme((self.packages / "AmigaOS" / name).read_text(), a["uploader"]),
-                    "Prepared Aminet contact differs from readme")
+            require("amiga" in self.targets and set(a.get("files", {})) == {"OpenFP.lha", "OpenFP.readme"} and
+                    a.get("host") == "main.aminet.net" and a.get("directory") == "/new", "Prepared Aminet inventory differs")
+            from release_policy import aminet_readme
+            require(sha(self.work / "aminet/OpenFP.lha") == hashes[package_name("client", "amigaos", "m68k", self.ver, "lha")], "Aminet archive differs")
+            require(all(sha(self.work / "aminet" / n) == h for n, h in a["files"].items()), "Aminet staging files changed")
+            require(a.get('replaces', []) == self.cfg['aminet']['replaces'], 'Aminet replacements differ from configuration')
+            require((self.work / "aminet/OpenFP.readme").read_bytes() == aminet_readme((self.root / "CHANGELOG.md").read_text(), self.ver, self.tag, a["uploader"], self.cfg["aminet"]["author"], self.cfg["github"], a.get('replaces', [])).encode('ascii'), "Aminet readme differs")
         if publication:
             clean_git(self.root, files, manifest["commit"])
+            verify_tag(manifest)
         return hashes

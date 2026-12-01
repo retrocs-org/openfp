@@ -18,6 +18,9 @@ const TileInfo tile_info[TILE_COUNT] = {
     /* ICE      */ { 0,                         0, TILE_ICE },
     /* OIL      */ { 0,                         0, TILE_OIL },
     /* CRATER   */ { TF_SOLID,                  0, TILE_CRATER },
+    /* SHALLOW  */ { 0,                         0, TILE_SHALLOW },
+    /* BRIDGE   */ { 0,                         4, TILE_WRECK },     /* (hit from the side: see game.c) */
+    /* WRECK    */ { TF_SOLID,                  0, TILE_WRECK },
 };
 
 int map_surface_allowed(Biome biome, int classic, TileType tile)
@@ -26,6 +29,7 @@ int map_surface_allowed(Biome biome, int classic, TileType tile)
     if (tile == TILE_ICE) return !classic && biome == BIOME_WINTER;
     if (tile == TILE_CRATER) return !classic && biome == BIOME_MOON;
     if (tile == TILE_OIL) return !classic && biome != BIOME_CLASSIC && biome != BIOME_WINTER && biome != BIOME_MOON;
+    if (tile == TILE_SHALLOW || tile == TILE_BRIDGE || tile == TILE_WRECK) return !classic && biome != BIOME_CLASSIC && biome != BIOME_MOON;
     return 1;
 }
 
@@ -36,7 +40,7 @@ void map_normalize_surfaces(Map *m, Biome biome, int classic)
         TileType t = (TileType)m->type[y][x];
         if (map_surface_allowed(biome, classic, t)) continue;
         map_set(m, x, y, biome == BIOME_MOON && (t == TILE_WATER || t == TILE_ICE) ? (classic ? TILE_ROCK : TILE_CRATER) :
-            t == TILE_CRATER ? TILE_ROCK : t == TILE_OIL ? TILE_ROAD : TILE_SAND);
+            t == TILE_CRATER ? TILE_ROCK : t == TILE_OIL || t == TILE_BRIDGE ? TILE_ROAD : t == TILE_WRECK ? TILE_WATER : TILE_SAND);   /* (shallow water: a dry ford; a bridge: a causeway) */
     }
 }
 
@@ -89,14 +93,28 @@ const StructInfo struct_info[ST_TYPE_COUNT] = {
     [ST_GATE_V]    = { "gate-v",    1, 4,  6, 15, SF_GATE,           0 },
 };
 
+const char *const trigger_condition_names[TRIG_CONDITIONS] = { "time", "enter", "destroyed", "rescued", "kills", "after" };
+const char *const trigger_action_names[TRIG_ACTIONS] = { "message", "destroy", "destroy zone", "build", "weather", "win", "draw" };
+const char *const trigger_side_names[TRIG_SIDES] = { "camp", "fortress", "any" };
+
+int trigger_buildable(int type)
+{
+    return type > ST_NONE && type < ST_TYPE_COUNT && type != ST_GARAGE && type != ST_HELIPAD && type != ST_FLAGHOUSE;
+}
+
 void map_fill(Map *m, TileType t)
 {
     m->num_points = 0;                                   /* (a new map: no capture points of its own yet) */
     m->arena = 0; m->num_spawns = 0;                     /* (nor is it an arena) */
     m->players = m->custom_bases = m->mode = 0;
     m->quiet = 0;
+    m->water = MAP_WATER_BARRIER;
+    m->bridges_fixed = 0;
     m->preserve_roads = 0;
     memset(&m->details, 0, sizeof m->details);
+    memset(m->zones, 0, sizeof m->zones);                /* (nor scripted events) */
+    memset(m->triggers, 0, sizeof m->triggers);
+    m->num_triggers = 0;
     memset(m->type, (int)t, sizeof m->type);
     memset(m->hp, tile_info[t].hp, sizeof m->hp);
     memset(m->sid, 0, sizeof m->sid);
@@ -193,7 +211,7 @@ int map_damage(Map *m, int tx, int ty, int dmg, int *struct_out)
     return DMG_TILE;
 }
 
-int map_box_solid_for_team(const Map *m, fx x, fx y, fx half, int team)
+static int box_solid(const Map *m, fx x, fx y, fx half, int team, int wade)
 {
     /* -1 makes the right/bottom edge exclusive */
     int tx0 = fx_to_int(x - half)     >> TILE_SHIFT;
@@ -205,6 +223,7 @@ int map_box_solid_for_team(const Map *m, fx x, fx y, fx half, int team)
     for (ty = ty0; ty <= ty1; ty++)
         for (tx = tx0; tx <= tx1; tx++)
             if (tile_info[map_get(m, tx, ty)].flags & TF_SOLID) {
+                if (wade && map_water_depth(map_get(m, tx, ty)) == 2) continue;
                 if (team >= 0 && tx >= 0 && ty >= 0 && tx < m->w && ty < m->h && m->sid[ty][tx]) {
                     const Structure *st = &m->st[m->sid[ty][tx] - 1];
                     if (st->team == team && (struct_info[st->type].flags & SF_GATE)) continue;
@@ -212,6 +231,24 @@ int map_box_solid_for_team(const Map *m, fx x, fx y, fx half, int team)
                 return 1;
             }
     return 0;
+}
+
+int map_box_solid_for_team(const Map *m, fx x, fx y, fx half, int team) { return box_solid(m, x, y, half, team, 0); }
+int map_box_solid_wading(const Map *m, fx x, fx y, fx half, int team) { return box_solid(m, x, y, half, team, 1); }
+int map_water_depth(int tile) { return tile == TILE_WATER || tile == TILE_WRECK ? 2 : tile == TILE_SHALLOW ? 1 : 0; }
+/* Open water rules out a direction. A wreck can continue a deck across a gap,
+ * but intact terrain is stronger evidence when both directions are possible. */
+static int bridge_span(int a, int b)
+{
+    if (a == TILE_WATER || b == TILE_WATER) return 0;
+    return 1 + (a != TILE_WRECK) + (b != TILE_WRECK);
+}
+
+int map_bridge_axis(const Map *m, int tx, int ty)
+{
+    int we = bridge_span(map_get(m, tx - 1, ty), map_get(m, tx + 1, ty));
+    int ns = bridge_span(map_get(m, tx, ty - 1), map_get(m, tx, ty + 1));
+    return we == ns ? 0 : we > ns ? 1 : 2;
 }
 
 int map_box_solid(const Map *m, fx x, fx y, fx half)

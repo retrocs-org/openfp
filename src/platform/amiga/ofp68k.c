@@ -7,6 +7,7 @@
  *
  * It uses the game's own interfaces only (the core, the replays, net.h), so it builds and runs on any
  * machine; on AmigaOS the network is src/platform/amiga/net_amiga.c's, the clock amiga_clock.c's. */
+#include "common/build_info.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,6 +122,7 @@ static int net(const char *host, int port)
 int main(int argc, char **argv)
 {
     (void)version;
+    if (argc > 1 && !strcmp(argv[1], "--version")) { printf("OpenFP %s\n", OFP_BUILD_LABEL); return 0; }
     if (argc >= 3 && !strcmp(argv[1], "verify")) {
         int i, worst = 0;
         for (i = 2; i < argc; i++) { int r = verify(argv[i]); if (r > worst) worst = r; }
